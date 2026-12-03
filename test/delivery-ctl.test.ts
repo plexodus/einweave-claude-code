@@ -10,7 +10,7 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { ctlSocketPath } from "../delivery/ctl-path";
 import { forYouBox } from "../delivery/for-you";
-import { startCtlServer, openCtlServer, sweepStaleCtlSockets, sweepCtlDirs, removeLegacyCtlDir, type CtlServer } from "../delivery/ctl-server";
+import { startCtlServer, openCtlServer, sweepStaleCtlSockets, sweepCtlDirs, removeLegacyCtlDir, type CtlServer, type CtlServerOptions } from "../delivery/ctl-server";
 import { checkPrivateDir } from "../delivery/private-dir";
 import { MissedTracker } from "../delivery/missed";
 import type { NoticeEntry } from "../delivery/notice";
@@ -30,7 +30,7 @@ afterEach(() => {
 
 type Entry = NoticeEntry & { content: string };
 
-function setup(opts: { promptNote?: () => string | null } = {}) {
+function setup(opts: { promptNote?: () => string | null; onHookInfo?: CtlServerOptions<Entry>["onHookInfo"] } = {}) {
   const dir = mkdtempSync(join("/tmp", "ewc-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   let clock = 0;
@@ -57,16 +57,17 @@ function setup(opts: { promptNote?: () => string | null } = {}) {
       now: () => clock,
       log: (l) => logs.push(l),
       ...(opts.promptNote ? { promptNote: opts.promptNote } : {}),
+      ...(opts.onHookInfo ? { onHookInfo: opts.onHookInfo } : {}),
     }).then((s) => {
       if (s) cleanups.push(() => s.stop());
       return s;
     });
   // What the person sees (`systemMessage`) on the last hook run; null when the hook showed nothing.
   let shown: string | null = null;
-  const hook = async (mode: string, prompt?: string) => {
+  const hook = async (mode: string, prompt?: string, extra: Record<string, unknown> = {}) => {
     const env: Record<string, string> = { ...(process.env as Record<string, string>), EINWEAVE_STATE_DIR: dir, CLAUDE_PID: String(PID) };
     const proc = Bun.spawn(["bun", HOOK, mode], { stdin: "pipe", stdout: "pipe", env });
-    proc.stdin.write(JSON.stringify({ hook_event_name: mode === "stop" ? "Stop" : "UserPromptSubmit", prompt }));
+    proc.stdin.write(JSON.stringify({ hook_event_name: mode === "stop" ? "Stop" : "UserPromptSubmit", prompt, ...extra }));
     proc.stdin.end();
     const out = await new Response(proc.stdout).text();
     await proc.exited;
@@ -78,6 +79,23 @@ function setup(opts: { promptNote?: () => string | null } = {}) {
 }
 
 describe("control socket ⇄ hook", () => {
+  test("RFC-039 D6: the hooks pass the conversation's id, transcript and title; stdout is unchanged", async () => {
+    const seen: Array<[string, unknown]> = [];
+    const t = setup({ onHookInfo: (op, info) => seen.push([op, info]) });
+    expect(await t.start()).not.toBeNull();
+    const T = `/Users/x/.claude/projects/-r/${A}.jsonl`;
+    expect(await t.hook("prompt", "hi", { session_id: A, transcript_path: T, session_title: "named" })).toBeNull();
+    expect(await t.hook("prompt", "hi", { session_id: A, transcript_path: T, session_title: null })).toBeNull();
+    expect(await t.hook("prompt", "hi", { session_id: A, transcript_path: T })).toBeNull();
+    expect(await t.hook("stop", undefined, { session_id: A, transcript_path: T, session_title: "never on stop" })).toBeNull();
+    expect(seen).toEqual([
+      ["prompt", { sid: A, transcript: T, title: "named" }],
+      ["prompt", { sid: A, transcript: T, title: null }],
+      ["prompt", { sid: A, transcript: T }],
+      ["stop", { sid: A, transcript: T }],
+    ]);
+  });
+
   test("a delivered entry is confirmed exactly once; nothing to say → the hook prints nothing", async () => {
     const t = setup();
     const srv = (await t.start())!;

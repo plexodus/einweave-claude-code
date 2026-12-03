@@ -415,3 +415,54 @@ describe("a sibling window in the same IDE", () => {
     }
   }, 40_000);
 });
+
+describe("RFC-039 D6: the conversation's transcript and title", () => {
+  beforeEach(() => {
+    dir = mkdtempSync(join("/tmp", "ewsm-")); // short: a unix socket path has a length cap
+  });
+  afterEach(() => {
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  });
+
+  test("the payload's transcript_path goes into the mapping file and the session op, with session_title (null kept, absent kept absent)", async () => {
+    const { startCtlServer } = await import("../delivery/ctl-server.ts");
+    const { MissedTracker } = await import("../delivery/missed.ts");
+    const seen: Array<[string, unknown]> = [];
+    const sessions: Array<[string, unknown]> = [];
+    const srv = await startCtlServer<{ id: string }>({
+      path: ctlSocketPath(dir, process.pid),
+      pending: { list: () => [], confirm: () => [] },
+      tracker: new MissedTracker(),
+      toNotice: (e: any) => e,
+      log: () => {},
+      onHookInfo: (op, info) => seen.push([op, info]),
+      onSession: async (id, source) => (sessions.push([id, source]), { rekeyed: false, context: null }),
+    });
+    expect(srv).not.toBeNull();
+    const T = `/Users/x/.claude/projects/-r/${CONVERSATION_ID}.jsonl`;
+    const run = async (payload: Record<string, unknown>) => {
+      const proc = Bun.spawn(["bun", HOOK, "start"], {
+        env: { ...process.env, CLAUDE_PLUGIN_DATA: dir, EINWEAVE_STATE_DIR: dir, CLAUDE_CODE_SSE_PORT: "", CLAUDE_PID: String(process.pid), CLAUDE_CODE_SESSION_ID: CONVERSATION_ID } as Record<string, string>,
+        stdin: "pipe", stdout: "pipe", stderr: "pipe",
+      });
+      proc.stdin.write(JSON.stringify({ hook_event_name: "SessionStart", session_id: CONVERSATION_ID, transcript_path: T, ...payload }));
+      proc.stdin.end();
+      expect(await new Response(proc.stdout).text()).toBe("");
+      await proc.exited;
+    };
+    try {
+      await run({ source: "fork", session_title: "named" });
+      expect(JSON.parse(readFileSync(pidFile(process.pid), "utf8"))).toMatchObject({ sessionId: CONVERSATION_ID, source: "fork", transcript: T });
+      await run({ source: "startup", session_title: null });
+      await run({ source: "resume" });
+      expect(seen).toEqual([
+        ["session", { sid: CONVERSATION_ID, transcript: T, title: "named" }],
+        ["session", { sid: CONVERSATION_ID, transcript: T, title: null }],
+        ["session", { sid: CONVERSATION_ID, transcript: T }],
+      ]);
+      expect(sessions).toEqual([[CONVERSATION_ID, "fork"], [CONVERSATION_ID, "startup"], [CONVERSATION_ID, "resume"]]);
+    } finally {
+      srv!.stop();
+    }
+  }, 30_000);
+});

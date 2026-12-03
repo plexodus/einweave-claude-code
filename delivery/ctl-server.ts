@@ -28,7 +28,7 @@
 import { chmodSync, lstatSync, readdirSync, renameSync, rmdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Socket, UnixSocketListener } from "bun";
-import { parseCtlRequest, type CtlResponse, type SessionSource } from "./ctl-protocol";
+import { parseCtlRequest, type CtlResponse, type HookInfo, type SessionSource } from "./ctl-protocol";
 import { MissedTracker } from "./missed";
 import { checkPrivateDir, ensurePrivateDir } from "./private-dir";
 import { missedNotice, type NoticeEntry } from "./notice";
@@ -55,6 +55,11 @@ export interface CtlServerOptions<E extends { id: string }> {
    * conversation, if any — possibly after the new session's first auth. Absent: never.
    */
   onSession?: (conversationId: string, source: SessionSource | undefined) => Promise<{ rekeyed: boolean; context: string | null }>;
+  /**
+   * RFC-039 D6: what a `prompt`, `stop` or `session` op said about the window's conversation (`session`'s `sid` is its
+   * `id`). Called before the op is answered, never awaited: reading the transcript must not delay a hook.
+   */
+  onHookInfo?: (op: "prompt" | "stop" | "session", info: HookInfo) => void;
   /** More context for the next prompt, once (the `for_you` line, delivery/for-you.ts). Absent: none. */
   promptNote?: () => string | null;
   /** The UI snapshot `watch` streams (ui/ui-state.ts UiWatch). Absent: `watch` is refused. */
@@ -189,6 +194,16 @@ export async function openCtlServer<E extends { id: string }>(o: CtlServerOption
     const req = parseCtlRequest(line);
     if (!req) return { ok: false, error: "bad request" };
     stats.lastHookAt = now();
+    if (req.op === "prompt" || req.op === "stop" || req.op === "session") {
+      const info: HookInfo = {};
+      const sid = req.op === "session" ? req.id : req.sid;
+      if (sid !== undefined) info.sid = sid;
+      if (req.transcript !== undefined) info.transcript = req.transcript;
+      if (req.title !== undefined) info.title = req.title;
+      try {
+        o.onHookInfo?.(req.op, info);
+      } catch {}
+    }
     switch (req.op) {
       case "stop":
         o.tracker.stopped(now());

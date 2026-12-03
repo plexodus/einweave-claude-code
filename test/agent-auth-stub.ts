@@ -99,6 +99,8 @@ export interface StubOptions {
   api?: (req: Request, url: URL) => Response | Promise<Response | undefined> | undefined;
   /** The thread ids the `authenticated` frame reports as held (RFC-028). */
   holds?: string[];
+  /** RFC-039 D2: the naming settings `authenticated` says (and `session_names` offered); absent = an older server. */
+  naming?: { nameFollowsRuntime: boolean; runtimeNameFollowsCheckout: boolean };
   /** The `error_description` `tooOldMints` answers with. Default: a `client_too_old:` one WITH a `>= x.y.z`; set to a `client_blocked:` one (which names none) to test the no-minimum fallback. */
   tooOldReason?: string;
 }
@@ -180,6 +182,12 @@ export function createAuthCore(opts: StubOptions = {}) {
     authDeclared: [] as Array<{ kind: unknown; scope?: unknown; takeover?: unknown }>,
     /** RFC-029 D13: each auth frame's `interactive`, in order (absent → undefined). */
     authInteractive: [] as unknown[],
+    /** RFC-039 D3/D5: each auth frame's `sessionInfo` and `clientCapabilities`, in order (absent → undefined). */
+    authSessionInfo: [] as Array<Record<string, unknown> | undefined>,
+    authCapabilities: [] as unknown[],
+    /** RFC-039 D3/D6: `session_title` frames as received, and `title_drift` frames. */
+    titles: [] as Array<{ title: unknown; source: unknown }>,
+    drifts: 0,
   };
   const mint = mintAgentToken;
   const sockets = new Set<any>();
@@ -782,6 +790,8 @@ export function startAuthStub(opts: StubOptions = {}) {
           }
           core.stats.authDeclared.push({ kind: f.kind, scope: f.scope, takeover: f.takeover });
           core.stats.authInteractive.push(f.interactive);
+          core.stats.authSessionInfo.push(f.sessionInfo);
+          core.stats.authCapabilities.push(f.clientCapabilities);
           const forced = core.takeForcedAuthClose();
           if (forced) {
             core.stats.refusals.push(`ws:forced ${forced.code}`);
@@ -796,7 +806,11 @@ export function startAuthStub(opts: StubOptions = {}) {
           }
           ws.data.session = a.session;
           const s = core.sessions.get(a.session)!;
-          ws.send(JSON.stringify({ v: 2, type: "authenticated", payload: { agentId: "agent-1", agentName: "Agent", contextId: s.key, kind: f.kind, scope: f.scope ? { mode: f.scope.mode, channelIds: f.scope.channelIds ?? [] } : { mode: "all", channelIds: [] }, holds: opts.holds ?? [] } }));
+          ws.send(JSON.stringify({ v: 2, type: "authenticated", payload: { agentId: "agent-1", agentName: "Agent", contextId: s.key, kind: f.kind, scope: f.scope ? { mode: f.scope.mode, channelIds: f.scope.channelIds ?? [] } : { mode: "all", channelIds: [] }, holds: opts.holds ?? [], ...(opts.naming ? { naming: opts.naming, capabilities: ["session_names"] } : {}) } }));
+        } else if (f.type === "session_title") {
+          core.stats.titles.push({ title: f.title, source: f.source });
+        } else if (f.type === "title_drift") {
+          core.stats.drifts++;
         } else if (f.type === "reauth") {
           const a = core.wsCheck(origin, f);
           if (!a) return core.closeLikeServer(ws, 4001, "Invalid token");
@@ -813,6 +827,10 @@ export function startAuthStub(opts: StubOptions = {}) {
     url: `http://127.0.0.1:${server.port}`,
     issuer: `http://127.0.0.1:${server.port}/api/agent-auth`,
     liveSockets: () => core.sockets.size,
+    /** RFC-039 D2: a manager toggled the naming settings (a `session_naming` frame to every socket). */
+    pushNaming(naming: { nameFollowsRuntime: boolean; runtimeNameFollowsCheckout: boolean }) {
+      for (const ws of core.sockets) (ws as any).send(JSON.stringify({ v: 2, type: "session_naming", payload: { naming } }));
+    },
     stop: () => server.stop(true),
   };
 }

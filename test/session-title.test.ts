@@ -1,0 +1,163 @@
+/**
+ * RFC-039 D6 end to end: the real MCP server (server.ts over stdio), the real SessionStart hook, the strict
+ * agent-auth stub. The window's name is read from the conversation's transcript and sent as `session_title`.
+ *
+ * This test process stands in for Claude Code: the hook maps the conversation under OUR pid, and the plugin finds it
+ * through its ancestry (as in session-map.test.ts).
+ */
+import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { startAuthStub, type StubOptions } from "./agent-auth-stub";
+import { enrolledProfile } from "./key-fixtures";
+import { withPlugin, until, status, connect } from "./plugin-harness";
+import { symlinkSync } from "node:fs";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { askCtl } from "../delivery/ctl-client";
+import { ctlSocketPath } from "../delivery/ctl-path";
+
+const HOOK = join(import.meta.dir, "..", "hooks", "session-map.ts");
+const CONV = "71d38a17-ea93-421f-8ed3-ed598c15b66b";
+const CONV_B = "71d38a17-ea93-421f-8ed3-ed598c15b66c";
+const ON = { nameFollowsRuntime: true, runtimeNameFollowsCheckout: false };
+const OFF = { nameFollowsRuntime: false, runtimeNameFollowsCheckout: false };
+const custom = (t: string) => JSON.stringify({ type: "custom-title", customTitle: t, sessionId: CONV }) + "\n";
+
+let dir = "";
+let cfg = "";
+const transcript = (id: string) => join(cfg, "projects", "-r", `${id}.jsonl`);
+beforeEach(() => {
+  dir = mkdtempSync(join("/tmp", "ewst-")); // short: the control socket path has a length cap
+  cfg = join(dir, "claude");
+  mkdirSync(join(cfg, "projects", "-r"), { recursive: true });
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+/** The SessionStart hook, as Claude Code runs it, with this payload. */
+async function sessionStart(id: string, source: string, extra: Record<string, unknown> = {}): Promise<void> {
+  const proc = Bun.spawn(["bun", HOOK, "start"], {
+    env: { ...process.env, CLAUDE_PLUGIN_DATA: dir, EINWEAVE_STATE_DIR: dir, CLAUDE_CODE_SSE_PORT: "", CLAUDE_PID: String(process.pid), CLAUDE_CODE_SESSION_ID: CONV } as Record<string, string>,
+    stdin: "pipe", stdout: "pipe", stderr: "pipe",
+  });
+  proc.stdin.write(JSON.stringify({ hook_event_name: "SessionStart", session_id: id, source, transcript_path: transcript(id), ...extra }));
+  proc.stdin.end();
+  await proc.exited;
+}
+
+async function run(stubOpts: StubOptions, env: Record<string, string>, fn: (stub: ReturnType<typeof startAuthStub>, client: Client) => Promise<void>) {
+  const stub = startAuthStub(stubOpts);
+  try {
+    await enrolledProfile(stub, dir);
+    await withPlugin(stub, dir, { CLAUDE_CONFIG_DIR: cfg, CLAUDE_CODE_SESSION_ID: CONV, ...env }, (client) => fn(stub, client));
+  } finally {
+    stub.stop();
+  }
+}
+const sent = (stub: ReturnType<typeof startAuthStub>) => stub.stats.titles.map((t) => `${t.source}:${t.title}`);
+
+describe("the window's name reaches einweave (RFC-039 D6)", () => {
+  test("a /rename before any prompt: the fresh server reads the transcript path from the mapping; a later rename with no prompt; off reads nothing; on sends again", async () => {
+    writeFileSync(transcript(CONV), custom("boot-name"));
+    await sessionStart(CONV, "startup");
+    await run({ naming: ON }, {}, async (stub, client) => {
+      expect(await until(() => sent(stub).includes("transcript_custom:boot-name"), 20_000)).toBe(true);
+      expect((await status(client)).readsWindowName).toBe(true);
+      appendFileSync(transcript(CONV), custom("renamed"));
+      expect(await until(() => sent(stub).includes("transcript_custom:renamed"), 5_000)).toBe(true);
+      stub.pushNaming(OFF);
+      expect(await until(async () => (await status(client)).readsWindowName === false, 5_000)).toBe(true);
+      const before = stub.stats.titles.length;
+      appendFileSync(transcript(CONV), custom("while-off"));
+      await Bun.sleep(800);
+      expect(stub.stats.titles.length).toBe(before);
+      stub.pushNaming(ON);
+      expect(await until(() => sent(stub).includes("transcript_custom:while-off"), 5_000)).toBe(true);
+      expect(stub.stats.drifts).toBe(0);
+      await client.callTool({ name: "disconnect", arguments: {} });
+      expect((await status(client)).readsWindowName).toBe(false); // a disconnected window reads nothing
+    });
+  }, 60_000);
+
+  test("an older server (no naming in authenticated): nothing is read or sent", async () => {
+    writeFileSync(transcript(CONV), custom("never"));
+    await sessionStart(CONV, "startup");
+    await run({}, {}, async (stub, client) => {
+      expect(await until(async () => (await status(client)).websocket === "connected", 20_000)).toBe(true);
+      await Bun.sleep(1_000);
+      expect(stub.stats.titles).toEqual([]);
+      expect((await status(client)).readsWindowName).toBe(false);
+    });
+  }, 60_000);
+
+  test("the control socket: a hook op of ANOTHER conversation is ignored; this conversation's title that the transcript lacks is a drift, and wins", async () => {
+    writeFileSync(transcript(CONV), custom("real"));
+    await sessionStart(CONV, "startup");
+    await run({ naming: ON }, {}, async (stub) => {
+      expect(await until(() => sent(stub).includes("transcript_custom:real"), 20_000)).toBe(true);
+      const sock = ctlSocketPath(dir, process.pid);
+      writeFileSync(transcript(CONV_B), custom("foreign"));
+      await askCtl(sock, { op: "prompt", id: null, sid: CONV_B, transcript: transcript(CONV_B), title: "foreign" });
+      await Bun.sleep(800);
+      expect(sent(stub)).not.toContain("transcript_custom:foreign");
+      expect(sent(stub)).not.toContain("hook:foreign");
+      expect(stub.stats.drifts).toBe(0);
+      await askCtl(sock, { op: "prompt", id: null, sid: CONV, transcript: transcript(CONV), title: "from-hook" });
+      expect(await until(() => sent(stub).includes("hook:from-hook"), 5_000)).toBe(true);
+      expect(stub.stats.drifts).toBe(1);
+    });
+  }, 60_000);
+
+  test("EINWEAVE_SESSION_KEY fixed + /clear: the session key stays, the NEW conversation's transcript is read", async () => {
+    writeFileSync(transcript(CONV), custom("first"));
+    writeFileSync(transcript(CONV_B), custom("after-clear"));
+    await sessionStart(CONV, "startup");
+    await run({ naming: ON }, { EINWEAVE_SESSION_KEY: "fixed-key-1" }, async (stub) => {
+      expect(await until(() => sent(stub).includes("transcript_custom:first"), 20_000)).toBe(true);
+      await sessionStart(CONV_B, "clear");
+      expect(await until(() => sent(stub).includes("transcript_custom:after-clear"), 5_000)).toBe(true);
+      appendFileSync(transcript(CONV), custom("old-conversation"));
+      await Bun.sleep(800);
+      expect(sent(stub)).not.toContain("transcript_custom:old-conversation");
+      // The new conversation's own hook op counts (its id is the MAPPED conversation, not the fixed session key).
+      await askCtl(ctlSocketPath(dir, process.pid), { op: "prompt", id: null, sid: CONV_B, transcript: transcript(CONV_B), title: "hook-b" });
+      expect(await until(() => sent(stub).includes("hook:hook-b"), 5_000)).toBe(true);
+    });
+  }, 60_000);
+
+  test("/clear from a hook that sends no transcript (an older hook): the old conversation's transcript is no longer read", async () => {
+    writeFileSync(transcript(CONV), custom("first"));
+    await sessionStart(CONV, "startup");
+    await run({ naming: ON }, { EINWEAVE_SESSION_KEY: "fixed-key-2" }, async (stub) => {
+      expect(await until(() => sent(stub).includes("transcript_custom:first"), 20_000)).toBe(true);
+      await sessionStart(CONV_B, "clear", { transcript_path: undefined });
+      await Bun.sleep(500);
+      appendFileSync(transcript(CONV), custom("old-conversation"));
+      await Bun.sleep(800);
+      expect(sent(stub)).not.toContain("transcript_custom:old-conversation");
+    });
+  }, 60_000);
+
+  test("a transcript that is a symlink out of Claude's config dir is never read", async () => {
+    const outside = join(dir, "outside.jsonl");
+    writeFileSync(outside, custom("secret"));
+    symlinkSync(outside, transcript(CONV));
+    await sessionStart(CONV, "startup");
+    await run({ naming: ON }, {}, async (stub, client) => {
+      expect(await until(async () => (await status(client)).readsWindowName === true, 20_000)).toBe(true);
+      await Bun.sleep(1_000);
+      expect(sent(stub)).not.toContain("transcript_custom:secret");
+    });
+  }, 60_000);
+
+  test("a new Session on the same conversation (the socket replaced for another kind) gets the current name again", async () => {
+    writeFileSync(transcript(CONV), custom("kept"));
+    await sessionStart(CONV, "startup");
+    await run({ naming: ON }, {}, async (stub, client) => {
+      expect(await until(() => sent(stub).includes("transcript_custom:kept"), 20_000)).toBe(true);
+      const opens = stub.stats.authSessionInfo.length;
+      await connect(client, { kind: "gateway" });
+      expect(await until(() => stub.stats.authSessionInfo.length > opens, 10_000)).toBe(true);
+      expect(await until(() => sent(stub).filter((t) => t === "transcript_custom:kept").length >= 2, 5_000)).toBe(true);
+    });
+  }, 60_000);
+});

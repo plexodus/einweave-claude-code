@@ -70,7 +70,7 @@ describe("hooks/delivery.ts prompt", () => {
     const srv = fakeServer(dir, () => ({ ok: true, op: "prompt", confirmed: true, context: "Bridge pushed 1 entry…" }));
     const r = await runHook("prompt", { dir, stdin: ups(TAG(ID)) });
     expect(r.code).toBe(0);
-    expect(srv.requests).toEqual([{ op: "prompt", id: ID }]);
+    expect(srv.requests).toEqual([{ op: "prompt", id: ID, sid: "s" }]); // RFC-039 D6: the conversation id rides along
     expect(JSON.parse(r.stdout)).toEqual({
       hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "Bridge pushed 1 entry…" },
     });
@@ -85,8 +85,8 @@ describe("hooks/delivery.ts prompt", () => {
       expect(r.stdout).toBe("");
     }
     expect(srv.requests).toEqual([
-      { op: "prompt", id: null },
-      { op: "prompt", id: null },
+      { op: "prompt", id: null, sid: "s" },
+      { op: "prompt", id: null, sid: "s" },
     ]);
   });
 

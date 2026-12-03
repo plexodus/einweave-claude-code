@@ -5,7 +5,7 @@
  * FAIL OPEN: any failure or timeout resolves null — a hook may lose a Bridge
  * signal, never the user's prompt or session start.
  */
-import type { CtlRequest } from "./ctl-protocol";
+import { fitCtlRequest, type CtlRequest } from "./ctl-protocol";
 
 const SOCKET_TIMEOUT_MS = 1500;
 const MAX_RESPONSE_BYTES = 64 * 1024;
@@ -26,7 +26,7 @@ export function askCtl(path: string, req: CtlRequest, timeoutMs = SOCKET_TIMEOUT
       unix: path,
       socket: {
         open(s) {
-          s.write(JSON.stringify(req) + "\n");
+          s.write(fitCtlRequest(req) + "\n");
         },
         data(s, chunk) {
           buf += chunk.toString();

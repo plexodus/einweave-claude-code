@@ -64,7 +64,10 @@ import { createHolds } from "./holds";
 import { readPendingReplace, writePendingReplace, clearPendingReplace } from "./replace-store";
 import { clearNote, holdsNote, releasedNote } from "./clear-note";
 import { wasTold, markTold } from "./released-store";
-import type { SessionSource } from "./delivery/ctl-protocol";
+import type { HookInfo, SessionSource } from "./delivery/ctl-protocol";
+import { acceptTranscript, openTranscript } from "./delivery/transcript-path";
+import { TitleReader } from "./claude-title";
+import { TitleTracker } from "./title-tracker";
 import { channelAdapter, refIdsOf, render, shouldDismiss } from "./link/adapter";
 import { planReplyTo, referenceFields } from "./reply-to";
 import { REPLY_TYPES, replyTypeRefusal } from "./reply-types";
@@ -1159,6 +1162,11 @@ const REMINT_REARM_MS = 30_000;
  * first tool call proves it too; this is the fallback when neither is seen.
  */
 const HOST_READY_FALLBACK_MS = 10_000;
+/**
+ * TEST-ONLY cap (ms) on how long the FIRST auth frame waits for the handshake (RFC-039 D3); default the
+ * gate's own fallback. Never shortens the notification gate: a push before `initialize` is lost.
+ */
+const AUTH_HANDSHAKE_WAIT_MS = testKnob("EINWEAVE_TEST_AUTH_HANDSHAKE_WAIT_MS", (n) => Number.isInteger(n) && n >= 0);
 
 /**
  * TEST-ONLY: scales every one-shot timer of the Session (its reconnect backoff and standby
@@ -1275,8 +1283,62 @@ let sessionEverAuthenticated = false;
 const authSessionInfo: Record<string, string> = {};
 /** Called by the Session as EACH auth frame is built: the label rides only a frame that changes it. */
 function authSessionInfoForFrame(): Record<string, string> {
+  const info: Record<string, string> = { ...authSessionInfo };
+  // RFC-039 D3: Claude Code's own version, as its MCP `initialize` names it (measured 2026-12-03 on 2.1.335:
+  // clientInfo {name: "claude-code", version: "2.1.335"}). Not checked here: the server drops a malformed one.
+  const runtimeVersion = mcp.getClientVersion()?.version;
+  if (typeof runtimeVersion === "string" && runtimeVersion) info.runtimeVersion = runtimeVersion;
   const label = labelSetting.forFrame();
-  return label ? { ...authSessionInfo, sessionLabel: label } : { ...authSessionInfo };
+  if (label) info.sessionLabel = label;
+  return info;
+}
+
+/**
+ * RFC-039 D6: the window's name (title-tracker.ts) → the Session's `setTitle`. It follows the CONVERSATION the hook
+ * last mapped for this Claude Code, not the session key: under EINWEAVE_SESSION_KEY the key stays while /clear moves
+ * the conversation, and the window's name is then the new conversation's.
+ */
+let titleConversation: string | null = null;
+/** A drift found while no Session existed: the next one reports it. */
+let titleDriftPending = false;
+const titles = new TitleTracker({
+  setTitle: (title, source) => session?.setTitle(title, source),
+  drift: () => {
+    if (session) session.reportTitleDrift();
+    else titleDriftPending = true;
+  },
+  lookup: () => {
+    const m = mappedConversation();
+    if (m) titleConversation = m.id;
+    return m ? mappedTranscript(m) : null;
+  },
+  reader: (path) => new TitleReader(path, { open: (candidate) => openTranscript(candidate) }),
+});
+
+function mappedConversation(): ConversationMapping | null {
+  const pid = myIdentity().claudePid;
+  return pid === null ? null : mappedConversationOf(pid);
+}
+function mappedTranscript(m: ConversationMapping): string | null {
+  return m.transcript ? acceptTranscript(m.transcript, m.id) : null;
+}
+
+/**
+ * A hook op ran (delivery/ctl-server.ts). The control socket is reachable by any process of this user, so its `sid`
+ * must be the conversation the mapping names for THIS Claude Code before its transcript or title count.
+ */
+function onHookInfo(op: "prompt" | "stop" | "session", info: HookInfo): void {
+  const m = mappedConversation();
+  if (!m) return titles.poke();
+  if (m.id !== titleConversation) {
+    titleConversation = m.id;
+    titles.attach(mappedTranscript(m));
+  }
+  const ours = info.sid === m.id;
+  const fromHook = ours && info.transcript ? acceptTranscript(info.transcript, m.id) : null;
+  if (fromHook) titles.attach(fromHook);
+  if (ours && op !== "stop") titles.hookTitle(info.title);
+  else titles.poke();
 }
 
 /**
@@ -1457,6 +1519,7 @@ function ctlOptions(claudePid: number, takeover: boolean): CtlServerOptions<Pend
     toNotice: pendingNotice,
     log: (line) => process.stderr.write(line + "\n"),
     onSession: onSessionStart,
+    onHookInfo,
     promptNote: () => forYou.take(),
     watch: {
       current: () => {
@@ -1498,10 +1561,11 @@ function conversationMovedTo(): ConversationMapping | null {
   return m && m.id !== SESSION_KEY ? m : null;
 }
 
-/** A session-map record: the conversation, and the SessionStart `source` that wrote it ("" = unknown). */
+/** A session-map record: the conversation, the SessionStart `source` that wrote it ("" = unknown), its transcript (RFC-039 D6; unchecked). */
 interface ConversationMapping {
   id: string;
   source: string;
+  transcript: string | null;
 }
 
 /**
@@ -1515,7 +1579,7 @@ function mappedConversationOf(pid: number): ConversationMapping | null {
     try {
       const m = JSON.parse(readFileSync(join(dir, `pid-${pid}.json`), "utf8")) as Record<string, unknown>;
       if (m.claudePid === pid && typeof m.sessionId === "string" && SESSION_KEY_REGEX.test(m.sessionId)) {
-        return { id: m.sessionId, source: typeof m.source === "string" ? m.source : "" };
+        return { id: m.sessionId, source: typeof m.source === "string" ? m.source : "", transcript: typeof m.transcript === "string" ? m.transcript : null };
       }
     } catch {}
   }
@@ -1717,6 +1781,9 @@ async function openSession(opts: { takeover?: boolean; gatewayTakeover?: boolean
         : `einweave channel: session lock acquired for ${SESSION_KEY} (pid ${process.pid})\n`
     );
   }
+  // RFC-039 D3: the handshake names Claude Code's version (authSessionInfoForFrame); the FIRST auth frame waits
+  // for it, else the version would ride only the next reconnect. Open on `initialized`, a tool call, or 10 s.
+  await (AUTH_HANDSHAKE_WAIT_MS === undefined ? hostReady : Promise.race([hostReady, Bun.sleep(AUTH_HANDSHAKE_WAIT_MS)]));
   const info = await getSessionInfoForAuth();
   const startingScope = connectionKind === "session" && !scopeSetHere ? await startingScopeFromEnv() : null;
   const replace = readPendingReplace(STATE_DIR, SESSION_KEY); // RFC-028 §11 (recordReplace)
@@ -1744,12 +1811,20 @@ async function openSession(opts: { takeover?: boolean; gatewayTakeover?: boolean
     seqStore,
     lock: keyCheckedLock(myLock),
     sessionInfo: authSessionInfoForFrame,
+    // RFC-039 D5: this window reports its title (setTitle); 4b adds checkout_title.
+    clientCapabilities: () => ["session_title"],
     livenessTimeoutMs: LIVENESS_TIMEOUT_MS,
     standbyRetryMs: LOCK_RETRY_MS,
     autoConnect: false,
   });
   created = s;
   session = s;
+  // RFC-039 D6: a new Session's title is unset until told (and a drift found without one is reported now).
+  titles.replay();
+  if (titleDriftPending) {
+    titleDriftPending = false;
+    s.reportTitleDrift();
+  }
   seedTurn(s);
   replaceSentBy = replace ? s : null;
   standbyHolder = null;
@@ -1792,6 +1867,8 @@ function onStatus(st: SessionStatus): void {
       myContextId = st.contextId ?? "";
       serverScope = st.scope ?? null;
       labelSetting.adopt(st.label);
+      // RFC-039 D2/D6: read the window's name only while the agent's setting says it names the session.
+      titles.enable(st.naming?.nameFollowsRuntime === true);
       serverHolds = st.holds ?? [];
       const replaced = replaceSentBy !== null && replaceSentBy === session;
       if (replaced) {
@@ -1822,6 +1899,10 @@ function onStatus(st: SessionStatus): void {
       // SDK's standby retry rather than openSession. The socket follows the lock.
       void ctlMgr?.ensure();
       process.stderr.write(`einweave channel: authenticated as ${agentName} (${agentId})${myContextId ? ` context ${myContextId}` : ""}\n`);
+      return;
+    }
+    case "naming": {
+      titles.enable(st.naming.nameFollowsRuntime);
       return;
     }
     case "closed": {
@@ -2196,6 +2277,7 @@ async function endLeftConversation(key: string): Promise<void> {
 /** Close the link and stop every retry (disconnect, logout). */
 function stopConnection(): void {
   wantConnected = false;
+  titles.enable(false); // disconnect, logout: nothing is read for a session that is not there
   closeSession();
   // An explicit disconnect ends a superseded episode: the next plain `connect` competes normally.
   superseded = false;
@@ -4881,6 +4963,8 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
                   auth: creds.status(),
                   // The RAW label (what was typed), not the server's suffixed "Name · #id" form.
                   label: labelSetting.current() || null,
+                  // RFC-039 D6: whether this window reads its name from the transcript now (the setting is on).
+                  readsWindowName: titles.reading,
                 },
                 null,
                 2
