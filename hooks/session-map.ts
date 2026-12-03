@@ -471,11 +471,14 @@ async function tellRunningServer(claudePid: number | null, sessionId: string, so
   // What the socket answers goes into the conversation: only from a directory that is ours alone.
   if (!checkPrivateDir(dirname(path)).ok) return;
   // The server drops a source it does not know; this side sends what Claude Code said.
-  const res = await askCtl(path, { op: "session", id: sessionId, ...(source ? { source: source as SessionSource } : {}), ...info }, SESSION_OP_TIMEOUT_MS);
+  const res = await askCtl(path, { op: "session", id: sessionId, ...(source ? { source: source as SessionSource } : {}), ...info, printsTitle: true }, SESSION_OP_TIMEOUT_MS);
   if (res?.ok === true && res.op === "session") {
     log(res.rekeyed === true ? `server re-keyed to ${sessionId}` : `server already on ${sessionId}`);
-    if (typeof res.context === "string" && res.context.length > 0) {
-      writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: res.context } }));
+    const context = typeof res.context === "string" && res.context.length > 0 ? { additionalContext: res.context } : {};
+    // RFC-039 D7: the window's name after its checkout, in the same ONE object.
+    const named = typeof res.title === "string" && res.title.length > 0 ? { sessionTitle: res.title } : {};
+    if ("additionalContext" in context || "sessionTitle" in named) {
+      writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", ...context, ...named } }));
     }
   }
 }

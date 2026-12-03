@@ -47,6 +47,14 @@ const ROUTES: ModRoutes = {
     seen.push(`turn ${JSON.stringify(post)}`);
     return { ok: true };
   },
+  root: async (path) => {
+    seen.push(`root ${path}`);
+    return { ok: true };
+  },
+  renameSeen: async () => {
+    seen.push("rename-seen");
+    return { ok: true };
+  },
 };
 
 function open(path: string, routes: ModRoutes = ROUTES): ModServer {
@@ -124,6 +132,24 @@ describe("mod server", () => {
     expect((await get(path, "/turn", { method: "POST", body: "{" })).status).toBe(400);
     expect((await get(path, "/turn", { method: "POST", body: JSON.stringify({ pad: "x".repeat(70_000) }) })).status).toBe(413);
     expect((await get(path, "/turn/working", { method: "POST" })).status).toBe(404);
+  });
+
+  test("RFC-039 D7: POST /root takes {path} (absolute, one line); POST /rename-seen takes no body; GET on either is 405", async () => {
+    const path = join(privateDir(), "m1.sock");
+    open(path);
+    const res = await get(path, "/root", { method: "POST", body: JSON.stringify({ path: "/Users/x/repo-wt" }) });
+    expect(res.status).toBe(200);
+    expect(seen.at(-1)).toBe("root /Users/x/repo-wt");
+    for (const body of ["{", "[]", "{}", JSON.stringify({ path: "rel/x" }), JSON.stringify({ path: 7 }), JSON.stringify({ path: "/a\nb" }), JSON.stringify({ path: "/a\u0000b" })]) {
+      expect((await get(path, "/root", { method: "POST", body })).status, body).toBe(400);
+    }
+    expect((await get(path, "/root", { method: "POST", body: JSON.stringify({ path: "/" + "a".repeat(5000) }) })).status).toBe(413);
+    expect((await get(path, "/root")).status).toBe(405);
+    expect((await get(path, "/rename-seen", { method: "POST" })).status).toBe(200);
+    expect(seen.at(-1)).toBe("rename-seen");
+    expect((await get(path, "/rename-seen", { method: "POST", body: "{}" })).status).toBe(400);
+    expect((await get(path, "/rename-seen")).status).toBe(405);
+    expect((await get(path, "/root/x", { method: "POST", body: JSON.stringify({ path: "/x" }) })).status).toBe(404);
   });
 
   test("a failing route answers { error } with its status (a plain throw is 500); the server stays up", async () => {

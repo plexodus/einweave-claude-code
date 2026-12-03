@@ -72,15 +72,15 @@ async function main(): Promise<void> {
     await askCtl(path, { op: "stop", ...where });
     return;
   }
-  const res = await askCtl(path, { op: "prompt", id: deliveredEntryId(payload.prompt), ...where, ...(title !== undefined ? { title } : {}) });
-  if (res?.ok === true && typeof res.context === "string" && res.context.length > 0) {
-    // additionalContext reaches only the model; systemMessage is what the person sees.
-    const shown = typeof res.display === "string" && res.display.length > 0 ? { systemMessage: res.display } : {};
-    writeSync(
-      1,
-      JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: res.context }, ...shown }),
-    );
-  }
+  const res = await askCtl(path, { op: "prompt", id: deliveredEntryId(payload.prompt), ...where, ...(title !== undefined ? { title } : {}), printsTitle: true });
+  if (res?.ok !== true || res.op !== "prompt") return;
+  const context = typeof res.context === "string" && res.context.length > 0 ? { additionalContext: res.context } : {};
+  // RFC-039 D7: the window's name after its checkout (Claude Code names a window only from a hook's output).
+  const named = typeof res.title === "string" && res.title.length > 0 ? { sessionTitle: res.title } : {};
+  if (!("additionalContext" in context) && !("sessionTitle" in named)) return;
+  // additionalContext reaches only the model; systemMessage is what the person sees. ONE object: Claude Code reads one.
+  const shown = typeof res.display === "string" && res.display.length > 0 ? { systemMessage: res.display } : {};
+  writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", ...context, ...named }, ...shown }));
 }
 
 main()

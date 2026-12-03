@@ -424,6 +424,35 @@ describe("RFC-039 D6: the conversation's transcript and title", () => {
     try { rmSync(dir, { recursive: true, force: true }); } catch {}
   });
 
+  test("RFC-039 D7: a name the server gives on the session op is printed as sessionTitle, in ONE object with the context", async () => {
+    const { startCtlServer } = await import("../delivery/ctl-server.ts");
+    const { MissedTracker } = await import("../delivery/missed.ts");
+    const srv = await startCtlServer<{ id: string }>({
+      path: ctlSocketPath(dir, process.pid),
+      pending: { list: () => [], confirm: () => [] },
+      tracker: new MissedTracker(),
+      toNotice: (e: any) => e,
+      log: () => {},
+      onHookInfo: () => ({ title: "4427-x" }),
+      onSession: async () => ({ rekeyed: true, context: "you hold 1 thread" }),
+    });
+    expect(srv).not.toBeNull();
+    try {
+      const proc = Bun.spawn(["bun", HOOK, "start"], {
+        env: { ...process.env, CLAUDE_PLUGIN_DATA: dir, EINWEAVE_STATE_DIR: dir, CLAUDE_CODE_SSE_PORT: "", CLAUDE_PID: String(process.pid), CLAUDE_CODE_SESSION_ID: CONVERSATION_ID } as Record<string, string>,
+        stdin: "pipe", stdout: "pipe", stderr: "pipe",
+      });
+      proc.stdin.write(JSON.stringify({ hook_event_name: "SessionStart", session_id: CONVERSATION_ID, source: "clear" }));
+      proc.stdin.end();
+      const out = await new Response(proc.stdout).text();
+      await proc.exited;
+      expect(out.trim().split("\n")).toHaveLength(1);
+      expect(JSON.parse(out)).toEqual({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "you hold 1 thread", sessionTitle: "4427-x" } });
+    } finally {
+      srv!.stop();
+    }
+  });
+
   test("the payload's transcript_path goes into the mapping file and the session op, with session_title (null kept, absent kept absent)", async () => {
     const { startCtlServer } = await import("../delivery/ctl-server.ts");
     const { MissedTracker } = await import("../delivery/missed.ts");
@@ -435,7 +464,7 @@ describe("RFC-039 D6: the conversation's transcript and title", () => {
       tracker: new MissedTracker(),
       toNotice: (e: any) => e,
       log: () => {},
-      onHookInfo: (op, info) => seen.push([op, info]),
+      onHookInfo: (op, info) => void seen.push([op, info]),
       onSession: async (id, source) => (sessions.push([id, source]), { rekeyed: false, context: null }),
     });
     expect(srv).not.toBeNull();
@@ -461,9 +490,9 @@ describe("RFC-039 D6: the conversation's transcript and title", () => {
       await run({ source: "startup", session_title: null });
       await run({ source: "resume" });
       expect(seen).toEqual([
-        ["session", { sid: CONVERSATION_ID, transcript: T, title: "named" }],
-        ["session", { sid: CONVERSATION_ID, transcript: T, title: null }],
-        ["session", { sid: CONVERSATION_ID, transcript: T }],
+        ["session", { sid: CONVERSATION_ID, transcript: T, title: "named", printsTitle: true }],
+        ["session", { sid: CONVERSATION_ID, transcript: T, title: null, printsTitle: true }],
+        ["session", { sid: CONVERSATION_ID, transcript: T, printsTitle: true }],
       ]);
       expect(sessions).toEqual([[CONVERSATION_ID, "fork"], [CONVERSATION_ID, "startup"], [CONVERSATION_ID, "resume"]]);
     } finally {

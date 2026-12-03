@@ -14,7 +14,7 @@ import { withPlugin, until, status, connect } from "./plugin-harness";
 import { symlinkSync } from "node:fs";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { askCtl } from "../delivery/ctl-client";
-import { ctlSocketPath } from "../delivery/ctl-path";
+import { ctlSocketPath, modSocketPath } from "../delivery/ctl-path";
 
 const HOOK = join(import.meta.dir, "..", "hooks", "session-map.ts");
 const CONV = "71d38a17-ea93-421f-8ed3-ed598c15b66b";
@@ -237,6 +237,109 @@ describe("the window's name reaches einweave (RFC-039 D6)", () => {
       await connect(client, { kind: "gateway" });
       expect(await until(() => stub.stats.authSessionInfo.length > opens, 10_000)).toBe(true);
       expect(await until(() => sent(stub).filter((t) => t === "transcript_custom:kept").length >= 2, 5_000)).toBe(true);
+    });
+  }, 60_000);
+});
+
+// RFC-039 D7: the window named after its checkout. The test stands in for the mod: its watch relay (the ctl `watch`
+// stream) and its `/root` posts on the mod socket; and for the 0.55 prompt hook (`printsTitle`).
+describe("the window follows its checkout (RFC-039 D7)", () => {
+  const D7 = { nameFollowsRuntime: true, runtimeNameFollowsCheckout: true };
+  const repoOn = (branch: string) => {
+    const repo = mkdtempSync(join(dir, "repo-"));
+    const g = (...a: string[]) => Bun.spawnSync(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", ...a]);
+    g("init", "-q", "-b", branch);
+    g("commit", "-q", "--allow-empty", "-m", "c");
+    return repo;
+  };
+  const postRoot = (path: string) => fetch("http://einweave/root", { method: "POST", body: JSON.stringify({ path }), unix: modSocketPath(dir, process.pid) } as RequestInit);
+  const renameSeen = () => fetch("http://einweave/rename-seen", { method: "POST", unix: modSocketPath(dir, process.pid) } as RequestInit);
+  const relay = async () => {
+    const sock = await Bun.connect({ unix: ctlSocketPath(dir, process.pid), socket: { data() {} } });
+    sock.write(JSON.stringify({ op: "watch" }) + "\n");
+    return sock;
+  };
+  const prompt = async (title: string | null) =>
+    (await askCtl(ctlSocketPath(dir, process.pid), { op: "prompt", id: null, sid: CONV, transcript: transcript(CONV), title, printsTitle: true })) as { title?: string } | null;
+  const ready = async (stub: ReturnType<typeof startAuthStub>, client: Client) => {
+    expect(await until(async () => (await status(client)).websocket === "connected", 20_000)).toBe(true);
+    expect(await until(async () => (await postRoot("/").catch(() => null))?.ok === true, 10_000)).toBe(true);
+  };
+
+  test("a prompt names the window after its checkout (the hook prints it; einweave hears it as `hook`); the next auth declares checkout_title", async () => {
+    writeFileSync(transcript(CONV), "");
+    await sessionStart(CONV, "startup");
+    await run({ naming: D7 }, {}, async (stub, client) => {
+      const w = await relay();
+      await ready(stub, client);
+      expect((await postRoot(repoOn("tasks/4427-unit-key"))).status).toBe(200);
+      expect((await prompt(null))?.title).toBe("4427-unit-key");
+      expect(await until(() => sent(stub).includes("hook:4427-unit-key"), 5_000)).toBe(true);
+      expect((await prompt("4427-unit-key"))?.title).toBeUndefined(); // already so
+      // A checkout move: the next prompt names it again.
+      await postRoot(repoOn("feat/other"));
+      expect((await prompt("4427-unit-key"))?.title).toBe("other");
+      await client.callTool({ name: "disconnect", arguments: {} });
+      await client.callTool({ name: "connect", arguments: {} });
+      expect(await until(() => (stub.stats.authCapabilities.at(-1) as string[] | undefined)?.includes("checkout_title") === true, 10_000)).toBe(true);
+      expect(stub.stats.drifts).toBe(0);
+      w.end();
+    });
+  }, 60_000);
+
+  test("a name a person gave (a title none of ours) stops it for good; so does a /rename the mod saw", async () => {
+    writeFileSync(transcript(CONV), "");
+    await sessionStart(CONV, "startup");
+    await run({ naming: D7 }, {}, async (stub, client) => {
+      const w = await relay();
+      await ready(stub, client);
+      await postRoot(repoOn("main"));
+      expect((await prompt("my own name"))?.title).toBeUndefined();
+      await postRoot(repoOn("feat/x"));
+      expect((await prompt("my own name"))?.title).toBeUndefined();
+      w.end();
+    });
+    writeFileSync(transcript(CONV_B), "");
+    await sessionStart(CONV_B, "startup");
+    await run({ naming: D7 }, { CLAUDE_CODE_SESSION_ID: CONV_B }, async (stub, client) => {
+      const w = await relay();
+      await ready(stub, client);
+      await postRoot(repoOn("main"));
+      const p = async (title: string | null) =>
+        (await askCtl(ctlSocketPath(dir, process.pid), { op: "prompt", id: null, sid: CONV_B, transcript: transcript(CONV_B), title, printsTitle: true })) as { title?: string } | null;
+      expect((await p(null))?.title).toBe("main");
+      expect((await renameSeen()).status).toBe(200);
+      await postRoot(repoOn("feat/y"));
+      expect((await p("main"))?.title).toBeUndefined();
+      w.end();
+    });
+  }, 90_000);
+
+  test("nothing without the setting, without the mod, or to an older hook; the mod gone drops checkout_title", async () => {
+    writeFileSync(transcript(CONV), "");
+    await sessionStart(CONV, "startup");
+    await run({ naming: ON }, { EINWEAVE_TEST_MOD_GONE_MS: "200" }, async (stub, client) => {
+      await ready(stub, client); // a /root, but no relay: the mod is not here
+      await postRoot(repoOn("tasks/9-a"));
+      stub.pushNaming(D7);
+      expect(await until(async () => (await status(client)).naming?.runtimeNameFollowsCheckout === true, 5_000)).toBe(true);
+      expect((await prompt(null))?.title).toBeUndefined(); // no relay
+      const w = await relay();
+      await Bun.sleep(100);
+      const older = (await askCtl(ctlSocketPath(dir, process.pid), { op: "prompt", id: null, sid: CONV, transcript: transcript(CONV), title: null })) as { title?: string };
+      expect(older.title).toBeUndefined(); // a hook that does not print it
+      stub.pushNaming(ON);
+      expect(await until(async () => (await status(client)).naming?.runtimeNameFollowsCheckout === false, 5_000)).toBe(true);
+      expect((await prompt(null))?.title).toBeUndefined(); // the setting off
+      stub.pushNaming(D7);
+      expect(await until(async () => (await status(client)).naming?.runtimeNameFollowsCheckout === true, 5_000)).toBe(true);
+      expect((await prompt(null))?.title).toBe("9-a");
+      w.end();
+      await Bun.sleep(500); // past the grace: the mod is gone
+      await client.callTool({ name: "disconnect", arguments: {} });
+      await client.callTool({ name: "connect", arguments: {} });
+      expect(await until(() => stub.stats.authCapabilities.length >= 2, 10_000)).toBe(true);
+      expect(stub.stats.authCapabilities.at(-1)).toEqual(["session_title"]);
     });
   }, 60_000);
 });

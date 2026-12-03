@@ -436,4 +436,43 @@ describe("TitleTracker", () => {
     expect(open).toBe(1);
     t.enable(false);
   });
+
+  test("D7 emitted(name): sent now as `hook`; the reader's older custom title never sends the old name back; followed once the transcript shows it", async () => {
+    const { state, reader } = fakeReader({ custom: "old" });
+    const { t, sent, drifts } = tracker({ reader: () => reader, watch: fakeWatch().watch });
+    t.attach("/x/t.jsonl");
+    t.enable(true);
+    await sleep(80);
+    t.hookTitle("old"); // that prompt's title: the name before the emit
+    t.emitted("new");
+    expect(sent.at(-1)).toEqual(["new", "hook"]);
+    t.poke();
+    await sleep(80); // the transcript does not show it yet
+    expect(sent.at(-1)).toEqual(["new", "hook"]);
+    expect(drifts()).toBe(0);
+    state.next = { ok: true, custom: "new", ai: null, atEof: true };
+    t.poke();
+    await sleep(80);
+    expect(sent.at(-1)).toEqual(["new", "transcript_custom"]);
+    expect(sent.filter(([n]) => n === "old")).toEqual([["old", "transcript_custom"]]); // only the first read's
+    t.enable(false);
+  });
+
+  test("D7 emitted(name) before any read reached the end: held until the reader shows it", async () => {
+    const { state, reader } = fakeReader({ custom: "old", atEof: false });
+    const { t, sent } = tracker({ reader: () => reader, watch: fakeWatch().watch });
+    t.attach("/x/t.jsonl");
+    t.enable(true);
+    t.emitted("new");
+    state.next = { ok: true, custom: "old", ai: null, atEof: true };
+    t.poke();
+    await sleep(80);
+    expect(sent).toEqual([["new", "hook"]]);
+    state.next = { ok: true, custom: "new", ai: null, atEof: true };
+    t.poke();
+    await sleep(80);
+    expect(sent.at(-1)).toEqual(["new", "transcript_custom"]);
+    t.enable(false);
+  });
 });
+

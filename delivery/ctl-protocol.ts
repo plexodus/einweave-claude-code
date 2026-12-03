@@ -30,8 +30,12 @@
  *
  * Time is the server's clock at receipt, never the caller's.
  */
-/** RFC-039 D6: what a hook op knows about the window's conversation. `title` undefined = not in the hook input. */
-export type HookInfo = { sid?: string; transcript?: string; title?: string | null };
+/**
+ * RFC-039 D6: what a hook op knows about the window's conversation. `title` undefined = not in the hook input.
+ * D7: `printsTitle` = this hook prints a `title` the reply carries as its `sessionTitle` (0.55+; a 0.54 hook sends
+ * `sid` but prints none, so `sid` cannot be the proof).
+ */
+export type HookInfo = { sid?: string; transcript?: string; title?: string | null; printsTitle?: true };
 
 export type CtlRequest =
   | ({ op: "prompt"; id: string | null } & HookInfo)
@@ -42,10 +46,10 @@ export type CtlRequest =
 
 export type CtlResponse =
   /** `context` is for the model; `display` (a part of it) is also shown to the person. */
-  | { ok: true; op: "prompt"; confirmed: boolean; context: string | null; display: string | null }
+  | { ok: true; op: "prompt"; confirmed: boolean; context: string | null; display: string | null; title?: string }
   | { ok: true; op: "stop" }
   | { ok: true; op: "pending"; entries: unknown[] }
-  | { ok: true; op: "session"; rekeyed: boolean; context: string | null }
+  | { ok: true; op: "session"; rekeyed: boolean; context: string | null; title?: string }
   /** One per snapshot; `rev` grows by one per change. */
   | { ok: true; op: "watch"; rev: number; state: unknown }
   | { ok: false; error: string };
@@ -65,6 +69,7 @@ function hookInfo(o: Record<string, unknown>, withSid: boolean): HookInfo {
   if (withSid && typeof o.sid === "string" && ID.test(o.sid)) info.sid = o.sid;
   if (typeof o.transcript === "string" && o.transcript.length > 0) info.transcript = o.transcript;
   if (o.title === null || typeof o.title === "string") info.title = o.title;
+  if (o.printsTitle === true) info.printsTitle = true;
   return info;
 }
 

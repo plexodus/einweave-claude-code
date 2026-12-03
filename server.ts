@@ -97,6 +97,7 @@ import { TOOL_TURN } from "./turn/tools";
 import { agentNames, seenLine } from "./receipt-line";
 import { quoteName, sessionNameOf } from "./session-name";
 import { CheckoutSource, checkoutDetails } from "./checkout";
+import { decide as decideWindowName, emittedAnywhere, readState as readWindowName, sweepStates as sweepWindowNames, writeState as writeWindowName } from "./window-name";
 
 /** Text someone else wrote, for the pane: control characters stripped (control-chars.ts); null stays null. */
 function cleanOrNull(v: unknown): string | null {
@@ -1154,6 +1155,8 @@ const REMINT_REARM_MS = 30_000;
  * first tool call proves it too; this is the fallback when neither is seen.
  */
 const HOST_READY_FALLBACK_MS = 10_000;
+/** RFC-039 D7: how long the first auth frame waits for the mod's first `/root` (S-C, unmeasured: built for both). */
+const FIRST_ROOT_WAIT_MS = 300;
 /**
  * TEST-ONLY cap (ms) on how long the FIRST auth frame waits for the handshake (RFC-039 D3); default the
  * gate's own fallback. Never shortens the notification gate: a push before `initialize` is lost.
@@ -1315,7 +1318,7 @@ function mappedTranscript(m: ConversationMapping): string | null {
  * A hook op ran (delivery/ctl-server.ts). The control socket is reachable by any process of this user, so its `sid`
  * must be the conversation the mapping names for THIS Claude Code before its transcript or title count.
  */
-function onHookInfo(op: "prompt" | "stop" | "session", info: HookInfo): void {
+function onHookInfo(op: "prompt" | "stop" | "session", info: HookInfo): { title?: string } | void {
   const m = mappedConversation();
   if (!m) return titles.poke();
   if (m.id !== titleConversation) {
@@ -1325,11 +1328,68 @@ function onHookInfo(op: "prompt" | "stop" | "session", info: HookInfo): void {
   const ours = info.sid === m.id;
   const fromHook = ours && info.transcript ? acceptTranscript(info.transcript, m.id) : null;
   if (fromHook) titles.attach(fromHook);
+  // RFC-039 D7: a name for the window, to a hook that prints it. The tracker then holds that name rather than compare
+  // this op's title, which is the name before it.
+  const title = ours && op !== "stop" ? nameWindow(m, info) : undefined;
+  if (title) {
+    titles.emitted(title);
+    return { title };
+  }
   // RFC-039 D6: only UserPromptSubmit's title is compared. SessionStart's is the name BEFORE every SessionStart hook
-  // ran, and a hook may name the window in that same event (4b's checkout title does).
+  // ran, and a hook may name the window in that same event (D7's checkout name does).
   if (ours && op === "prompt") titles.hookTitle(info.title);
   else titles.poke();
 }
+
+/**
+ * RFC-039 D7: name the window after its checkout (window-name.ts decides; the hook prints it). Only while the agent's
+ * "name the window after its checkout" is on AND the mod is here (it reports the window's root: without it a
+ * `/cd` or a worktree switch would go unseen), and only to a hook that prints the name (`printsTitle`).
+ */
+const PROFILE_DIR = "error" in PROFILE ? null : PROFILE.dir;
+if (PROFILE_DIR) sweepWindowNames(PROFILE_DIR);
+/** The mod's first `/root` (it is here); the relay's last close (a reload reconnects within MOD_GONE_MS). */
+let modRootAt: number | null = null;
+let modRelayEndedAt: number | null = null;
+/** TEST-ONLY override (ms); default 30 s. */
+const MOD_GONE_MS = testKnob("EINWEAVE_TEST_MOD_GONE_MS", (n) => Number.isInteger(n) && n >= 50) ?? 30_000;
+function modPresent(): boolean {
+  if (modRootAt === null) return false;
+  return uiWatch.subscribers() > 0 || (modRelayEndedAt !== null && Date.now() - modRelayEndedAt < MOD_GONE_MS);
+}
+function followsCheckout(): boolean {
+  return session?.naming()?.runtimeNameFollowsCheckout === true;
+}
+function nameWindow(m: ConversationMapping, info: HookInfo): string | undefined {
+  if (!PROFILE_DIR || !info.printsTitle) return undefined;
+  try {
+    const state = readWindowName(PROFILE_DIR, m.id);
+    if (state === "newer") return undefined;
+    const d = decideWindowName({
+      on: followsCheckout() && modPresent(),
+      name: checkout.current?.name ?? null,
+      hookTitle: info.title,
+      state,
+      transcript: mappedTranscript(m) ?? "",
+      ours: (t) => emittedAnywhere(PROFILE_DIR, t),
+    });
+    if (d.state) writeWindowName(PROFILE_DIR, m.id, d.state);
+    return d.title;
+  } catch {
+    return undefined; // a name is a nicety: never the reason a prompt's reply fails
+  }
+}
+/** A person renamed this window (`/rename`, the mod saw it): D7 stops naming it until `window_name auto`. */
+function windowRenamed(): void {
+  const m = mappedConversation();
+  if (m && PROFILE_DIR) {
+    const state = readWindowName(PROFILE_DIR, m.id);
+    if (state !== "newer") writeWindowName(PROFILE_DIR, m.id, { format: 0, emitted: state?.emitted ?? [], manual: true, transcript: mappedTranscript(m) ?? state?.transcript ?? "" });
+  }
+  titles.poke();
+}
+let firstRootSeen!: () => void;
+const firstRoot = new Promise<void>((r) => (firstRootSeen = r));
 
 /**
  * A checkout or a commit mid-session (Jörgen 2026-11-05, the hand-over picker's follow-up): every
@@ -1475,6 +1535,17 @@ const modRoutes: ModRoutes = {
   channel: async (id) => (uiGate(), await uiChannel(id)),
   thread: async (id, page) => (uiGate(), await uiThread(id, { before_seq: page.beforeSeq, limit: page.limit })),
   search: async (p) => (uiGate(), await searchPage(p)),
+  // RFC-039 D7: the window's root. Answered once its checkout is read, so the prompt hook that follows sees the name.
+  root: async (path) => {
+    await checkout.setRoot(path);
+    if (modRootAt === null) {
+      modRootAt = Date.now();
+      firstRootSeen();
+    }
+    void refreshDetails();
+    return { ok: true };
+  },
+  renameSeen: async () => (windowRenamed(), { ok: true }),
   // RFC-038 D3: one post of the mod's ordered turn sender (never a model's call): kept, and sent while a Session exists.
   turn: async (body) => {
     const post = parseTurnPost(body);
@@ -1518,9 +1589,14 @@ function ctlOptions(claudePid: number, takeover: boolean): CtlServerOptions<Pend
       },
       subscribe: (fn) => {
         const off = uiWatch.subscribe(fn);
+        modRelayEndedAt = null;
         // The first watcher: read what waits now rather than at the next minute.
         if (uiWaiting === null || uiGateway === null) void refreshWaiting();
-        return off;
+        return () => {
+          off();
+          // RFC-039 D7: the mod's relay closed (an unload, or a reload that reconnects soon).
+          if (uiWatch.subscribers() === 0) modRelayEndedAt = Date.now();
+        };
       },
     },
     ...(takeover ? { takeover: true } : {}),
@@ -1774,6 +1850,10 @@ async function openSession(opts: { takeover?: boolean; gatewayTakeover?: boolean
   // RFC-039 D3: the handshake names Claude Code's version (authSessionInfoForFrame); the FIRST auth frame waits
   // for it, else the version would ride only the next reconnect. Open on `initialized`, a tool call, or 10 s.
   await (AUTH_HANDSHAKE_WAIT_MS === undefined ? hostReady : Promise.race([hostReady, Bun.sleep(AUTH_HANDSHAKE_WAIT_MS)]));
+  // RFC-039 D7: the mod's first root makes this window declare checkout_title on that first frame (else only at the
+  // next reconnect). A window without the mod waits this once.
+  await Promise.race([firstRoot, Bun.sleep(FIRST_ROOT_WAIT_MS)]);
+  firstRootSeen(); // waited once: a later connect does not wait again
   const info = await getSessionInfoForAuth();
   const startingScope = connectionKind === "session" && !scopeSetHere ? await startingScopeFromEnv() : null;
   const replace = readPendingReplace(STATE_DIR, SESSION_KEY); // RFC-028 §11 (recordReplace)
@@ -1802,7 +1882,8 @@ async function openSession(opts: { takeover?: boolean; gatewayTakeover?: boolean
     lock: keyCheckedLock(myLock),
     sessionInfo: authSessionInfoForFrame,
     // RFC-039 D5: this window reports its title (setTitle); 4b adds checkout_title.
-    clientCapabilities: () => ["session_title"],
+    // D7's checkout_title only while the mod is here: it is what reports the window's root.
+    clientCapabilities: () => (modPresent() ? ["session_title", "checkout_title"] : ["session_title"]),
     livenessTimeoutMs: LIVENESS_TIMEOUT_MS,
     standbyRetryMs: LOCK_RETRY_MS,
     autoConnect: false,

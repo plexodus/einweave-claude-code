@@ -14,7 +14,10 @@
  * POST `/tool/:name` with a JSON object of arguments: an action a PERSON started in the pane (Take,
  * Release, Connect, a `/einweave` command), run by the same code as the MCP tool of that name and
  * answered with its result. Only the tools the routes allow (server.ts PERSON_TOOLS): the socket is not
- * a way to run any tool. A route that fails answers `{ error }` with a 4xx/5xx; anything else is 404.
+ * a way to run any tool. POST `/turn` (RFC-038). RFC-039 D7: POST `/root` `{path}` (the window's working
+ * root: answered once its checkout is read, so the prompt hook that follows sees the new name) and POST
+ * `/rename-seen` with no body (a `/rename` ran in this window). Neither is a hook op: they never count as
+ * hook liveness. A route that fails answers `{ error }` with a 4xx/5xx; anything else is 404.
  *
  * SAFETY is the control socket's, copied rather than reinvented (delivery/ctl-server.ts): the socket is
  * 0600 in a directory verified 0700 and ours (private-dir.ts) before anything is bound; it binds at a
@@ -54,6 +57,27 @@ export interface ModRoutes {
   sessions(): Promise<unknown>;
   /** RFC-038 D3: one post of the mod's ordered turn sender (JSON, unchecked here); a malformed one is a ModHttpError 400. */
   turn(post: unknown): Promise<unknown>;
+  /** RFC-039 D7: the window's working root (absolute); resolves once its checkout is read. */
+  root(path: string): Promise<unknown>;
+  /** RFC-039 D7: a `/rename` ran in this window (the args are not authoritative: the transcript is). */
+  renameSeen(): Promise<unknown>;
+}
+
+/** POSTs, by route head. Everything else is a GET. */
+const POST_HEADS = new Set(["tool", "turn", "root", "rename-seen"]);
+
+/** `/root`'s body: `{ path }`, absolute, one line, no NUL. Null = refuse it (400). Shared with the mod's sender. */
+export function parseRootPost(text: string): string | null {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const path = (body as { path?: unknown }).path;
+  if (typeof path !== "string" || !path.startsWith("/") || /[\0\n\r]/.test(path)) return null;
+  return path;
 }
 
 export interface ModServerOptions {
@@ -98,8 +122,9 @@ export function modHandler(routes: ModRoutes): (req: Request) => Promise<Respons
     const [, head, rest, ...more] = url.pathname.split("/");
     // POST is an action (a tool, a turn report), and only that; a GET carries no body: refuse one rather than read it.
     const post = req.method === "POST";
-    if (post !== (head === "tool" || head === "turn")) return json(405, { error: post ? "GET only here" : "POST only" });
-    if (!post && (req.body !== null || req.headers.has("transfer-encoding") || Number(req.headers.get("content-length") ?? 0) > 0)) return json(400, { error: "no body expected" });
+    if (post !== POST_HEADS.has(head ?? "")) return json(405, { error: post ? "GET only here" : "POST only" });
+    const bodyless = req.body === null && !req.headers.has("transfer-encoding") && Number(req.headers.get("content-length") ?? 0) === 0;
+    if ((!post || head === "rename-seen") && !bodyless) return json(400, { error: "no body expected" });
     let id = "";
     if (rest !== undefined) {
       try {
@@ -138,6 +163,14 @@ export function modHandler(routes: ModRoutes): (req: Request) => Promise<Respons
           }
           return json(200, await routes.turn(body));
         }
+        if (head === "root" && rest === undefined) {
+          const text = await req.text();
+          if (text.length > MAX_BODY) return json(413, { error: "root post too large" });
+          const path = parseRootPost(text);
+          if (path === null) return json(400, { error: "body must be {\"path\": an absolute path}" });
+          return json(200, await routes.root(path));
+        }
+        if (head === "rename-seen" && rest === undefined) return json(200, await routes.renameSeen());
         if (head === "search" && rest === undefined) {
           const q = url.searchParams;
           const query = q.get("q") ?? "";
