@@ -10,7 +10,7 @@
  * The config dir is Claude Code's: `CLAUDE_CONFIG_DIR` (measured 2026-12-03: it reaches the MCP server's
  * environment), else `~/.claude`.
  */
-import { realpathSync } from "node:fs";
+import { constants, realpathSync } from "node:fs";
 import { open, realpath, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
@@ -21,10 +21,11 @@ export function claudeConfigDir(env: NodeJS.ProcessEnv = process.env): string {
 
 const under = (path: string, dir: string) => path.startsWith(dir + sep);
 
+/** `projects/` as Claude Code names it, and its real path (the config dir, or `projects` itself, may be a link). */
 function projectsDirs(configDir: string): string[] {
   const dirs = [join(resolve(configDir), "projects")];
   try {
-    dirs.push(join(realpathSync(configDir), "projects"));
+    dirs.push(realpathSync(join(configDir, "projects")));
   } catch {}
   return dirs;
 }
@@ -40,9 +41,10 @@ export function acceptTranscript(path: unknown, sid: string, configDir = claudeC
 /** Opens a candidate for reading; throws when its real path left `projects/` or it is not a regular file. */
 export async function openTranscript(candidate: string, configDir = claudeConfigDir()): Promise<FileHandle> {
   const real = await realpath(candidate);
-  const projects = join(await realpath(configDir), "projects");
+  const projects = await realpath(join(configDir, "projects"));
   if (!under(real, projects)) throw new Error("transcript outside the Claude config dir");
-  const fh = await open(real, "r");
+  // Non-blocking: opening a fifo for reading would otherwise wait for a writer, and every later read with it.
+  const fh = await open(real, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     if (!(await fh.stat()).isFile()) throw new Error("transcript is not a regular file");
     return fh;

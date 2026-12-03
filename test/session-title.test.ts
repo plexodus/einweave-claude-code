@@ -126,6 +126,37 @@ describe("the window's name reaches einweave (RFC-039 D6)", () => {
     });
   }, 60_000);
 
+  test("only a prompt's title is compared: SessionStart's (the name before its hooks ran) and stop's never count", async () => {
+    writeFileSync(transcript(CONV), custom("real"));
+    await sessionStart(CONV, "startup");
+    await run({ naming: ON }, {}, async (stub) => {
+      expect(await until(() => sent(stub).includes("transcript_custom:real"), 20_000)).toBe(true);
+      const sock = ctlSocketPath(dir, process.pid);
+      await sessionStart(CONV, "resume", { session_title: "at-start" }); // the real hook: the op carries the title
+      await askCtl(sock, { op: "stop", sid: CONV, transcript: transcript(CONV), title: "at-stop" });
+      await Bun.sleep(800);
+      expect(sent(stub).filter((t) => t.startsWith("hook:"))).toEqual([]);
+      expect(stub.stats.drifts).toBe(0);
+    });
+  }, 60_000);
+
+  test("a prompt's title split inside a UTF-8 character across two socket writes arrives whole", async () => {
+    writeFileSync(transcript(CONV), custom("real"));
+    await sessionStart(CONV, "startup");
+    await run({ naming: ON }, {}, async (stub) => {
+      expect(await until(() => sent(stub).includes("transcript_custom:real"), 20_000)).toBe(true);
+      const line = Buffer.from(JSON.stringify({ op: "prompt", id: null, sid: CONV, transcript: transcript(CONV), title: "grå-hook" }) + "\n");
+      const cut = line.indexOf(Buffer.from("å")) + 1; // between the two bytes of "å"
+      const sock = await Bun.connect({ unix: ctlSocketPath(dir, process.pid), socket: { data() {} } });
+      sock.write(line.subarray(0, cut));
+      sock.flush();
+      await Bun.sleep(100);
+      sock.write(line.subarray(cut));
+      expect(await until(() => sent(stub).includes("hook:grå-hook"), 5_000)).toBe(true);
+      sock.end();
+    });
+  }, 60_000);
+
   test("EINWEAVE_SESSION_KEY fixed + /clear: the session key stays, the NEW conversation's transcript is read", async () => {
     writeFileSync(transcript(CONV), custom("first"));
     writeFileSync(transcript(CONV_B), custom("after-clear"));

@@ -6,13 +6,16 @@
  * - `fs.watch` on the transcript, THROTTLED, not debounced: the first event schedules ONE read `throttleMs` later and
  *   events until then join it. A resetting debounce never reads while Claude Code streams a long turn (measured).
  * - every hook op (`poke`) and a `tickMs` timer: attach the watch once the file exists (a fresh conversation's
- *   transcript appears later than the first hook), and `stat` (size, mtime) to backstop a dropped watch event. With
- *   no path known, the tick asks `lookup` (the mapping file) again.
+ *   transcript appears later than the first hook), and `stat` (size, mtime) to backstop a dropped watch event. The
+ *   tick also asks `lookup` (the mapping file) every time: a re-key that came with no hook op (a lost SessionStart)
+ *   still moves the tracker to the new conversation's transcript (its path names the conversation).
  *
- * The hook's own value (`session_title`, UserPromptSubmit / SessionStart) is authoritative when present: it is
+ * The hook's own value (UserPromptSubmit's `session_title`; RFC-039 D6) is authoritative when present: it is
  * compared with the reader's custom title only after a read that started AFTER it reached the end of the file (a
- * `/rename` just before the prompt is then already read), and a mismatch means Claude Code's format moved: `drift()`
- * once per conversation, and the hook's value is sent until the reader's custom title changes.
+ * `/rename` just before the prompt is then already read). It is a drift only when it matches NEITHER the custom title
+ * read before the prompt NOR the one read now (a `/rename` just after the prompt moves the reader, not the format):
+ * `drift()` once per conversation, and the hook's value is sent until the reader's custom title changes or a later
+ * prompt's value agrees with the reader again.
  *
  * Off (`enable(false)`) reads nothing and watches nothing. Nothing is sent before a read has reached the end of the
  * file, and a failed read sends nothing: an I/O error is never "the window has no name".
@@ -27,8 +30,9 @@ type Closable = { close(): void };
 
 export type TitleTrackerDeps = {
   setTitle(title: string | null, source: TitleSource): void;
-  drift(): void;
-  /** The transcript path when none is attached (the mapping file); asked on `poke` and on the tick. */
+  /** Reports a drift; false when there is no Session to report it on (the next `replay()` reports it). */
+  drift(): boolean;
+  /** The mapped conversation's transcript (the mapping file); asked on the tick, by `follow()`, and on `poke` with no path. */
   lookup?: () => string | null;
   reader?: (path: string) => TitleReaderLike;
   /** Watches `path`; `onChange` per event, `onGone` when the watch ended (re-attached on the next poke or tick). */
@@ -39,6 +43,8 @@ export type TitleTrackerDeps = {
 };
 
 type Value = { title: string | null; source: TitleSource };
+/** A prompt's `session_title`, with the custom title the reader had at EOF when it arrived (undefined = no read yet). */
+type Hook = { title: string | null; before: string | null | undefined };
 
 function defaultWatch(path: string, onChange: () => void, onGone: () => void): Closable {
   const w = fsWatch(path, { persistent: false }, (event) => {
@@ -72,10 +78,14 @@ export class TitleTracker {
   private seenEof = false;
   private value: Value | undefined;
   /** A hook value waiting for a read that reaches the end of the file. */
-  private hookPending: string | null | undefined;
+  private hookPending: Hook | undefined;
+  /** The reader's custom title at its last read that reached EOF. */
+  private eofCustom: string | null | undefined;
   /** After a drift: the hook's value, kept until the reader's custom title moves off `readerCustom`. */
   private override: { title: string | null; readerCustom: string | null } | null = null;
   private drifted = false;
+  /** A drift `drift()` could not report yet. */
+  private driftOwed = false;
   private lastStat = "";
   private readonly throttleMs: number;
   private readonly tickMs: number;
@@ -112,27 +122,33 @@ export class TitleTracker {
     else this.poke(); // no path known yet: ask the mapping now, not at the first tick
   }
 
-  /** A hook op's `session_title`: a string or null = the field was there; undefined = the input had none. */
+  /** A prompt's `session_title`: a string or null = the field was there; undefined = the input had none. */
   hookTitle(title: string | null | undefined): void {
-    if (title !== undefined && this.on) this.hookPending = title;
+    if (title !== undefined && this.on) this.hookPending = { title, before: this.eofCustom };
     this.poke();
+  }
+
+  /** The mapping names another conversation's transcript: attach it (before `replay()`, so a new Session never gets
+   * the old conversation's name). */
+  follow(): void {
+    if (!this.on) return;
+    const p = this.deps.lookup?.() ?? null;
+    if (p && p !== this.path) this.attach(p);
   }
 
   /** A hook op ran: attach if the file is there now, and read what was appended. */
   poke(): void {
     if (!this.on) return;
-    if (!this.path) {
-      const p = this.deps.lookup?.() ?? null;
-      if (p) return this.attach(p);
-      return;
-    }
+    if (!this.path) return this.follow();
     this.ensureWatch();
     this.schedule();
   }
 
   /** A new Session object: its title is unset until told, so the current value goes again. */
   replay(): void {
-    if (this.on && this.value) this.deps.setTitle(this.value.title, this.value.source);
+    if (!this.on) return;
+    if (this.value) this.deps.setTitle(this.value.title, this.value.source);
+    if (this.driftOwed && this.deps.drift()) this.driftOwed = false;
   }
 
   private reset(): void {
@@ -144,8 +160,10 @@ export class TitleTracker {
     this.seenEof = false;
     this.value = undefined;
     this.hookPending = undefined;
+    this.eofCustom = undefined;
     this.override = null;
     this.drifted = false;
+    this.driftOwed = false;
     this.lastStat = "";
   }
 
@@ -181,8 +199,8 @@ export class TitleTracker {
   }
 
   private async onTick(): Promise<void> {
-    if (!this.on) return;
-    if (!this.path) return this.poke();
+    this.follow();
+    if (!this.on || !this.path) return;
     this.ensureWatch();
     const gen = this.gen;
     const s = await (this.deps.stat ?? defaultStat)(this.path);
@@ -225,19 +243,24 @@ export class TitleTracker {
     }
   }
 
-  private handle(res: TranscriptTitles, hook: string | null | undefined): void {
+  private handle(res: TranscriptTitles, hook: Hook | undefined): void {
     if (!res.ok) return;
-    if (res.atEof) this.seenEof = true;
     if (this.override && res.custom !== this.override.readerCustom) this.override = null;
-    if (hook !== undefined && res.atEof && this.hookPending === hook) {
+    if (hook && res.atEof && this.hookPending === hook) {
       this.hookPending = undefined;
-      if (hook !== res.custom) {
+      // The latest prompt's value decides: it agrees (or the reader moved after it) → follow the reader.
+      this.override = null;
+      if (hook.title !== res.custom && hook.title !== hook.before) {
         if (!this.drifted) {
           this.drifted = true;
-          this.deps.drift();
+          if (!this.deps.drift()) this.driftOwed = true;
         }
-        this.override = { title: hook, readerCustom: res.custom };
+        this.override = { title: hook.title, readerCustom: res.custom };
       }
+    }
+    if (res.atEof) {
+      this.seenEof = true;
+      this.eofCustom = res.custom;
     }
     if (!this.seenEof) return;
     const custom = this.override ? this.override.title : res.custom;

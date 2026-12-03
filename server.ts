@@ -1302,17 +1302,13 @@ function authSessionInfoForFrame(): Record<string, string> {
  * the conversation, and the window's name is then the new conversation's.
  */
 let titleConversation: string | null = null;
-/** A drift found while no Session existed: the next one reports it. */
-let titleDriftPending = false;
 const titles = new TitleTracker({
   setTitle: (title, source) => session?.setTitle(title, source),
-  drift: () => {
-    if (session) session.reportTitleDrift();
-    else titleDriftPending = true;
-  },
+  // No Session (mid re-key): the tracker owes it, and `replay()` reports it on the next one.
+  drift: () => (session ? (session.reportTitleDrift(), true) : false),
+  // The path names the conversation; `titleConversation` stays onHookInfo's (an older hook's /clear sends no path).
   lookup: () => {
     const m = mappedConversation();
-    if (m) titleConversation = m.id;
     return m ? mappedTranscript(m) : null;
   },
   reader: (path) => new TitleReader(path, { open: (candidate) => openTranscript(candidate) }),
@@ -1340,7 +1336,9 @@ function onHookInfo(op: "prompt" | "stop" | "session", info: HookInfo): void {
   const ours = info.sid === m.id;
   const fromHook = ours && info.transcript ? acceptTranscript(info.transcript, m.id) : null;
   if (fromHook) titles.attach(fromHook);
-  if (ours && op !== "stop") titles.hookTitle(info.title);
+  // RFC-039 D6: only UserPromptSubmit's title is compared. SessionStart's is the name BEFORE every SessionStart hook
+  // ran, and a hook may name the window in that same event (4b's checkout title does).
+  if (ours && op === "prompt") titles.hookTitle(info.title);
   else titles.poke();
 }
 
@@ -1822,12 +1820,10 @@ async function openSession(opts: { takeover?: boolean; gatewayTakeover?: boolean
   });
   created = s;
   session = s;
-  // RFC-039 D6: a new Session's title is unset until told (and a drift found without one is reported now).
+  // RFC-039 D6: a new Session's title is unset until told (and a drift found without one is reported now). The
+  // mapping may have moved with no hook op (a re-key from the mapping file): follow it first.
+  titles.follow();
   titles.replay();
-  if (titleDriftPending) {
-    titleDriftPending = false;
-    s.reportTitleDrift();
-  }
   seedTurn(s);
   replaceSentBy = replace ? s : null;
   standbyHolder = null;
@@ -3321,7 +3317,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
 
 /**
  * RFC-028 D6: the label route stores this session's label on its grant ("" clears it); it is the label
- * now, and no auth frame needs to carry it. Returns the server's suffixed "Name · #id" form.
+ * now, and no auth frame needs to carry it. Returns the session's resolved name (RFC-039 D8).
  */
 async function renameOnServer(label: string): Promise<string> {
   const res = await apiFetch(
@@ -3329,10 +3325,11 @@ async function renameOnServer(label: string): Promise<string> {
     { method: "PUT", body: JSON.stringify({ label }) }
   );
   if (!res.ok) throw new Error(`einweave API error ${res.status}: ${await res.text()}`);
-  const data = (await res.json()) as { label?: string };
+  const data = (await res.json()) as { label?: string; name?: string };
   // The RAW label, not the suffixed form the server answers with.
   labelSetting.applied(label);
-  return data.label ?? "";
+  // RFC-039 D8: the resolved name, never the composed "name · #id" label.
+  return data.name ?? "";
 }
 
 // RFC-028 D3/D8: the hold verbs. HTTP goes through apiFetch (a proof per request); this window's

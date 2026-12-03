@@ -106,7 +106,8 @@ const MAX_LINE = 4096;
 const MAX_OUT = 8 * 1024 * 1024;
 
 /** `out`: bytes the socket has not taken yet; `ending`: end once they are out. */
-type Conn = { buf: string; unwatch?: () => void; out?: Uint8Array; ending?: boolean };
+/** `dec` streams: a chunk may end inside a UTF-8 character (titles and paths are not ASCII). */
+type Conn = { buf: string; dec: TextDecoder; unwatch?: () => void; out?: Uint8Array; ending?: boolean };
 
 const enc = new TextEncoder();
 
@@ -280,7 +281,7 @@ export async function openCtlServer<E extends { id: string }>(o: CtlServerOption
       unix: tmp,
       socket: {
         open(s) {
-          s.data = { buf: "" };
+          s.data = { buf: "", dec: new TextDecoder() };
         },
         drain(s) {
           flush(s);
@@ -294,7 +295,7 @@ export async function openCtlServer<E extends { id: string }>(o: CtlServerOption
         data(s: Socket<Conn>, chunk) {
           // A watcher has said all it will: anything more is not ours.
           if (watchers.has(s)) return;
-          s.data.buf += chunk.toString();
+          s.data.buf += s.data.dec.decode(chunk, { stream: true });
           if (s.data.buf.length > MAX_LINE) return void s.end();
           const nl = s.data.buf.indexOf("\n");
           if (nl < 0) return;

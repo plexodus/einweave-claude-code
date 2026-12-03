@@ -60,4 +60,22 @@ describe("openTranscript (on every read)", () => {
     mkdirSync(join(proj, `${SID}.jsonl`));
     await expect(openTranscript(join(proj, `${SID}.jsonl`), cfg)).rejects.toThrow("regular file");
   });
+  test("a fifo is refused at once (opening one for reading must not wait for a writer)", async () => {
+    const fifo = join(proj, `${SID}.jsonl`);
+    expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
+    const hung = new Promise<string>((r) => setTimeout(() => r("hung"), 2_000));
+    const got = await Promise.race([openTranscript(fifo, cfg).then(() => "opened", (e: Error) => e.message), hung]);
+    expect(got).toContain("regular file");
+  });
+  test("projects/ itself a symlink (a dotfiles or volume setup): its files open, and its real path is accepted", async () => {
+    const cfg2 = join(root, "claude2");
+    const realProjects = join(root, "elsewhere", "projects");
+    mkdirSync(join(realProjects, "-r"), { recursive: true });
+    mkdirSync(cfg2);
+    symlinkSync(realProjects, join(cfg2, "projects"));
+    writeFileSync(join(realProjects, "-r", `${SID}.jsonl`), "{}\n");
+    const fh = await openTranscript(join(cfg2, "projects", "-r", `${SID}.jsonl`), cfg2);
+    await fh.close();
+    expect(acceptTranscript(join(realProjects, "-r", `${SID}.jsonl`), SID, cfg2)).toBe(join(realProjects, "-r", `${SID}.jsonl`));
+  });
 });

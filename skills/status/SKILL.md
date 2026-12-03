@@ -54,7 +54,7 @@ Report the snapshot itself:
   `label` is the manual name, null when none was set by hand.
 - Session names (`naming`): `nameFollowsRuntime` — the session follows the window's name
   (`readsWindowName` says whether this window is reading it now); the setting lives in
-  einweave (the agent's settings → Session names). Omit when `naming` is null (an older server).
+  einweave (the agent's settings → Session names). Omit when `naming` is null (not connected yet, or an older server).
 - Kind (`kind`: `session` = work session, `gateway` = the agent's triage connection) and,
   once authenticated, the server's `scope` (which channels' unheld work this session takes)
   and `holds` (the thread ids it holds).

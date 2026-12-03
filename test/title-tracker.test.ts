@@ -35,12 +35,12 @@ function fakeWatch() {
   return { w, watch };
 }
 
-function tracker(over: Partial<TitleTrackerDeps> = {}) {
+function tracker(over: Partial<TitleTrackerDeps> = {}, hasSession = () => true) {
   const sent: Array<[string | null, string]> = [];
   let drifts = 0;
   const t = new TitleTracker({
     setTitle: (title, source) => sent.push([title, source]),
-    drift: () => drifts++,
+    drift: () => hasSession() && (drifts++, true),
     throttleMs: 40,
     tickMs: 60_000,
     stat: async () => null,
@@ -301,6 +301,139 @@ describe("TitleTracker", () => {
     size = 2;
     await sleep(120);
     expect(state.reads).toBe(reads + 1);
+    t.enable(false);
+  });
+
+  test("another hook names the window after our prompt's value: no drift, the reader's name (real file)", async () => {
+    const file = join(dir, "s.jsonl");
+    writeFileSync(file, custom("Y"));
+    const { t, sent, drifts } = tracker({ watch: fakeWatch().watch });
+    t.attach(file);
+    t.enable(true);
+    await sleep(80);
+    t.hookTitle("Y"); // the name before this UserPromptSubmit's hooks ran
+    appendFileSync(file, custom("Z")); // another plugin's hook renamed the window in the same event
+    await sleep(100);
+    expect(drifts()).toBe(0);
+    expect(sent.at(-1)).toEqual(["Z", "transcript_custom"]);
+    t.hookTitle("Z");
+    await sleep(100);
+    expect(drifts()).toBe(0);
+    expect(sent.at(-1)).toEqual(["Z", "transcript_custom"]);
+    t.enable(false);
+  });
+
+  test("after a drift, a later prompt that agrees with the reader again ends the hook's override", async () => {
+    const { reader } = fakeReader({ custom: "B" });
+    const { t, sent, drifts } = tracker({ reader: () => reader, watch: fakeWatch().watch });
+    t.attach("/x/t.jsonl");
+    t.enable(true);
+    await sleep(80);
+    t.hookTitle("A");
+    await sleep(80);
+    expect(drifts()).toBe(1);
+    expect(sent.at(-1)).toEqual(["A", "hook"]);
+    t.hookTitle("B");
+    await sleep(80);
+    expect(sent.at(-1)).toEqual(["B", "transcript_custom"]);
+    t.enable(false);
+  });
+
+  test("a hook value that arrives while a read is in flight waits for the next read", async () => {
+    let answer: ((r: TranscriptTitles) => void) | null = null;
+    let custom_: string | null = "old";
+    const reader: TitleReaderLike = {
+      read: () =>
+        answer === null && custom_ === "pending"
+          ? new Promise((r) => (answer = r))
+          : Promise.resolve({ ok: true, custom: custom_, ai: null, atEof: true }),
+    };
+    const { t, sent, drifts } = tracker({ reader: () => reader, watch: fakeWatch().watch });
+    t.attach("/x/t.jsonl");
+    t.enable(true);
+    await sleep(80); // "old" read at EOF
+    custom_ = "pending";
+    t.poke();
+    await sleep(60); // that read is in flight now
+    expect(answer).not.toBeNull();
+    t.hookTitle("new"); // /rename new, then a prompt: arrived after the in-flight read began
+    custom_ = "new";
+    answer!({ ok: true, custom: "old", ai: null, atEof: true }); // what the file held when that read began
+    await sleep(100);
+    expect(drifts()).toBe(0);
+    expect(sent.at(-1)).toEqual(["new", "transcript_custom"]);
+    t.enable(false);
+  });
+
+  test("a drift found with no Session is owed: the next replay reports it, once", async () => {
+    const { reader } = fakeReader({ custom: null });
+    let has = false;
+    const { t, drifts } = tracker({ reader: () => reader, watch: fakeWatch().watch }, () => has);
+    t.attach("/x/t.jsonl");
+    t.enable(true);
+    await sleep(80);
+    t.hookTitle("hooked");
+    await sleep(80);
+    expect(drifts()).toBe(0); // no Session to report it on
+    has = true;
+    t.replay();
+    expect(drifts()).toBe(1);
+    t.replay();
+    expect(drifts()).toBe(1);
+    t.enable(false);
+  });
+
+  test("the tick follows the mapping to a new conversation with no hook op (a lost SessionStart)", async () => {
+    const a = join(dir, "a.jsonl");
+    const b = join(dir, "b.jsonl");
+    writeFileSync(a, custom("first"));
+    writeFileSync(b, custom("second"));
+    let mapped = a;
+    const { t, sent } = tracker({ lookup: () => mapped, watch: fakeWatch().watch, tickMs: 30 });
+    t.enable(true);
+    await sleep(100);
+    expect(sent.at(-1)).toEqual(["first", "transcript_custom"]);
+    mapped = b;
+    await sleep(150);
+    expect(sent.at(-1)).toEqual(["second", "transcript_custom"]);
+    t.enable(false);
+  });
+
+  test("follow(): the mapped conversation is attached before a replay, so a new Session never gets the old name", async () => {
+    const a = join(dir, "a.jsonl");
+    const b = join(dir, "b.jsonl");
+    writeFileSync(a, custom("first"));
+    writeFileSync(b, custom("second"));
+    let mapped = a;
+    const { t, sent } = tracker({ lookup: () => mapped, watch: fakeWatch().watch, tickMs: 60_000 });
+    t.enable(true);
+    await sleep(100);
+    mapped = b;
+    sent.length = 0;
+    t.follow();
+    t.replay();
+    expect(sent).toEqual([]);
+    await sleep(100);
+    expect(sent).toEqual([["second", "transcript_custom"]]);
+    t.enable(false);
+  });
+
+  test("an old conversation's watch ending does not close the new conversation's watch", async () => {
+    const gone: Array<() => void> = [];
+    let open = 0;
+    const watch: TitleTrackerDeps["watch"] = (_p, _c, onGone) => {
+      open++;
+      gone.push(onGone);
+      return { close: () => open-- };
+    };
+    const { reader } = fakeReader({ custom: "c" });
+    const { t } = tracker({ reader: () => reader, watch });
+    t.enable(true);
+    t.attach("/a");
+    t.attach("/b");
+    expect(open).toBe(1);
+    gone[0]!(); // /a's watcher reports its end late
+    expect(open).toBe(1);
     t.enable(false);
   });
 });
