@@ -156,6 +156,17 @@ export type SessionStatus = {
     kind: "naming";
     naming: SessionNaming;
 }
+/**
+ * RFC-039: THIS session's resolved name changed while its socket is up — a rename, the runtime's title, a settings
+ * toggle, a checkout move (the server's `agent_context` `updated` about this session). `nameSource` is where it
+ * came from (`manual`, `runtime`, `derived`). Only a CHANGE: a name equal to the last one said (here or in
+ * `authenticated.name`) is not repeated. A reconnect says the current name in `authenticated.name` instead.
+ */
+ | {
+    kind: "name";
+    name: string;
+    nameSource?: string;
+}
 /** A server `error` frame. Most precede a close (`closed` follows); the rest are only said here. */
  | {
     kind: "server_error";
@@ -284,6 +295,8 @@ export declare class Session {
     private readonly resolveClosed;
     private readonly closedPromise;
     private myContextId;
+    /** RFC-039: this session's name as last said (`authenticated.name`, then each `name`): a frame repeating it is not a change. */
+    private myName;
     private agentId;
     private agentName;
     private heartbeatMs;

@@ -430,6 +430,19 @@ declare const WIRE: {
             runtimeNameFollowsCheckout: boolean;
         };
     };
+    agent_context: {
+        label?: string | undefined;
+        state?: string | undefined;
+        name?: string | undefined;
+        nameSource?: string | undefined;
+        priority?: number | undefined;
+        previousState?: string | undefined;
+        clientVersion?: string | null | undefined;
+        agentId: string;
+        contextId: string | null;
+        event: "registered" | "updated" | "state_change" | "deregistered" | "expired";
+        timestamp: string;
+    };
 };
 type _SessionInfo = typeof WIRE.sessionInfo;
 /**
@@ -585,6 +598,13 @@ type _SessionNaming = (typeof WIRE.session_naming)["naming"];
  */
 export interface SessionNaming extends _SessionNaming {
 }
+type _AgentContextPayload = typeof WIRE.agent_context;
+/**
+ * One of the agent's sessions came, went or changed (`event`). The SDK acts only on THIS session's own `updated`
+ * (its name changed: the `name` status); `contextId` is null outside the agent's session audience.
+ */
+export interface AgentContextPayload extends _AgentContextPayload {
+}
 /** The server frames this SDK acts on, discriminated on `type` (any other type is ignored). */
 export type AgentFrame = (Envelope<AuthenticatedPayload> & {
     type: "authenticated";
@@ -612,6 +632,8 @@ export type AgentFrame = (Envelope<AuthenticatedPayload> & {
     type: "error";
 }) | (Envelope<SessionNamingPayload> & {
     type: "session_naming";
+}) | (Envelope<AgentContextPayload> & {
+    type: "agent_context";
 });
 /**
  * `GET /api/deliveries` — the same payloads the frames carry, one keyset page of them. Hand-typed

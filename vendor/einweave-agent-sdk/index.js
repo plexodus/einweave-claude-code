@@ -260,6 +260,7 @@ class Session {
   resolveClosed;
   closedPromise;
   myContextId = null;
+  myName = null;
   agentId;
   agentName;
   heartbeatMs = null;
@@ -966,6 +967,14 @@ class Session {
         this.flushTitle();
         return;
       }
+      case "agent_context": {
+        const p = env.payload;
+        if (fresh && p.event === "updated" && this.myContextId !== null && p.contextId === this.myContextId && typeof p.name === "string" && p.name && p.name !== this.myName) {
+          this.myName = p.name;
+          this.emitStatus({ kind: "name", name: p.name, ...typeof p.nameSource === "string" ? { nameSource: p.nameSource } : {} });
+        }
+        return;
+      }
       case "for_you":
         if (typeof env.payload.id === "string")
           this.emitStatus({ kind: "for_you", item: env.payload });
@@ -984,6 +993,7 @@ class Session {
   }
   handleAuthenticated(p) {
     this.myContextId = typeof p.contextId === "string" && p.contextId ? p.contextId : null;
+    this.myName = typeof p.name === "string" && p.name ? p.name : null;
     this.agentId = typeof p.agentId === "string" ? p.agentId : undefined;
     this.agentName = typeof p.agentName === "string" ? p.agentName : undefined;
     this.heartbeatMs = typeof p.heartbeatMs === "number" && p.heartbeatMs > 0 ? p.heartbeatMs : null;
@@ -1154,7 +1164,7 @@ function withDetails(base, details) {
 }
 
 // src/runtime/sdk-version.generated.ts
-var SDK_VERSION = "0.43.0";
+var SDK_VERSION = "0.44.0";
 
 // src/runtime/api.ts
 var HTTP_TIMEOUT_MS = 20000;
