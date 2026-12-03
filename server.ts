@@ -612,6 +612,7 @@ function minimalSessionInfo(): Record<string, string> {
 
 async function collectSessionInfo(): Promise<Record<string, string>> {
   const info = minimalSessionInfo();
+  await rootFromMapping();
   // A read superseded by a newer root answers null: the newer root's read is the one that counts.
   const c = (await checkout.read()) ?? checkout.current;
   if (c) Object.assign(info, checkoutDetails(c));
@@ -1319,6 +1320,16 @@ function mappedTranscript(m: ConversationMapping): string | null {
  * A hook op ran (delivery/ctl-server.ts). The control socket is reachable by any process of this user, so its `sid`
  * must be the conversation the mapping names for THIS Claude Code before its transcript or title count.
  */
+/**
+ * RFC-039 D7: until the mod reports the window's root, the SessionStart hook's `cwd` is it (`claude -w` starts in a
+ * worktree), else the project dir.
+ */
+async function rootFromMapping(): Promise<void> {
+  if (modRootAt !== null) return;
+  const r = mappedConversation()?.root;
+  if (r && r !== checkout.rootPath) await checkout.setRoot(r);
+}
+
 function onHookInfo(op: "prompt" | "stop" | "session", info: HookInfo): { title?: string } | void {
   if (!session?.naming() && Date.now() - namingReadAt > NAMING_READ_MS) void readNamingNow();
   const m = mappedConversation();
@@ -1667,6 +1678,8 @@ interface ConversationMapping {
   id: string;
   source: string;
   transcript: string | null;
+  /** RFC-039 D7: the window's root as the SessionStart hook saw it (`cwd`); null = not said. */
+  root: string | null;
 }
 
 /**
@@ -1680,7 +1693,12 @@ function mappedConversationOf(pid: number): ConversationMapping | null {
     try {
       const m = JSON.parse(readFileSync(join(dir, `pid-${pid}.json`), "utf8")) as Record<string, unknown>;
       if (m.claudePid === pid && typeof m.sessionId === "string" && SESSION_KEY_REGEX.test(m.sessionId)) {
-        return { id: m.sessionId, source: typeof m.source === "string" ? m.source : "", transcript: typeof m.transcript === "string" ? m.transcript : null };
+        return {
+          id: m.sessionId,
+          source: typeof m.source === "string" ? m.source : "",
+          transcript: typeof m.transcript === "string" ? m.transcript : null,
+          root: typeof m.root === "string" && m.root.startsWith("/") ? m.root : null,
+        };
       }
     } catch {}
   }

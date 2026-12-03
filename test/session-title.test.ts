@@ -358,5 +358,15 @@ describe("the window follows its checkout (RFC-039 D7)", () => {
       w.end();
     });
   }, 60_000);
+
+  test("before the mod reports a root, the SessionStart hook's cwd is the window's (a `claude -w` start), not the project dir", async () => {
+    const wt = repoOn("tasks/55-wt");
+    writeFileSync(transcript(CONV), "");
+    await sessionStart(CONV, "startup", { cwd: wt });
+    await run({ naming: ON }, { CLAUDE_PROJECT_DIR: dir }, async (stub, client) => {
+      expect(await until(async () => (await status(client)).websocket === "connected", 20_000)).toBe(true);
+      expect((stub.stats.authSessionInfo[0] as Record<string, string> | undefined)?.branchName).toBe("tasks/55-wt");
+    });
+  }, 60_000);
 });
 
