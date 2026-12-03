@@ -833,6 +833,18 @@ export function startAuthStub(opts: StubOptions = {}) {
     pushNaming(naming: { nameFollowsRuntime: boolean; runtimeNameFollowsCheckout: boolean }) {
       for (const ws of core.sockets) (ws as any).send(JSON.stringify({ v: 2, type: "session_naming", payload: { naming } }));
     },
+    /**
+     * RFC-039 (SDK 0.44): this session was renamed while connected — the server's `agent_context` `updated` about the
+     * socket's OWN context (its session audience includes itself). `contextId` = the session key `authenticated` named.
+     */
+    pushOwnName(name: string, nameSource = "manual") {
+      for (const ws of core.sockets) {
+        const s = core.sessions.get((ws as any).data.session);
+        if (!s) continue;
+        const payload = { event: "updated", agentId: "agent-1", contextId: s.key, label: `Agent · #${s.key.slice(-4)}`, name, nameSource, timestamp: new Date().toISOString() };
+        (ws as any).send(JSON.stringify({ v: 2, type: "agent_context", payload }));
+      }
+    },
     stop: () => server.stop(true),
   };
 }

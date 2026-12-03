@@ -67,6 +67,11 @@ describe("the window's name reaches einweave (RFC-039 D6)", () => {
       expect(ui.session).toMatchObject({ label: null, name: "bridge · main" });
       stub.pushNaming(OFF);
       expect(await until(async () => JSON.stringify((await status(client)).naming) === JSON.stringify(OFF), 5_000)).toBe(true);
+      // SDK 0.44: a rename while connected (the server's own `agent_context` `updated`) reaches status and the pane.
+      stub.pushOwnName("fix login");
+      expect(await until(async () => (await status(client)).name === "fix login", 5_000)).toBe(true);
+      const after = JSON.parse(((await client.callTool({ name: "ui_state", arguments: {} })) as any).content[0].text);
+      expect(after.session).toMatchObject({ label: null, name: "fix login" });
     });
   }, 40_000);
 

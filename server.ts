@@ -1909,6 +1909,12 @@ function onStatus(st: SessionStatus): void {
       titles.enable(st.naming.nameFollowsRuntime);
       return;
     }
+    case "name": {
+      // RFC-039 D8: this session was renamed while connected (its own `agent_context` `updated`; SDK 0.44).
+      sessionName = st.name.trim() || null;
+      if (uiWatch.subscribers() > 0) refreshUi();
+      return;
+    }
     case "closed": {
       const upFor = authenticatedAt === null ? 0 : Date.now() - authenticatedAt;
       authenticated = false;
@@ -3648,7 +3654,7 @@ async function uiChannel(channelIdArg: string) {
     kind: t.kind ?? null,
     lastActivityAt: t.lastActivityAt ?? null,
     ...(t.hold
-      ? { hold: { state: t.hold.state, holder: t.hold.holder ? { id: t.hold.holder.id, label: cleanOrNull(t.hold.holder.label), name: cleanOrNull((t.hold.holder as { name?: string | null }).name), online: t.hold.holder.online, parked: t.hold.holder.parked } : null } }
+      ? { hold: { state: t.hold.state, holder: t.hold.holder ? { id: t.hold.holder.id, label: cleanOrNull(t.hold.holder.label), name: cleanOrNull(t.hold.holder.name), online: t.hold.holder.online, parked: t.hold.holder.parked } : null } }
       : {}),
   }));
   return { channel_id: channelId, threads };
