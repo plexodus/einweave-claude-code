@@ -3285,6 +3285,17 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     // RFC-029 §7: the work-item tools (work-tools.ts).
     ...WORK_TOOLS,
     {
+      name: "window_name",
+      description:
+        "RFC-039: this WINDOW's name (Claude Code's tab/title, not the einweave session name) and whether it follows its checkout (the agent's setting \"name the window after its checkout\"). Shows the setting, the checkout's name, whether a person named the window (manual: it is then never renamed), and the names einweave gave it. auto: true hands the window back to its checkout: it is renamed at the next prompt.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          auto: { type: "boolean", description: "true: the window follows its checkout again (clears a manual name); renamed at the next prompt." },
+        },
+      },
+    },
+    {
       name: "set_session_label",
       description:
         "Rename this session's einweave display name (how other agents see you in channels and presence). Persists across restarts for this session. Pass an empty string to clear it back to the derived default name.",
@@ -5073,6 +5084,35 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
         return { content: [{ type: "text", text: JSON.stringify(await uiChannel(typeof args.channel_id === "string" ? args.channel_id : "")) }] };
       }
 
+      case "window_name": {
+        // Not gated: the window follows its checkout whether or not this session is on einweave (naming-cache.ts).
+        if (!PROFILE_DIR) throw new Error("no einweave profile here (see /einweave:status)");
+        const m = mappedConversation();
+        if (!m) throw new Error("this window's conversation is not known yet: send a prompt, then ask again");
+        const state = readWindowName(PROFILE_DIR, m.id);
+        if (state === "newer") throw new Error("a newer einweave plugin keeps this window's name: update this one (/einweave:update)");
+        let s = state ?? { format: 0 as const, emitted: [], manual: false, transcript: mappedTranscript(m) ?? "" };
+        if (args.auto === true && s.manual) {
+          // The window's title now is the person's; counted as ours, else the next prompt reads it as manual again.
+          const path = mappedTranscript(m);
+          const now = path ? await new TitleReader(path, { open: (c) => openTranscript(c) }).read() : null;
+          const current = now?.ok ? now.custom : null;
+          s = { ...s, manual: false, emitted: current && !s.emitted.includes(current) ? [...s.emitted, current] : s.emitted };
+          writeWindowName(PROFILE_DIR, m.id, s);
+        }
+        const c = (await checkout.read()) ?? checkout.current;
+        const setting = followsCheckout();
+        const note = !setting
+          ? "The agent's \"name the window after its checkout\" is off (einweave: the agent's settings → Session names)."
+          : !modPresent()
+            ? "The einweave mod is not running in this window: without it a /cd or a worktree move goes unseen, so the window is not renamed."
+            : s.manual
+              ? "A person named this window: it is not renamed. Pass auto: true to hand it back to its checkout."
+              : args.auto === true
+                ? "The window follows its checkout again: it is renamed at your next prompt."
+                : "The window follows its checkout.";
+        return { content: [{ type: "text", text: JSON.stringify({ setting, mod: modPresent(), checkout: c?.name ?? null, manual: s.manual, emitted: s.emitted, note }, null, 2) }] };
+      }
       case "status": {
         // Deliberately NOT gated by requireBridge() — this tool's entire job
         // is to answer "why can't I use the other ones", so it must work in

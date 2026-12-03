@@ -368,5 +368,23 @@ describe("the window follows its checkout (RFC-039 D7)", () => {
       expect((stub.stats.authSessionInfo[0] as Record<string, string> | undefined)?.branchName).toBe("tasks/55-wt");
     });
   }, 60_000);
+
+  test("window_name: shows the state; auto hands a person-named window back to its checkout, renamed at the next prompt", async () => {
+    writeFileSync(transcript(CONV), custom("my own name"));
+    await sessionStart(CONV, "startup");
+    await run({ naming: D7 }, {}, async (stub, client) => {
+      const w = await relay();
+      await ready(stub, client);
+      await postRoot(repoOn("feat/back"));
+      expect((await prompt("my own name"))?.title).toBeUndefined(); // a person's name: manual
+      const shown = async (args: Record<string, unknown> = {}) => JSON.parse(String(((await client.callTool({ name: "window_name", arguments: args })) as any).content[0].text));
+      expect(await shown()).toMatchObject({ setting: true, mod: true, checkout: "back", manual: true });
+      const after = await shown({ auto: true });
+      expect(after).toMatchObject({ manual: false, emitted: ["my own name"] });
+      expect(after.note).toMatch(/next prompt/);
+      expect((await prompt("my own name"))?.title).toBe("back");
+      w.end();
+    });
+  }, 60_000);
 });
 
