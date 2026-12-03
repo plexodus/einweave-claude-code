@@ -96,6 +96,7 @@ import { parseTurnPost } from "./turn/post";
 import { TOOL_TURN } from "./turn/tools";
 import { agentNames, seenLine } from "./receipt-line";
 import { quoteName, sessionNameOf } from "./session-name";
+import { CheckoutSource, checkoutDetails } from "./checkout";
 
 /** Text someone else wrote, for the pane: control characters stripped (control-chars.ts); null stays null. */
 function cleanOrNull(v: unknown): string | null {
@@ -575,11 +576,11 @@ async function execOut(argv: string[]): Promise<string> {
   }
 }
 
-async function git(args: string[]): Promise<string | null> {
-  if (!PROJECT_DIR) return null;
-  const out = await execOut(["git", "-C", PROJECT_DIR, ...args]);
-  return out || null;
-}
+/**
+ * RFC-039 D7: what this window works on, read by the one checkout reader (checkout.ts). Its root is the project
+ * dir until the mod reports the window's own (`POST /root`: `/cd`, a worktree switch); a shell `cd` moves neither.
+ */
+const checkout = new CheckoutSource(PROJECT_DIR, async (cwd, args) => (await execOut(["git", "-C", cwd, ...args])) || null);
 
 // Everything the server needs to register the context. Repo/branch details are
 // enrichment only, so auth can proceed without them.
@@ -609,21 +610,9 @@ function minimalSessionInfo(): Record<string, string> {
 
 async function collectSessionInfo(): Promise<Record<string, string>> {
   const info = minimalSessionInfo();
-  if (PROJECT_DIR) {
-    const worktreeName = PROJECT_DIR.split("/").filter(Boolean).pop() ?? "";
-    const repoRoot = await git(["rev-parse", "--show-toplevel"]);
-    const repoName = repoRoot
-      ? (repoRoot.split("/").filter(Boolean).pop() ?? "")
-      : worktreeName;
-    if (repoName) info.repoName = repoName;
-    if (worktreeName) info.worktreeName = worktreeName;
-    const branchName =
-      (await git(["branch", "--show-current"])) ??
-      (await git(["symbolic-ref", "-q", "--short", "HEAD"]));
-    if (branchName) info.branchName = branchName;
-    const headShortSha = await git(["rev-parse", "--short", "HEAD"]);
-    if (headShortSha) info.headShortSha = headShortSha;
-  }
+  // A read superseded by a newer root answers null: the newer root's read is the one that counts.
+  const c = (await checkout.read()) ?? checkout.current;
+  if (c) Object.assign(info, checkoutDetails(c));
   return info;
 }
 
@@ -1354,7 +1343,7 @@ const DETAIL_KEYS = ["repoName", "worktreeName", "branchName", "headShortSha"] a
 const detailsOf = (info: Record<string, string>) => JSON.stringify(DETAIL_KEYS.map((k) => info[k] ?? ""));
 let detailsBusy = false;
 async function refreshDetails(): Promise<void> {
-  if (!PROJECT_DIR || detailsBusy || !session || Object.keys(authSessionInfo).length === 0) return;
+  if (!checkout.rootPath || detailsBusy || !session || Object.keys(authSessionInfo).length === 0) return;
   detailsBusy = true;
   try {
     const info = await collectSessionInfo();
