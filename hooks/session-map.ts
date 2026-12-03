@@ -40,7 +40,7 @@ import {
 import { homedir } from "os";
 import { dirname, join } from "path";
 import { askCtl } from "../delivery/ctl-client";
-import type { SessionSource } from "../delivery/ctl-protocol";
+import { hookInfoFrom, type HookInfo, type SessionSource } from "../delivery/ctl-protocol";
 import { ctlSocketPath } from "../delivery/ctl-path";
 import { checkPrivateDir } from "../delivery/private-dir";
 import { resolveStateDir } from "../state-dir";
@@ -433,6 +433,9 @@ async function runStart(
     sweep();
     return;
   }
+  // RFC-039 D6: the transcript rides the mapping (a fresh server reads it from there: its first hook op may be
+  // long after this) and the `session` op; the title only the op (it is this moment's, not the file's).
+  const { title, transcript } = hookInfoFrom(payload);
   for (const f of files) {
     try {
       writeMapping(f, {
@@ -441,13 +444,17 @@ async function runStart(
         claudePid,
         procStart: cliProcStart(claudePid),
         ssePort,
+        ...(transcript ? { transcript } : {}),
         updatedAt: new Date().toISOString(),
       });
     } catch (err) {
       log(`failed to write ${f}: ${err}`);
     }
   }
-  await tellRunningServer(claudePid, sessionId, typeof payload.source === "string" ? payload.source : "");
+  await tellRunningServer(claudePid, sessionId, typeof payload.source === "string" ? payload.source : "", {
+    ...(transcript ? { transcript } : {}),
+    ...(title !== undefined ? { title } : {}),
+  });
   sweep();
 }
 
@@ -458,13 +465,13 @@ async function runStart(
  * conversation it now serves; it re-keys if the id differs. At a fresh start the server
  * is not listening yet or already has this id — either way nothing happens. Fail open.
  */
-async function tellRunningServer(claudePid: number | null, sessionId: string, source: string): Promise<void> {
+async function tellRunningServer(claudePid: number | null, sessionId: string, source: string, info: Omit<HookInfo, "sid">): Promise<void> {
   if (!claudePid) return;
   const path = ctlSocketPath(resolveStateDir(), claudePid);
   // What the socket answers goes into the conversation: only from a directory that is ours alone.
   if (!checkPrivateDir(dirname(path)).ok) return;
   // The server drops a source it does not know; this side sends what Claude Code said.
-  const res = await askCtl(path, { op: "session", id: sessionId, ...(source ? { source: source as SessionSource } : {}) }, SESSION_OP_TIMEOUT_MS);
+  const res = await askCtl(path, { op: "session", id: sessionId, ...(source ? { source: source as SessionSource } : {}), ...info }, SESSION_OP_TIMEOUT_MS);
   if (res?.ok === true && res.op === "session") {
     log(res.rekeyed === true ? `server re-keyed to ${sessionId}` : `server already on ${sessionId}`);
     if (typeof res.context === "string" && res.context.length > 0) {

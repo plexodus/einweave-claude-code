@@ -30,7 +30,7 @@
  * (`api.sessions.setScope`) is not reverted and a takeover is never repeated by a transient close.
  * `supersede` is unchanged — this GRANT from another window — and NEVER implies a takeover.
  */
-import { type AckHow, type AuthenticatedPayload, type CatchupPayload, type CloseClass, type CloseOutcome, type ConnectionKind, type ForYouPayload, type HoldUpdatePayload, type InvalidSessionPayload, type ReceiptPayload, type ReleasedThread, type ReplacesDeclaration, type Scope, type SessionDetails, type SessionInfo, type TurnState } from "../core";
+import { type AckHow, type AuthenticatedPayload, type CatchupPayload, type ClientCapability, type CloseClass, type CloseOutcome, type ConnectionKind, type ForYouPayload, type HoldUpdatePayload, type InvalidSessionPayload, type ReceiptPayload, type ReleasedThread, type ReplacesDeclaration, type Scope, type SessionDetails, type SessionInfo, type SessionNaming, type TitleSource, type TurnState } from "../core";
 import type { Runtime } from "./ports";
 import type { AgentClient } from "./client";
 import type { LockHolderInfo, SeqStore, SessionLock } from "./store";
@@ -79,6 +79,10 @@ export type SessionStatus = {
     scope?: AuthenticatedPayload["scope"];
     /** The label this session chose, as stored on its grant; null = derived. Absent from an older server. */
     label?: string | null;
+    /** RFC-039 D1: this session's resolved name (manual, runtime title or derived), without the `#id`. Absent from an older server. */
+    name?: string;
+    /** RFC-039 D2: the agent's naming settings, as this socket's server read them. Absent from an older server. */
+    naming?: SessionNaming;
     holds?: string[];
     /** RFC-028 §11 — after `replaces`: threads handed to this session, threads released, `carry` ids not carried. */
     carried?: string[];
@@ -143,6 +147,26 @@ export type SessionStatus = {
     kind: "receipt";
     receipt: ReceiptEvent;
 }
+/**
+ * RFC-039 D2: the agent's naming settings changed while this socket is up (a manager's toggle). A reconnect says
+ * them in `authenticated.naming` instead. `session.setTitle` already acts on it; a host that reads titles on its
+ * own (D6) stops reading when `nameFollowsRuntime` is off.
+ */
+ | {
+    kind: "naming";
+    naming: SessionNaming;
+}
+/**
+ * RFC-039: THIS session's resolved name changed while its socket is up — a rename, the runtime's title, a settings
+ * toggle, a checkout move (the server's `agent_context` `updated` about this session). `nameSource` is where it
+ * came from (`manual`, `runtime`, `derived`). Only a CHANGE: a name equal to the last one said (here or in
+ * `authenticated.name`) is not repeated. A reconnect says the current name in `authenticated.name` instead.
+ */
+ | {
+    kind: "name";
+    name: string;
+    nameSource?: string;
+}
 /** A server `error` frame. Most precede a close (`closed` follows); the rest are only said here. */
  | {
     kind: "server_error";
@@ -194,8 +218,18 @@ export interface SessionOptions {
     lock?: SessionLock;
     /** Ask the server to take over this GRANT from a socket that holds it (also implied while `lock` is held). Never moves a gateway lease — that is `takeover`. */
     supersede?: boolean;
-    /** Rides every auth frame. A function is called as EACH frame is built: what changed since the last one rides the next. */
+    /**
+     * Rides every auth frame. A function is called as EACH frame is built: what changed since the last one rides the next.
+     * `runtimeVersion` (RFC-039 D3) goes here: the host runtime's version (Claude Code's), a metric label. NOT
+     * `sessionTitle`: it is dropped here; the title has one path, `setTitle`.
+     */
     sessionInfo?: Partial<SessionInfo> | (() => Partial<SessionInfo>);
+    /**
+     * RFC-039 D5: what this client supports, on EVERY auth frame. A function is called as each frame is built (a
+     * capability can go away: the next auth drops it). `session_title` is what lets `setTitle` send anything: the
+     * server tells only a socket that declared it when the naming settings change. Omitted = none declared.
+     */
+    clientCapabilities?: readonly ClientCapability[] | (() => readonly ClientCapability[]);
     /** Entries waiting for the adapter beyond this many drop the oldest (default 1000). */
     bufferSize?: number;
     /** No inbound frame for this long ⇒ reconnect. Default: 3 server heartbeats, 90 s before the first. */
@@ -239,6 +273,18 @@ export declare class Session {
     private details;
     /** The starting `scope` / `takeover` / `replaces` are said once: until the first `authenticated`, never after. */
     private declaredOnce;
+    /** RFC-039: the runtime's title as the host last set it (`setTitle`); UNSET until the first call. */
+    private title;
+    /** What THIS socket's server holds from us (UNSET on every new socket). */
+    private titleSent;
+    /** THIS socket's naming settings, from its `authenticated` / `session_naming`; null until it says (or malformed). */
+    private namingNow;
+    /** THIS socket's auth declared `session_title` (the server tells only such a socket when the settings change). */
+    private declaredTitle;
+    /** THIS socket's server offers `session_names` (it knows `title_drift`). */
+    private serverNames;
+    /** `reportTitleDrift`: asked for, and sent — once per Session, never again on a reconnect. */
+    private drift;
     private remintedAfter4001;
     /** The CURRENT socket's own credential — updated by `sendReauth` too, so a close
      * handler's `invalidateAccess`/revoked lookups act on what this socket actually rides. */
@@ -249,6 +295,8 @@ export declare class Session {
     private readonly resolveClosed;
     private readonly closedPromise;
     private myContextId;
+    /** RFC-039: this session's name as last said (`authenticated.name`, then each `name`): a frame repeating it is not a change. */
+    private myName;
     private agentId;
     private agentName;
     private heartbeatMs;
@@ -348,6 +396,31 @@ export declare class Session {
      * still carries the details.
      */
     setDetails(details: SessionDetails): void;
+    /**
+     * RFC-039 D3: the runtime's window title changed (`null` = it has none now). The ONE path for a title: it leaves
+     * the machine only on a socket whose OWN server said the agent's `nameFollowsRuntime` is on (`authenticated` /
+     * `session_naming`) and whose auth declared `session_title` — never on the auth frame, which is built before the
+     * server has said anything, so any "on" it could use is stale (a toggle made while disconnected is never
+     * buffered). Sent once per socket per title: the same title again sends nothing; after a reconnect, the current
+     * title is sent once its server says on; after off → on it is sent again (the server cleared it). A frame over the
+     * server's per-agent budget is dropped there, silently: the next change or reconnect brings it back.
+     */
+    setTitle(title: string | null, source: TitleSource): void;
+    /**
+     * RFC-039 D6: this client's title reader disagrees with its runtime's own value (its format moved). At most once
+     * per Session, whenever it is asked; it waits for an authenticated socket whose server offers `session_names` (an
+     * older one counts an unknown frame as a protocol violation). Carries no title.
+     */
+    reportTitleDrift(): void;
+    /** RFC-039 D2: the agent's naming settings as THIS socket's server last said them; null before it has. */
+    naming(): SessionNaming | null;
+    private titleGateOpen;
+    private flushTitle;
+    private flushDrift;
+    /** A new socket's naming facts: its server has said nothing yet — so its first "on" resends the title (`applyNaming`). */
+    private resetSocketNaming;
+    /** The naming settings this socket's server said; null for a malformed value (read as closed, never as on). */
+    private applyNaming;
     /** Graceful shutdown: stop reconnecting, close the socket cleanly, resolve `closed()`. */
     drain(): Promise<void>;
     /** Protocol PR D: the version is declared at connect; the server echoes it in `authenticated.protocol`. */

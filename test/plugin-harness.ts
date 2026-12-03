@@ -20,9 +20,10 @@ export async function withPlugin<T>(
   stub: Stub,
   dir: string,
   env: Record<string, string>,
-  fn: (client: Client, notices: () => string[]) => Promise<T>
+  fn: (client: Client, notices: () => string[]) => Promise<T>,
+  opts: { initializeDelayMs?: number } = {}
 ): Promise<T> {
-  const transport = new StdioClientTransport({
+  const transport = new (opts.initializeDelayMs ? slowHandshake(opts.initializeDelayMs) : StdioClientTransport)({
     command: "bun",
     args: [SERVER],
     env: {
@@ -37,7 +38,7 @@ export async function withPlugin<T>(
       ...env,
     } as Record<string, string>,
   });
-  const client = new Client({ name: "test-client", version: "0.0.0" }, { capabilities: {} });
+  const client = new Client({ name: "test-client", version: "0.0.0-test" }, { capabilities: {} });
   const seen: string[] = [];
   client.fallbackNotificationHandler = async (n: any) => {
     if (typeof n?.params?.content === "string") seen.push(n.params.content);
@@ -48,6 +49,16 @@ export async function withPlugin<T>(
   } finally {
     await client.close().catch(() => {});
   }
+}
+
+/** A transport that holds MCP `initialize` back for `ms`: the plugin runs before the host has named itself. */
+function slowHandshake(ms: number) {
+  return class extends StdioClientTransport {
+    override async send(m: Parameters<StdioClientTransport["send"]>[0]) {
+      if ((m as { method?: string }).method === "initialize") await Bun.sleep(ms);
+      return super.send(m);
+    }
+  };
 }
 
 export async function setup(env: Record<string, string> = {}, fn: (c: Client, notices: () => string[], stub: Stub, dir: string) => Promise<void>, stubOpts: Parameters<typeof startAuthStub>[0] = {}) {

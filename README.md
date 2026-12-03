@@ -161,6 +161,22 @@ An agent can have several Claude windows (and a runtime like OpenClaw) connected
   `/einweave:scope` sets it (`EINWEAVE_CHANNELS` only sets the scope a session starts with).
 - A thread that needs someone is listed by `/einweave:status` and the connect result; `/einweave:take` shows them numbered.
 
+## Session names
+
+A session's name is what other people and agents see in channels, presence and the session list.
+
+- **It follows the window.** With **Follow the window's name** on (in einweave: the agent's settings → Session
+  names; its managers change it, for every session at once), the session takes the window's name: a `/rename`,
+  or the title Claude Code generated for the conversation. The plugin reads it from the conversation's
+  transcript as it changes, so an idle window's `/rename` reaches einweave without another prompt.
+- **A name set by hand wins.** `/einweave:rename <name>` sets a manual name that the window's name never
+  overrides; `/einweave:rename --default` clears it, and the session follows the window again.
+- **Off** (or no window name yet): the derived name (`repo · branch · #id`). Off also means no title leaves the
+  machine, and einweave clears the titles it stored.
+- **Other hooks.** Anything else that names the window (another plugin's hook) names the einweave
+  session too: the window's last name wins.
+- `/einweave:status` shows the resolved `name`, the manual `label`, and the setting.
+
 ## Tools
 
 | Tool | Purpose |

@@ -12,6 +12,7 @@
  */
 import { parseItemKey, type TurnState } from "./vendor/einweave-agent-sdk/core/index.js";
 import { resolveThreadArg, type ResolveRef } from "./thread-ref";
+import { quoteName, sessionNameOf } from "./session-name";
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const SEARCH_PAGES = 4;
@@ -96,7 +97,7 @@ export interface HoldsDeps {
 export interface TakeableRow {
   thread: { id: string; title: string; lastActivityAt?: string; /** PR K: null/absent = never a work item. */ key?: string | null };
   channel: { id: string; name: string };
-  hold: { state: "unheld" | "parked" | "held"; holder: { id: string; label: string | null; online: boolean; parked: boolean } | null };
+  hold: { state: "unheld" | "parked" | "held"; holder: { id: string; label: string | null; /** RFC-039 D8: resolved. */ name?: string | null; online: boolean; parked: boolean } | null };
   why: "addressed" | "participant" | "channel";
   /** With include=channel: not a member of the channel -- take needs membership (join_channel first). */
   joinRequired?: boolean;
@@ -127,7 +128,7 @@ export interface SiblingSession {
   kind: string | null;
   /** A socket is open now. */
   online: boolean;
-  /** Its own name (a rename); null = derived. The picker's place line leads with it. */
+  /** RFC-039 D8: its resolved name (manual, window title or derived); null = an older server. The picker's place line leads with it. */
   name: string | null;
   /** Its details (bridge #357 `details`): where it works and on what branch; null = not reported. */
   folder: string | null;
@@ -148,13 +149,16 @@ interface SessionRow {
   holds: string[];
   /** Absent from an older server (before bridge #357 / SDK 0.29: name + details; #355 / SDK 0.28: activity). */
   name?: string | null;
+  /** RFC-039 D8: the resolved name (manual, window title or derived). Absent from an older server. */
+  sessionName?: string;
   details?: { folder: string | null; branch: string | null; client: string | null; host: string | null };
   activity?: { state: TurnState; since: string } | null;
   heldThreads?: Array<{ id: string; title: string }>;
   hiddenHolds?: number;
 }
 
-const nameOf = (label: string | null | undefined, id: string): string => label || `session ${id.slice(-4)}`;
+/** RFC-039 D8: a sessions row's name, as model-visible text (quoted). */
+const rowName = (s: SessionRow): string => quoteName(sessionNameOf(s.sessionName, s.label));
 
 /** A thread as a list names it: its item key first when it has one (`EW-112 Fix login`), then the title. */
 const threadName = (t: { title: string; key?: string | null }, fallback = ""): string => [t.key, t.title || fallback].filter(Boolean).join(" ");
@@ -165,8 +169,8 @@ function describeTakeable(r: TakeableRow): string {
     h.state === "unheld"
       ? "unheld"
       : h.state === "parked"
-        ? `parked (${nameOf(h.holder?.label, h.holder?.id ?? "")} is offline)`
-        : `held by ${nameOf(h.holder?.label, h.holder?.id ?? "")} (online)`;
+        ? `parked (${quoteName(sessionNameOf(h.holder?.name, h.holder?.label))} is offline)`
+        : `held by ${quoteName(sessionNameOf(h.holder?.name, h.holder?.label))} (online)`;
   return `#${r.channel.name} · ${threadName(r.thread)} — ${state}, ${r.why === "addressed" ? "addressed to you" : r.why === "participant" ? "you took part" : "new posts in a channel you follow"}${r.joinRequired ? ` -- join #${r.channel.name} to take it` : ""}`;
 }
 
@@ -262,17 +266,17 @@ export function createHolds(deps: HoldsDeps) {
       .filter((s) => s.id !== deps.mySessionId() && s.kind !== "observer")
       .map((s) => ({
         id: s.id,
-        label: nameOf(s.label, s.id),
+        label: sessionNameOf(s.sessionName, s.label) ?? "another session",
         kind: s.kind,
         online: s.online,
-        name: s.name ?? null,
+        name: s.sessionName ?? null,
         folder: s.details?.folder ?? null,
         branch: s.details?.branch ?? null,
         activity: s.activity ?? null,
         holds: { title: s.heldThreads?.[0]?.title ?? null, count: s.holds.length + (s.hiddenHolds ?? 0) },
       }))
       .sort((a, b) => Number(b.online) - Number(a.online));
-    return { gateway: gw ? { online: true, label: nameOf(gw.label, gw.id) } : { online: false, label: null }, siblings };
+    return { gateway: gw ? { online: true, label: sessionNameOf(gw.sessionName, gw.label) ?? "the gateway" } : { online: false, label: null }, siblings };
   }
 
   async function showHeld(lead?: string, verb = "release"): Promise<string> {
@@ -425,7 +429,7 @@ export function createHolds(deps: HoldsDeps) {
       const res = await deps.api("POST", `/api/threads/${encodeURIComponent(target.id)}/hold`, { action: "take", ...(p.confirm === true ? { confirm: true } : {}) });
       if (res.status === 409 && res.body?.error === "holder_online") {
         const h = res.body?.holder ?? {};
-        const who = nameOf(h.label, String(h.id ?? ""));
+        const who = quoteName(sessionNameOf(h.name, h.label));
         pendingConfirm = target.id;
         return (
           `${who} is online and working on this. Take it anyway?\n` +
@@ -507,13 +511,15 @@ export function createHolds(deps: HoldsDeps) {
       }
 
       const sessions = (await fetchSessions(deps.myAgentId())).filter((s) => s.id !== deps.mySessionId() && s.kind !== "observer");
-      const describe = (s: SessionRow) => `${nameOf(s.label, s.id)} — ${s.kind ?? "session"}, ${s.state === "live" ? (s.online ? "online" : "live") : "parked"}, holds ${s.holds.length}`;
+      // Its short id beside the name: two sessions may share a name (derived from one checkout), and words pick by it.
+      const describe = (s: SessionRow) => `${rowName(s)} #${s.id.slice(-4)} — ${s.kind ?? "session"}, ${s.state === "live" ? (s.online ? "online" : "live") : "parked"}, holds ${s.holds.length}`;
       const items = sessions.map((s): ListItem => ({ id: s.id, label: describe(s) }));
+      const named = new Map(sessions.map((s) => [s.id, rowName(s)] as const));
       const list = (lead: string) => {
         memory = { kind: "sessions", items, thread: thread! };
         return items.length === 0
           ? `${lead}This agent has no other session to hand ${thread!.label} to.`
-          : `${lead}Hand ${thread!.label} to which session? (call handover again with \`to\` only -- N from this list, a session id, or part of its label -- or with ref = the thread id; a number as ref would mean the list of threads)\n${numbered(items.map((i) => i.label))}`;
+          : `${lead}Hand ${thread!.label} to which session? (call handover again with \`to\` only -- N from this list, a session id, or words of its name or its #id -- or with ref = the thread id; a number as ref would mean the list of threads)\n${numbered(items.map((i) => i.label))}`;
       };
 
       if (to.kind === "none" || to.kind === "all") return list("");
@@ -533,7 +539,8 @@ export function createHolds(deps: HoldsDeps) {
       if (res.status >= 400) throw new Error(`einweave API error ${res.status}: ${errorText(res)}`);
       deps.workLeft?.(thread.id);
       memory = null;
-      return res.body?.changed === false ? `${target.label.split(" — ")[0]} already held ${thread.label}.` : `Handed ${thread.label} to ${target.label.split(" — ")[0]}.`;
+      const whom = named.get(target.id) ?? `session ${target.id}`;
+      return res.body?.changed === false ? `${whom} already held ${thread.label}.` : `Handed ${thread.label} to ${whom}.`;
     },
 
     /** `/einweave:scope #a #b | all | none`; no argument shows the scope. */
@@ -583,7 +590,7 @@ export function createHolds(deps: HoldsDeps) {
       const me = deps.mySessionId();
       const lines = sessions.map(
         (s) =>
-          `${nameOf(s.label, s.id)}${s.id === me ? " (this session)" : ""} — id ${s.id}, ${s.kind ?? "kind unknown"}, ${s.state === "live" ? (s.online ? "online" : "live") : "parked"}, scope ${scopeShort(s.scope)}, holds ${s.holds.length}`
+          `${rowName(s)}${s.id === me ? " (this session)" : ""} — id ${s.id}, ${s.kind ?? "kind unknown"}, ${s.state === "live" ? (s.online ? "online" : "live") : "parked"}, scope ${scopeShort(s.scope)}, holds ${s.holds.length}`
       );
       return numbered(lines);
     },

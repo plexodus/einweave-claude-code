@@ -18,7 +18,7 @@
 import { UPDATE_HOWTO } from "../update-howto";
 import { hostname } from "os";
 import { join } from "path";
-import { existsSync, unlinkSync, writeFileSync } from "fs";
+import { existsSync, rmSync, unlinkSync, writeFileSync } from "fs";
 import {
   AgentClient,
   AgentClientError,
@@ -50,6 +50,7 @@ import { endConversation, type Here } from "../end-session";
 import { startLoopback, type LoopbackLogin } from "./loopback";
 import { isHeadless, browserDisabled, openBrowser } from "./browser";
 import { profileLabel, type Profile } from "./profile";
+import { NAMING_CACHE_FILE } from "../session-name";
 
 const SERVER_TOO_OLD = "this einweave server does not support key credentials yet (no client_credentials grant, RFC-016) — it must be upgraded before this plugin can sign in";
 
@@ -716,6 +717,7 @@ export class SignIn {
     // An enrolment key still in .env must not silently sign the machine back in at the
     // next start; a login clears this.
     this.writeLoggedOut();
+    rmSync(join(p.dir, NAMING_CACHE_FILE), { force: true }); // the agent's settings are the signed-in agent's
     this.forgetInstallationState();
     this.d.onLoggedOut();
     const inst = r.installation;

@@ -26,6 +26,7 @@ import { ctlSocketPath } from "../delivery/ctl-path";
 import { checkPrivateDir } from "../delivery/private-dir";
 import { resolveStateDir } from "../state-dir";
 import { askCtl } from "../delivery/ctl-client";
+import { hookInfoFrom } from "../delivery/ctl-protocol";
 
 const STDIN_TIMEOUT_MS = 1000;
 
@@ -65,11 +66,13 @@ async function main(): Promise<void> {
   // directory that is not ours alone (a shared tmp fallback another user may have made).
   if (!checkPrivateDir(dirname(path)).ok) return;
 
+  // RFC-039 D6: the conversation's id, transcript and (UserPromptSubmit only) title ride along.
+  const { title, ...where } = hookInfoFrom(payload);
   if (mode === "stop") {
-    await askCtl(path, { op: "stop" });
+    await askCtl(path, { op: "stop", ...where });
     return;
   }
-  const res = await askCtl(path, { op: "prompt", id: deliveredEntryId(payload.prompt) });
+  const res = await askCtl(path, { op: "prompt", id: deliveredEntryId(payload.prompt), ...where, ...(title !== undefined ? { title } : {}) });
   if (res?.ok === true && typeof res.context === "string" && res.context.length > 0) {
     // additionalContext reaches only the model; systemMessage is what the person sees.
     const shown = typeof res.display === "string" && res.display.length > 0 ? { systemMessage: res.display } : {};

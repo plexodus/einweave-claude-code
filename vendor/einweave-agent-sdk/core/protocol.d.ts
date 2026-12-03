@@ -1,5 +1,6 @@
 import type { Clock } from "./clock";
 import type { Signer } from "./signer";
+import type { SessionNaming } from "./wire";
 export { OAuthError, isOAuthError, TransportError, DiscoveryError, AbortedError } from "./token-errors";
 export declare const GRANT_ENROLMENT_KEY = "urn:einweave:params:oauth:grant-type:enrolment-key";
 export declare const GRANT_DEVICE_CODE = "urn:ietf:params:oauth:grant-type:device_code";
@@ -33,6 +34,8 @@ export interface AuthMetadata {
     revocation_endpoint: string;
     /** RFC-016 §10 (extension): where a re-signed-in installation supersedes its predecessor. Absent on older servers. */
     einweave_supersede_endpoint?: string;
+    /** RFC-039 D2 (extension): where an installation reads its agent's naming settings, possession only. Absent on older servers. */
+    einweave_session_naming_endpoint?: string;
     grant_types_supported?: string[];
     dpop_signing_alg_values_supported?: string[];
     einweave_connect_done_uri?: string;
@@ -199,6 +202,17 @@ export declare class TokenClient {
      * The caller holds the installation lock.
      */
     supersede(m: AuthMetadata, signer: Signer, p: SupersedeInput, o?: CallOpts): Promise<string | null>;
+    /**
+     * RFC-039 D2: the agent's naming settings, read by its installation with POSSESSION ONLY — the client assertion and
+     * a DPoP proof for the advertised endpoint, and nothing else: no join state, no attempt, so it needs no installation
+     * lock and can never lock the installation. Throws `invalid_request` / `session_naming_unsupported` when the server
+     * does not advertise the endpoint.
+     */
+    readNaming(m: AuthMetadata, signer: Signer, p: {
+        installationId: string;
+    }, o?: CallOpts): Promise<SessionNaming>;
 }
+/** RFC-039 D2: the possession-only naming read on a server that does not advertise it. */
+export declare const SESSION_NAMING_UNSUPPORTED = "session_naming_unsupported";
 /** C6: the enrolment was refused because this key is already registered — retry once with a fresh key. */
 export declare function isKeyAlreadyEnrolled(e: unknown): boolean;

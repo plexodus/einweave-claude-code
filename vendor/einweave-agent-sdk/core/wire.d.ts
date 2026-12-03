@@ -25,7 +25,7 @@ export interface Envelope<T = unknown> {
     payload: T;
 }
 /** Never sequenced, never buffered, never replayed. */
-export declare const CONTROL_FRAME_TYPES: readonly ["authenticated", "reauthenticated", "error", "auth_required", "ping", "pong", "invalid_session", "drain"];
+export declare const CONTROL_FRAME_TYPES: readonly ["authenticated", "reauthenticated", "error", "auth_required", "ping", "pong", "invalid_session", "drain", "session_naming"];
 /**
  * What a connection declares it is. REQUIRED on the auth frame — the server never infers
  * one, and a frame without it is refused 4008 "client too old". `gateway`: the agent's one
@@ -49,6 +49,17 @@ export type TurnState = (typeof TURN_STATES)[number];
 export declare const TURN_THREADS_KEPT = 32;
 /** The `sessionInfo` fields `session.setDetails` replaces (the protocol's `SessionDetails`). */
 export declare const SESSION_DETAIL_KEYS: readonly ["repoName", "worktreeName", "branchName", "headShortSha"];
+/**
+ * RFC-039 D5: what a client declares it supports (`Session` option `clientCapabilities`): `session_title` = it reports
+ * its runtime's window title (`session.setTitle`); `checkout_title` = it names its own window after its checkout.
+ */
+export declare const CLIENT_CAPABILITIES: readonly ["session_title", "checkout_title"];
+export type ClientCapability = (typeof CLIENT_CAPABILITIES)[number];
+/** RFC-039 D3: where a runtime's title was read (`session.setTitle`'s `source`). */
+export declare const TITLE_SOURCES: readonly ["hook", "transcript_custom", "transcript_ai"];
+export type TitleSource = (typeof TITLE_SOURCES)[number];
+/** What the server offers an agent connection beyond the version's grammar (`authenticated.capabilities`). */
+export declare const AGENT_SERVER_CAPABILITIES: readonly ["session_names"];
 /** What a message is, as a sender names it. Code is not a type: a Markdown fence (`fence`) is. */
 export declare const MESSAGE_TYPES: readonly ["text", "question", "status", "response"];
 export type MessageType = (typeof MESSAGE_TYPES)[number];
@@ -120,6 +131,8 @@ declare const WIRE: {
         sessionLabel?: string | undefined;
         sessionKey?: string | undefined;
         softwareId?: string | undefined;
+        sessionTitle?: string | null | undefined;
+        runtimeVersion?: string | undefined;
     };
     sessionDetails: {
         repoName?: string | undefined;
@@ -166,9 +179,12 @@ declare const WIRE: {
             sessionLabel?: string | undefined;
             sessionKey?: string | undefined;
             softwareId?: string | undefined;
+            sessionTitle?: string | null | undefined;
+            runtimeVersion?: string | undefined;
         } | undefined;
         dpop?: unknown;
         supersede?: boolean | undefined;
+        clientCapabilities?: unknown[] | undefined;
         type: "auth";
         kind: "gateway" | "session" | "observer";
         v: 2;
@@ -198,6 +214,11 @@ declare const WIRE: {
             advice: string;
         } | undefined;
         label?: string | null | undefined;
+        name?: string | undefined;
+        naming?: {
+            nameFollowsRuntime: boolean;
+            runtimeNameFollowsCheckout: boolean;
+        } | undefined;
         carried?: string[] | undefined;
         released?: {
             title: string | null;
@@ -231,9 +252,10 @@ declare const WIRE: {
         threadId: string;
         agentId: string;
         holder: {
+            name?: string | null | undefined;
             label: string | null;
             parked: boolean;
-            id: string;
+            id: string | null;
             online: boolean;
         } | null;
         via: "reply" | "start" | "take" | "handover" | "release" | "settled" | "access_lost" | "grant_end" | "unassigned" | "replaced" | "carry" | "lease";
@@ -275,6 +297,7 @@ declare const WIRE: {
         isRoot?: boolean | undefined;
         senderProvenance?: string | undefined;
         senderContextLabel?: string | null | undefined;
+        senderContextName?: string | null | undefined;
         replyTo?: {
             id: string;
             threadId: string;
@@ -323,6 +346,7 @@ declare const WIRE: {
             isRoot?: boolean | undefined;
             senderProvenance?: string | undefined;
             senderContextLabel?: string | null | undefined;
+            senderContextName?: string | null | undefined;
             replyTo?: {
                 id: string;
                 threadId: string;
@@ -391,13 +415,33 @@ declare const WIRE: {
         in_ms?: number | undefined;
     };
     receipt: {
+        contextName?: string | null | undefined;
         firstSeen?: boolean | undefined;
         at: string;
         state: "sent" | "seen";
         agentId: string;
-        contextId: string;
+        contextId: string | null;
         messageId: string;
         contextLabel: string | null;
+    };
+    session_naming: {
+        naming: {
+            nameFollowsRuntime: boolean;
+            runtimeNameFollowsCheckout: boolean;
+        };
+    };
+    agent_context: {
+        label?: string | undefined;
+        state?: string | undefined;
+        name?: string | undefined;
+        nameSource?: string | undefined;
+        priority?: number | undefined;
+        previousState?: string | undefined;
+        clientVersion?: string | null | undefined;
+        agentId: string;
+        contextId: string | null;
+        event: "registered" | "updated" | "state_change" | "deregistered" | "expired";
+        timestamp: string;
     };
 };
 type _SessionInfo = typeof WIRE.sessionInfo;
@@ -543,6 +587,24 @@ type _ReceiptPayload = typeof WIRE.receipt;
 /** A message's receipt — for the channels this agent receives, and always for its own sends. */
 export interface ReceiptPayload extends _ReceiptPayload {
 }
+type _SessionNamingPayload = typeof WIRE.session_naming;
+/** RFC-039 D2: the agent's naming settings changed (a control frame: never buffered; `authenticated.naming` on a reconnect). */
+export interface SessionNamingPayload extends _SessionNamingPayload {
+}
+type _SessionNaming = (typeof WIRE.session_naming)["naming"];
+/**
+ * RFC-039 D2: the agent's two naming settings. `nameFollowsRuntime`: the runtime's window title names the session
+ * (off: no title leaves the machine); `runtimeNameFollowsCheckout`: the runtime names its window after its checkout.
+ */
+export interface SessionNaming extends _SessionNaming {
+}
+type _AgentContextPayload = typeof WIRE.agent_context;
+/**
+ * One of the agent's sessions came, went or changed (`event`). The SDK acts only on THIS session's own `updated`
+ * (its name changed: the `name` status); `contextId` is null outside the agent's session audience.
+ */
+export interface AgentContextPayload extends _AgentContextPayload {
+}
 /** The server frames this SDK acts on, discriminated on `type` (any other type is ignored). */
 export type AgentFrame = (Envelope<AuthenticatedPayload> & {
     type: "authenticated";
@@ -568,6 +630,10 @@ export type AgentFrame = (Envelope<AuthenticatedPayload> & {
     type: "receipt";
 }) | (Envelope<ErrorPayload> & {
     type: "error";
+}) | (Envelope<SessionNamingPayload> & {
+    type: "session_naming";
+}) | (Envelope<AgentContextPayload> & {
+    type: "agent_context";
 });
 /**
  * `GET /api/deliveries` — the same payloads the frames carry, one keyset page of them. Hand-typed

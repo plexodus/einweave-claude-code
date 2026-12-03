@@ -1,0 +1,4 @@
+{"type":"ai-title","aiTitle":"Review run status","sessionId":"e8b2f861-34d7-482c-a96f-0e44a9f36284"}
+{"type":"user","message":{"role":"user","content":"quote: {\"type\":\"custom-title\",\"customTitle\":\"not a title\"}"},"sessionId":"e8b2f861-34d7-482c-a96f-0e44a9f36284"}
+{"type":"custom-title","customTitle":"auto-rename","sessionId":"723fa183-6ce1-47be-a409-30be35f6d6d6"}
+{"type":"agent-name","agentName":"auto-rename","sessionId":"723fa183-6ce1-47be-a409-30be35f6d6d6"}

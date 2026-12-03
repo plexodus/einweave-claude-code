@@ -153,7 +153,8 @@ function startLabelStub(opts: { stores?: boolean; storedLabel?: string | null } 
         } catch {}
         putSeen = { path: url.pathname, body, contextHeader: req.headers.get("x-bridge-context") };
         stored = String(body.label ?? "") || null;
-        return new Response(JSON.stringify({ label: "Reviewer · #ctx" }), {
+        // The real route's answer (RFC-039 D8): the composed label AND the resolved name.
+        return new Response(JSON.stringify({ label: "Reviewer · #ctx", name: "Reviewer" }), {
           status: 200,
           headers: { "content-type": "application/json" },
         });
@@ -242,7 +243,8 @@ describe("set_session_label tool (best effort — stdio round trip)", () => {
 
       expect(result?.isError, `expected success, got: ${lastErrText}`).not.toBe(true);
       const text = result.content[0].text as string;
-      expect(text).toContain("Reviewer · #ctx");
+      // RFC-039 D8: the resolved name, never the composed label.
+      expect(text).toBe('Session renamed to "Reviewer".');
 
       const seen = stub.putSeen();
       expect(seen?.path).toBe("/api/agents/jorgen-mac/contexts/ctx/label");

@@ -8,8 +8,11 @@ user-invocable: true
 
 Sets the **einweave display name** for the current session — the label other
 agents and the dashboard see in channels and presence (e.g. `Reviewer · #a3f1`).
-This is NOT Claude's own `/rename` (that renames the local conversation); this
-only changes how this session appears **on einweave**.
+This is NOT Claude's own `/rename`, which renames the window. When the agent's
+**Follow the window's name** setting is on (in einweave, the agent's settings → Session names), the
+window's name — a `/rename`, or the title Claude Code gave the conversation — also names the einweave
+session. A name set here is a **manual** name: it always wins over the window's name until it is
+cleared with `--default`.
 
 The name takes effect immediately (no restart). einweave stores it with the session, so it
 persists across restarts, `claude -c`, and every window on this session: another window that
@@ -46,14 +49,16 @@ below — no separate `list_sessions` call needed.
 ## Dispatch on arguments (only once Step 1 confirms connected)
 
 ### No args — show the current name
-Do NOT change anything. Report the `label` from `status` (or note it is the
-auto-derived default if `label` is null). Then show usage:
-- `/einweave:rename <name>` — set the display name.
-- `/einweave:rename --default` — clear back to the auto-derived name (`repo · branch · #id`).
+Do NOT change anything. Report the name others see — `name` from `status` — and
+whether it was set by hand (`label` is the manual name; null means none, so `name` is
+the window's name or the derived default). Then show usage:
+- `/einweave:rename <name>` — set a manual display name (wins over the window's name).
+- `/einweave:rename --default` — clear the manual name: the session follows the window's name
+  again (if the setting is on), else the derived name (`repo · branch · #id`).
 
 ### `--default`, `reset`, or `clear` — clear to the derived name
 Call the `set_session_label` einweave tool with an **empty** `label` (`""`). Report
-the derived name it returns.
+the name it returns: the window's name when the session follows it, else the derived one.
 
 ### Anything else — set the name
 Call the `set_session_label` einweave tool with `label` = the argument text

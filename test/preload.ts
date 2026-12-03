@@ -18,3 +18,6 @@ process.env.EINWEAVE_TEST_SESSION_MAP_WAIT_MS = "0";
 // Its sibling: the late look for the Claude pid (server.ts watchForClaudePid), a `ps` walk a second.
 process.env.EINWEAVE_TEST_CLAUDE_PID_LATE_MS = "0";
 process.env.EINWEAVE_TEST_SHUTDOWN_GRACE_MS = "50";
+// RFC-039 D3: the first auth frame waits for the MCP handshake (10 s fallback); a raw `Bun.spawn` of
+// server.ts never handshakes. test/runtime-version.test.ts, the test OF that wait, sets it back.
+process.env.EINWEAVE_TEST_AUTH_HANDSHAKE_WAIT_MS = "0";

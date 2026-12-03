@@ -9,7 +9,7 @@ import { deliveredEntryId } from "../delivery/tags";
 import { MissedTracker, GRACE_MS, MAX_TRACKED, MAX_TRACKED_AGE_MS } from "../delivery/missed";
 import { ReturnedAcks, HELD_ACKS_MAX } from "../delivery/returned-acks";
 import { missedNotice, MAX_LISTED, type NoticeEntry } from "../delivery/notice";
-import { parseCtlRequest, MAX_REQUEST_BYTES } from "../delivery/ctl-protocol";
+import { parseCtlRequest, fitCtlRequest, MAX_REQUEST_BYTES } from "../delivery/ctl-protocol";
 import { deliveryState, CHANNELS_LAUNCH } from "../delivery/state";
 
 const ID = "01992f6e-7c1a-7b2e-9f00-1a2b3c4d5e6f";
@@ -211,6 +211,31 @@ describe("parseCtlRequest", () => {
       `{"op":"session","id":"../x"}`,
     ]) {
       expect(parseCtlRequest(bad)).toBeNull();
+    }
+  });
+  test("RFC-039 D6: what a hook knows about the conversation rides prompt, stop and session; absent ≠ null", () => {
+    const T = `/Users/x/.claude/projects/-r/${ID}.jsonl`;
+    expect(parseCtlRequest(JSON.stringify({ op: "prompt", id: null, sid: ID, transcript: T, title: "foo" }))).toEqual({ op: "prompt", id: null, sid: ID, transcript: T, title: "foo" });
+    expect(parseCtlRequest(JSON.stringify({ op: "prompt", id: null, sid: ID, title: null }))).toEqual({ op: "prompt", id: null, sid: ID, title: null });
+    expect(parseCtlRequest(JSON.stringify({ op: "prompt", id: null }))).not.toHaveProperty("title");
+    expect(parseCtlRequest(JSON.stringify({ op: "stop", sid: ID, transcript: T }))).toEqual({ op: "stop", sid: ID, transcript: T });
+    expect(parseCtlRequest(JSON.stringify({ op: "session", id: ID, source: "fork", transcript: T, title: "t" }))).toEqual({ op: "session", id: ID, source: "fork", transcript: T, title: "t" });
+    // malformed hook info is dropped, never the op
+    expect(parseCtlRequest(JSON.stringify({ op: "prompt", id: null, sid: "../x", transcript: 7, title: 3 }))).toEqual({ op: "prompt", id: null });
+    expect(parseCtlRequest(JSON.stringify({ op: "session", id: ID, sid: "other" }))).toEqual({ op: "session", id: ID });
+  });
+
+  test("fitCtlRequest: over the cap drops the transcript first, then the title; the op always fits", () => {
+    const T = "/" + "p".repeat(900) + `/${ID}.jsonl`;
+    const titled = JSON.parse(fitCtlRequest({ op: "prompt", id: null, sid: ID, transcript: T, title: "keep" }));
+    expect(titled).toEqual({ op: "prompt", id: null, sid: ID, title: "keep" });
+    const bare = JSON.parse(fitCtlRequest({ op: "session", id: ID, source: "clear", transcript: T, title: "t".repeat(1000) }));
+    expect(bare).toEqual({ op: "session", id: ID, source: "clear" });
+    const small = { op: "stop" as const, sid: ID, transcript: `/a/${ID}.jsonl` };
+    expect(JSON.parse(fitCtlRequest(small))).toEqual(small);
+    for (const line of [fitCtlRequest({ op: "prompt", id: null, sid: ID, transcript: T, title: "x".repeat(2000) })]) {
+      expect(line.length).toBeLessThanOrEqual(MAX_REQUEST_BYTES);
+      expect(parseCtlRequest(line)).toEqual({ op: "prompt", id: null, sid: ID });
     }
   });
 });

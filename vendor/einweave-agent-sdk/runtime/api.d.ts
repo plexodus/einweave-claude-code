@@ -351,6 +351,8 @@ export interface SendBody {
 export interface HoldHolder {
     id: string;
     label: string | null;
+    /** RFC-039: the holding session's resolved name (no `#id`); show it, never parse `label`. Null/absent from an older server. */
+    name?: string | null;
     online: boolean;
     parked?: boolean;
 }

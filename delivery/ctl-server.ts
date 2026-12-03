@@ -28,7 +28,7 @@
 import { chmodSync, lstatSync, readdirSync, renameSync, rmdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Socket, UnixSocketListener } from "bun";
-import { parseCtlRequest, type CtlResponse, type SessionSource } from "./ctl-protocol";
+import { parseCtlRequest, type CtlResponse, type HookInfo, type SessionSource } from "./ctl-protocol";
 import { MissedTracker } from "./missed";
 import { checkPrivateDir, ensurePrivateDir } from "./private-dir";
 import { missedNotice, type NoticeEntry } from "./notice";
@@ -55,6 +55,11 @@ export interface CtlServerOptions<E extends { id: string }> {
    * conversation, if any — possibly after the new session's first auth. Absent: never.
    */
   onSession?: (conversationId: string, source: SessionSource | undefined) => Promise<{ rekeyed: boolean; context: string | null }>;
+  /**
+   * RFC-039 D6: what a `prompt`, `stop` or `session` op said about the window's conversation (`session`'s `sid` is its
+   * `id`). Called before the op is answered, never awaited: reading the transcript must not delay a hook.
+   */
+  onHookInfo?: (op: "prompt" | "stop" | "session", info: HookInfo) => void;
   /** More context for the next prompt, once (the `for_you` line, delivery/for-you.ts). Absent: none. */
   promptNote?: () => string | null;
   /** The UI snapshot `watch` streams (ui/ui-state.ts UiWatch). Absent: `watch` is refused. */
@@ -101,7 +106,8 @@ const MAX_LINE = 4096;
 const MAX_OUT = 8 * 1024 * 1024;
 
 /** `out`: bytes the socket has not taken yet; `ending`: end once they are out. */
-type Conn = { buf: string; unwatch?: () => void; out?: Uint8Array; ending?: boolean };
+/** `dec` streams: a chunk may end inside a UTF-8 character (titles and paths are not ASCII). */
+type Conn = { buf: string; dec: TextDecoder; unwatch?: () => void; out?: Uint8Array; ending?: boolean };
 
 const enc = new TextEncoder();
 
@@ -189,6 +195,16 @@ export async function openCtlServer<E extends { id: string }>(o: CtlServerOption
     const req = parseCtlRequest(line);
     if (!req) return { ok: false, error: "bad request" };
     stats.lastHookAt = now();
+    if (req.op === "prompt" || req.op === "stop" || req.op === "session") {
+      const info: HookInfo = {};
+      const sid = req.op === "session" ? req.id : req.sid;
+      if (sid !== undefined) info.sid = sid;
+      if (req.transcript !== undefined) info.transcript = req.transcript;
+      if (req.title !== undefined) info.title = req.title;
+      try {
+        o.onHookInfo?.(req.op, info);
+      } catch {}
+    }
     switch (req.op) {
       case "stop":
         o.tracker.stopped(now());
@@ -265,7 +281,7 @@ export async function openCtlServer<E extends { id: string }>(o: CtlServerOption
       unix: tmp,
       socket: {
         open(s) {
-          s.data = { buf: "" };
+          s.data = { buf: "", dec: new TextDecoder() };
         },
         drain(s) {
           flush(s);
@@ -279,7 +295,7 @@ export async function openCtlServer<E extends { id: string }>(o: CtlServerOption
         data(s: Socket<Conn>, chunk) {
           // A watcher has said all it will: anything more is not ours.
           if (watchers.has(s)) return;
-          s.data.buf += chunk.toString();
+          s.data.buf += s.data.dec.decode(chunk, { stream: true });
           if (s.data.buf.length > MAX_LINE) return void s.end();
           const nl = s.data.buf.indexOf("\n");
           if (nl < 0) return;
