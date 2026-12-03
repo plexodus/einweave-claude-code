@@ -156,6 +156,35 @@ describe("the window's name reaches einweave (RFC-039 D6)", () => {
     });
   }, 60_000);
 
+  test("first scan of a 200 MB transcript: the window's prompts still get their control replies in < 50 ms", async () => {
+    // ~1 KB message lines (what a long conversation is made of), the title at the very end.
+    const line = JSON.stringify({ type: "user", sessionId: CONV, message: { role: "user", content: "x".repeat(900) } }) + "\n";
+    const block = line.repeat(Math.ceil((1 << 20) / line.length));
+    const t = transcript(CONV);
+    writeFileSync(t, "");
+    for (let i = 0; i < 200; i++) appendFileSync(t, block);
+    appendFileSync(t, custom("big"));
+    await sessionStart(CONV, "startup");
+    await run({ naming: ON }, {}, async (stub, client) => {
+      // The scan starts once the server's naming setting turned the reader on.
+      expect(await until(async () => (await status(client)).readsWindowName === true, 20_000)).toBe(true);
+      const sock = ctlSocketPath(dir, process.pid);
+      const lat: number[] = [];
+      const deadline = Date.now() + 60_000;
+      // Prompts until the scan has reached the end (the title is sent). Each one also pokes the tracker.
+      while (!sent(stub).includes("transcript_custom:big")) {
+        if (Date.now() > deadline) throw new Error(`the scan never finished (${lat.length} prompts)`);
+        const t0 = performance.now();
+        const res = await askCtl(sock, { op: "prompt", id: null, sid: CONV, transcript: t });
+        if (res) lat.push(performance.now() - t0);
+        await Bun.sleep(5);
+      }
+      // Not vacuous: the replies were timed WHILE the scan ran.
+      expect(lat.length, `prompts answered during the scan: ${lat.length}`).toBeGreaterThanOrEqual(3);
+      expect(Math.max(...lat), `slowest of ${lat.length}: ${lat.map((x) => x.toFixed(1)).join(",")}`).toBeLessThan(50);
+    });
+  }, 120_000);
+
   test("a transcript that is a symlink out of Claude's config dir is never read", async () => {
     const outside = join(dir, "outside.jsonl");
     writeFileSync(outside, custom("secret"));
