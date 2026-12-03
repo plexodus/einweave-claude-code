@@ -29,7 +29,7 @@ import {
   supportsKeyCredentials,
   userAgent,
   wsHtu
-} from "./index-yqx68d2t.js";
+} from "./index-cyqsevds.js";
 
 // src/runtime/runtime.ts
 function unref(handle) {
@@ -246,6 +246,12 @@ class Session {
   authenticatedAt = null;
   details = null;
   declaredOnce = false;
+  title = UNSET;
+  titleSent = UNSET;
+  namingNow = null;
+  declaredTitle = false;
+  serverNames = false;
+  drift = "none";
   remintedAfter4001 = false;
   sockBearer;
   sockGrant = null;
@@ -423,6 +429,53 @@ class Session {
     if (this.authenticatedAt !== null)
       this.sendJson({ type: "session_details", details: next });
   }
+  setTitle(title, source) {
+    if (title !== null && typeof title !== "string")
+      throw new TypeError("setTitle needs a string or null");
+    if (typeof source !== "string")
+      throw new TypeError("setTitle needs a source");
+    this.title = { value: title, source };
+    this.flushTitle();
+  }
+  reportTitleDrift() {
+    if (this.drift !== "none")
+      return;
+    this.drift = "wanted";
+    this.flushDrift();
+  }
+  naming() {
+    return this.namingNow;
+  }
+  titleGateOpen() {
+    return this.authenticatedAt !== null && this.declaredTitle && this.namingNow?.nameFollowsRuntime === true;
+  }
+  flushTitle() {
+    if (this.title === UNSET || !this.titleGateOpen())
+      return;
+    const { value, source } = this.title;
+    if (this.titleSent !== UNSET && this.titleSent === value)
+      return;
+    if (this.sendJson({ type: "session_title", title: value, source }))
+      this.titleSent = value;
+  }
+  flushDrift() {
+    if (this.drift !== "wanted" || this.authenticatedAt === null || !this.serverNames)
+      return;
+    if (this.sendJson({ type: "title_drift" }))
+      this.drift = "sent";
+  }
+  resetSocketNaming() {
+    this.namingNow = null;
+    this.serverNames = false;
+  }
+  applyNaming(raw) {
+    const n = parseNaming(raw);
+    const wasOpen = this.namingNow?.nameFollowsRuntime === true;
+    this.namingNow = n;
+    if (!wasOpen && n?.nameFollowsRuntime === true)
+      this.titleSent = UNSET;
+    return n;
+  }
   async drain() {
     if (this.stopped)
       return;
@@ -506,6 +559,7 @@ class Session {
     if (this.draining || this.stopped)
       return;
     this.authenticatedAt = null;
+    this.resetSocketNaming();
     this.clearWatchdog();
     let cred;
     try {
@@ -540,6 +594,9 @@ class Session {
         softwareId: this.client.softwareId(),
         clientVersion: this.client.softwareVersion()
       };
+      delete sessionInfo.sessionTitle;
+      const capabilities = this.opts.clientCapabilities === undefined ? undefined : readCapabilities(this.opts.clientCapabilities);
+      this.declaredTitle = capabilities?.includes("session_title") === true;
       const supersede = lockHeld || this.opts.supersede === true;
       try {
         sock.send(JSON.stringify({
@@ -553,6 +610,7 @@ class Session {
           ...!this.declaredOnce && this.opts.takeover ? { takeover: this.opts.takeover } : {},
           ...!this.declaredOnce && this.opts.replaces ? { replaces: this.opts.replaces } : {},
           sessionInfo,
+          ...capabilities ? { clientCapabilities: capabilities } : {},
           ...supersede ? { supersede: true } : {},
           ...this.opts.interactive !== undefined ? { interactive: this.opts.interactive === true } : {}
         }));
@@ -901,6 +959,13 @@ class Session {
         }
         this.emitStatus({ kind: "hold_update", update: env.payload });
         return;
+      case "session_naming": {
+        const naming = this.applyNaming(env.payload.naming);
+        if (naming)
+          this.emitStatus({ kind: "naming", naming });
+        this.flushTitle();
+        return;
+      }
       case "for_you":
         if (typeof env.payload.id === "string")
           this.emitStatus({ kind: "for_you", item: env.payload });
@@ -926,6 +991,8 @@ class Session {
     this.declaredOnce = true;
     this.reconnectAttempt = 0;
     this.lastClose = { cls: "transient" };
+    const naming = this.applyNaming(p.naming);
+    this.serverNames = Array.isArray(p.capabilities) && p.capabilities.includes("session_names");
     this.emitStatus({
       kind: "authenticated",
       agentId: this.agentId,
@@ -938,6 +1005,8 @@ class Session {
       ...typeof p.kind === "string" ? { connectionKind: p.kind } : {},
       ...typeof p.scope === "object" && p.scope !== null ? { scope: p.scope } : {},
       ...typeof p.label === "string" || p.label === null ? { label: p.label } : {},
+      ...typeof p.name === "string" ? { name: p.name } : {},
+      ...naming ? { naming } : {},
       ...Array.isArray(p.holds) ? { holds: p.holds } : {},
       ...Array.isArray(p.carried) ? { carried: p.carried } : {},
       ...Array.isArray(p.released) ? { released: p.released } : {},
@@ -948,6 +1017,8 @@ class Session {
     this.flushAcks();
     this.turnSent = null;
     this.flushTurn();
+    this.flushTitle();
+    this.flushDrift();
     this.armReconcile();
   }
   deliver(entry) {
@@ -1055,6 +1126,24 @@ function pickDetails(d) {
   }
   return out;
 }
+var UNSET = Symbol("unset");
+function parseNaming(raw) {
+  if (typeof raw !== "object" || raw === null)
+    return null;
+  const { nameFollowsRuntime, runtimeNameFollowsCheckout } = raw;
+  if (typeof nameFollowsRuntime !== "boolean" || typeof runtimeNameFollowsCheckout !== "boolean")
+    return null;
+  return { nameFollowsRuntime, runtimeNameFollowsCheckout };
+}
+function readCapabilities(c) {
+  let v;
+  try {
+    v = typeof c === "function" ? c() : c;
+  } catch {
+    return [];
+  }
+  return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+}
 function withDetails(base, details) {
   if (!details)
     return { ...base };
@@ -1065,7 +1154,7 @@ function withDetails(base, details) {
 }
 
 // src/runtime/sdk-version.generated.ts
-var SDK_VERSION = "0.42.0";
+var SDK_VERSION = "0.43.0";
 
 // src/runtime/api.ts
 var HTTP_TIMEOUT_MS = 20000;
@@ -1374,6 +1463,35 @@ async function pollDeviceCode(rt, poll, auth, opts = {}) {
 var EXPIRY_SLACK_MS = 60000;
 var STOP_CODES = new Set(["refused", "session_limit", "too_old", "server_mismatch", "corrupt_state", "update_required", "clock"]);
 var UNUSABLE_FILE = new Set(["EACCES", "EPERM", "EISDIR"]);
+function tooOldMinimum(e) {
+  return isOAuthError(e) ? e.description?.match(/>=\s*(\d+\.\d+\.\d+)/)?.[1] : undefined;
+}
+function readRefused(e, a) {
+  const refused = () => new AgentClientError({ code: "refused", message: e instanceof Error ? e.message : String(e), cause: e });
+  switch (a.kind) {
+    case "clock":
+    case "update_required":
+    case "aborted":
+      return new AgentClientError({ code: a.kind, cause: e });
+    case "too_old":
+      return new AgentClientError({ code: "too_old", minimum: tooOldMinimum(e), cause: e });
+    case "rate_limited":
+      return new AgentClientError({ code: "rate_limited", retryAfterS: a.retryAfterS, cause: e });
+    case "transient":
+    case "new_proof":
+      return new AgentClientError({ code: "network", message: e instanceof Error ? e.message : String(e), cause: e });
+    case "installation_gone":
+    case "refused":
+    case "session_revoked":
+    case "session_limit":
+    case "corrupt_state":
+    case "pending":
+    case "slow_down":
+      return refused();
+    default:
+      return assertNever(a);
+  }
+}
 
 class AgentClient {
   rt;
@@ -1528,25 +1646,7 @@ class AgentClient {
     const record = await this.opts.store.read();
     if (!record)
       throw new AgentClientError({ code: "not_enrolled", message: "no installation on this store — enrol first" });
-    let installedOrigin;
-    try {
-      installedOrigin = apiOrigin(record.installation.apiUrl);
-    } catch (e) {
-      throw new AgentClientError({
-        code: "server_mismatch",
-        message: `this store's credentials carry an unreadable apiUrl (${JSON.stringify(record.installation.apiUrl)}: ${e instanceof Error ? e.message : String(e)}) — re-enrol (or log in again) for ${this.opts.apiUrl}`,
-        configuredApiUrl: apiOrigin(this.opts.apiUrl)
-      });
-    }
-    const configuredOrigin = apiOrigin(this.opts.apiUrl);
-    if (installedOrigin !== configuredOrigin) {
-      throw new AgentClientError({
-        code: "server_mismatch",
-        message: `this store's credentials belong to ${installedOrigin}; this client is configured for ${configuredOrigin} — re-enrol (or log in again) for ${configuredOrigin}`,
-        installedApiUrl: installedOrigin,
-        configuredApiUrl: configuredOrigin
-      });
-    }
+    this.assertInstalledHere(record);
     const meta = await this.tokens.discover(record.installation.apiUrl, signal);
     if (!supportsKeyCredentials(meta)) {
       throw new AgentClientError({ code: "refused", message: "this einweave server does not support key credentials (RFC-016)" });
@@ -1586,6 +1686,27 @@ class AgentClient {
     this.reconnectNext = false;
     return this.toAccess(g, record.installation, signer);
   }
+  assertInstalledHere(record) {
+    let installedOrigin;
+    try {
+      installedOrigin = apiOrigin(record.installation.apiUrl);
+    } catch (e) {
+      throw new AgentClientError({
+        code: "server_mismatch",
+        message: `this store's credentials carry an unreadable apiUrl (${JSON.stringify(record.installation.apiUrl)}: ${e instanceof Error ? e.message : String(e)}) — re-enrol (or log in again) for ${this.opts.apiUrl}`,
+        configuredApiUrl: apiOrigin(this.opts.apiUrl)
+      });
+    }
+    const configuredOrigin = apiOrigin(this.opts.apiUrl);
+    if (installedOrigin !== configuredOrigin) {
+      throw new AgentClientError({
+        code: "server_mismatch",
+        message: `this store's credentials belong to ${installedOrigin}; this client is configured for ${configuredOrigin} — re-enrol (or log in again) for ${configuredOrigin}`,
+        installedApiUrl: installedOrigin,
+        configuredApiUrl: configuredOrigin
+      });
+    }
+  }
   async mintRefused(e) {
     const a = classifyTokenError(e);
     switch (a.kind) {
@@ -1604,10 +1725,8 @@ class AgentClient {
         return new AgentClientError({ code: "corrupt_state", cause: e });
       case "update_required":
         return new AgentClientError({ code: "update_required", cause: e });
-      case "too_old": {
-        const minimum = isOAuthError(e) ? e.description?.match(/>=\s*(\d+\.\d+\.\d+)/)?.[1] : undefined;
-        return new AgentClientError({ code: "too_old", minimum, cause: e });
-      }
+      case "too_old":
+        return new AgentClientError({ code: "too_old", minimum: tooOldMinimum(e), cause: e });
       case "rate_limited":
         this.mintNotBefore = this.rt.clock.now() + a.retryAfterS * 1000;
         return new AgentClientError({ code: "rate_limited", retryAfterS: a.retryAfterS, cause: e });
@@ -1915,6 +2034,48 @@ class AgentClient {
         throw this.toClientError(e);
       }
     }, this.lockOpts());
+  }
+  async readNaming(opts = {}) {
+    for (let switched = false;; switched = true) {
+      const held = await this.readKeyed();
+      if (!held) {
+        await this.refuseOverNewer("reading the naming settings");
+        return { ok: false, reason: "not_enrolled" };
+      }
+      const { record, signer } = held;
+      this.assertInstalledHere(record);
+      try {
+        const meta = await this.tokens.discover(record.installation.apiUrl, opts.signal);
+        if (!meta.einweave_session_naming_endpoint)
+          return { ok: false, reason: "unsupported" };
+        const naming = await this.tokens.readNaming(meta, signer, { installationId: record.installation.installationId }, { signal: opts.signal });
+        return { ok: true, installationId: record.installation.installationId, naming };
+      } catch (e) {
+        const a = classifyTokenError(e);
+        if (a.kind !== "installation_gone")
+          throw readRefused(e, a);
+        if (!switched) {
+          const now = await this.opts.store.read();
+          if (now && now.installation.installationId !== record.installation.installationId)
+            continue;
+        }
+        return { ok: false, reason: "installation_gone" };
+      }
+    }
+  }
+  async readKeyed() {
+    for (let again = false;; again = true) {
+      const record = await this.opts.store.read();
+      if (record) {
+        const signer = this.opts.signer ?? await softwareSigner(record.privateJwk);
+        if (signer.jkt === record.installation.jkt)
+          return { record, signer };
+        if (again)
+          throw new AgentClientError({ code: "refused", message: "the store's key does not match its installation" });
+      } else if (again) {
+        return null;
+      }
+    }
   }
   session(opts) {
     return new Session(this.rt, this, opts);

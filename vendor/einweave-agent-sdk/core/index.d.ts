@@ -34,4 +34,4 @@ export { clientAssertion, CLIENT_ASSERTION_TYPE, ASSERTION_TTL_S, supersedeAsser
 export { Clock, MAX_CLOCK_OFFSET_MS } from "./clock";
 export { isJoinState, joinStateSeq } from "./join-state";
 export { type TokenAction, type InstallationGoneReason, type OAuthErrorInit, OAuthError, isOAuthError, TransportError, DiscoveryError, AbortedError, GONE_REASONS, classifyTokenError, assertNever, } from "./token-errors";
-export { type AuthMetadata, type EnrolGrant, type MintGrant, type MintInput, type RevokeInput, type SupersedeInput, type CallOpts, type DeviceAuthorization, type TokenClientOptions, type FetchLike, TokenClient, supportsKeyCredentials, isKeyAlreadyEnrolled, METADATA_TTL_MS, MINT_BUDGET_MS, MINT_TIMEOUT_MS, } from "./protocol";
+export { type AuthMetadata, type EnrolGrant, type MintGrant, type MintInput, type RevokeInput, type SupersedeInput, type CallOpts, type DeviceAuthorization, type TokenClientOptions, type FetchLike, TokenClient, supportsKeyCredentials, isKeyAlreadyEnrolled, SESSION_NAMING_UNSUPPORTED, METADATA_TTL_MS, MINT_BUDGET_MS, MINT_TIMEOUT_MS, } from "./protocol";

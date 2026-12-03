@@ -7,7 +7,7 @@
  * renewal, `invalidateAccess`, `sessionRevoked`/`installationRevoked`, and the
  * enrolment grants (key / authorization code / device).
  */
-import { type EnrolGrant, type DeviceAuthorization, type Signer, type EcPrivateJwk } from "../core";
+import { type EnrolGrant, type DeviceAuthorization, type Signer, type EcPrivateJwk, type SessionNaming } from "../core";
 import type { Runtime } from "./ports";
 import type { CredentialStore, Installation } from "./store";
 import { AgentClientError } from "./errors";
@@ -73,6 +73,23 @@ export interface LogoutResult {
  * `kept`: the caller's `keep` check said someone is on the key after all — nothing was sent.
  */
 export type RevokeSessionResult = "ended" | "kept" | "not_enrolled" | "installation_gone";
+/**
+ * What `readNaming` found (RFC-039 D2). `ok`: the agent's naming settings, and the installation that read them (a
+ * cache keyed by it cannot outlive a sign-in as another agent). `not_enrolled`: no installation on this store — also,
+ * briefly, while a sign-in is writing one (the store drops the old installation first, and this read takes no lock);
+ * nothing is sent, and the next read sees the new one.
+ * `installation_gone`: revoked, expired, locked, unknown or its agent deactivated — the host drops what it cached;
+ * the store is left as it is (a read writes nothing; the next mint meets the same refusal and clears it).
+ * `unsupported`: the server does not offer the read.
+ */
+export type ReadNamingResult = {
+    ok: true;
+    installationId: string;
+    naming: SessionNaming;
+} | {
+    ok: false;
+    reason: "not_enrolled" | "installation_gone" | "unsupported";
+};
 export interface RevokeSessionOptions {
     /**
      * Asked UNDER the installation lock, right before the revoke goes out: true keeps the session
@@ -164,6 +181,11 @@ export declare class AgentClient {
     private mintLocked;
     /** The critical section of a mint. Reads the store HERE, under the lock — never earlier. */
     private mintInside;
+    /**
+     * The store's installation must belong to THIS client's server — checked before any request carries its key.
+     * Shared by the mint and the naming read.
+     */
+    private assertInstalledHere;
     /** §3.3's error table → an `AgentClientError`, reusing `classifyTokenError`'s vocabulary
      * (`../runtime/errors.ts`'s comment on why `code` never invents a second table). */
     private mintRefused;
@@ -270,6 +292,25 @@ export declare class AgentClient {
      * is not that session's connection. `opts.keep`: the caller's last word, under the lock.
      */
     revokeSession(sessionKey: string, opts?: RevokeSessionOptions): Promise<RevokeSessionResult>;
+    /**
+     * RFC-039 D2: the agent's naming settings, read by this store's installation with POSSESSION ONLY (its key signs an
+     * assertion and a proof; no join state, no token, no grant). For a host with no socket (a hook, a fresh launch).
+     *
+     * NO installation lock: the read presents no join state, so it can neither race a mint nor lock the installation,
+     * and ten windows reading at once never queue behind one minting. The store is therefore read UNLOCKED, and a file
+     * store's read is three files, not one (a sign-in rewrites them in turn): a record whose key is not its
+     * installation's, or none, is read once more before it is believed. A refusal of an installation the store has
+     * since REPLACED (a sign-in that superseded it while this read was in flight) is retried once with the new one.
+     *
+     * Side-effect free: it never clears the store, latches a stop, or delays a mint (a 429 here is this read's own
+     * budget). Throws `AgentClientError` for what a retry may fix (`network`, `rate_limited` + `retryAfterS`, `clock`,
+     * `aborted`) and for what it cannot (`refused`, `server_mismatch`, `update_required`, `too_old`).
+     */
+    readNaming(opts?: {
+        signal?: AbortSignal;
+    }): Promise<ReadNamingResult>;
+    /** The store's record and its key, read unlocked: a record whose key is not its installation's, or none, is read once more. */
+    private readKeyed;
     /** One `Session` (one WebSocket) authenticated as this client. `opts.kind` is required (RFC-028 D1). */
     session(opts: SessionOptions): Session;
     /** Stop the refresh ticker, for good — call once before dropping this client. A mint still

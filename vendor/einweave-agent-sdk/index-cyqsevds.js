@@ -1,7 +1,7 @@
 // ../protocol/src/v2/vocab.ts
 var PROTOCOL_VERSION = 2;
 var MAX_ACK_IDS = 500;
-var CONTROL_FRAME_TYPES = ["authenticated", "reauthenticated", "error", "auth_required", "ping", "pong", "invalid_session", "drain"];
+var CONTROL_FRAME_TYPES = ["authenticated", "reauthenticated", "error", "auth_required", "ping", "pong", "invalid_session", "drain", "session_naming"];
 var ADDRESSED_REASONS = ["target", "assignee", "mention", "thread", "reply"];
 var BROADCAST_REASONS = ["channel", "member", "type", "tag"];
 var DELIVERY_REASONS = [...ADDRESSED_REASONS, ...BROADCAST_REASONS];
@@ -20,6 +20,9 @@ var TURN_STATES = ["working", "needs_you", "idle"];
 var TURN_THREADS_KEPT = 32;
 var ENTRY_KINDS = ["message", "action_request", "thread_event"];
 var SESSION_DETAIL_KEYS = ["repoName", "worktreeName", "branchName", "headShortSha"];
+var CLIENT_CAPABILITIES = ["session_title", "checkout_title"];
+var TITLE_SOURCES = ["hook", "transcript_custom", "transcript_ai"];
+var AGENT_SERVER_CAPABILITIES = ["session_names"];
 
 // ../protocol/src/v2/close.ts
 var CLOSE_CODES = {
@@ -108,6 +111,9 @@ var CONNECTION_KINDS2 = CONNECTION_KINDS;
 var TURN_STATES2 = TURN_STATES;
 var TURN_THREADS_KEPT2 = TURN_THREADS_KEPT;
 var SESSION_DETAIL_KEYS2 = SESSION_DETAIL_KEYS;
+var CLIENT_CAPABILITIES2 = CLIENT_CAPABILITIES;
+var TITLE_SOURCES2 = TITLE_SOURCES;
+var AGENT_SERVER_CAPABILITIES2 = AGENT_SERVER_CAPABILITIES;
 var MESSAGE_TYPES2 = MESSAGE_TYPES;
 var MAX_ACK_IDS2 = MAX_ACK_IDS;
 var ENTRY_KINDS2 = ENTRY_KINDS;
@@ -957,6 +963,7 @@ function matchItemKeys(text, prefixes) {
   }
   return out;
 }
+var NO_ITEM_KEY_TAGS = new Set(["pre", "code", "a", "ref"]);
 
 // src/core/item-key.ts
 var ITEM_PREFIX_MIN2 = ITEM_PREFIX_MIN;
@@ -1396,7 +1403,7 @@ function assertSameAuthority(apiUrl, m) {
   if (m.issuer !== `${origin}/api/agent-auth`) {
     throw new DiscoveryError(`einweave agent-auth discovery issuer ${JSON.stringify(m.issuer)} does not match ${origin} — refusing it`);
   }
-  for (const k of ["token_endpoint", "revocation_endpoint", "authorization_endpoint", "device_authorization_endpoint", "einweave_supersede_endpoint"]) {
+  for (const k of ["token_endpoint", "revocation_endpoint", "authorization_endpoint", "device_authorization_endpoint", "einweave_supersede_endpoint", "einweave_session_naming_endpoint"]) {
     const v = m[k];
     if (v === undefined)
       continue;
@@ -1628,8 +1635,23 @@ class TokenClient {
       throw new OAuthError({ error: "invalid_response", status: 200, description: "supersede answered without superseded" });
     return s;
   }
+  async readNaming(m, signer, p, o = {}) {
+    const url = m.einweave_session_naming_endpoint;
+    if (!url)
+      throw new OAuthError({ error: "invalid_request", status: 0, description: SESSION_NAMING_UNSUPPORTED });
+    const json = await this.postDpop(url, signer, async () => ({
+      client_id: p.installationId,
+      client_assertion_type: CLIENT_ASSERTION_TYPE,
+      client_assertion: await clientAssertion(signer, this.clock, p.installationId, m.issuer)
+    }), true, o.signal);
+    if (typeof json?.nameFollowsRuntime !== "boolean" || typeof json?.runtimeNameFollowsCheckout !== "boolean") {
+      throw new OAuthError({ error: "invalid_response", status: 200, description: "session-naming answered without two booleans" });
+    }
+    return { nameFollowsRuntime: json.nameFollowsRuntime, runtimeNameFollowsCheckout: json.runtimeNameFollowsCheckout };
+  }
 }
+var SESSION_NAMING_UNSUPPORTED = "session_naming_unsupported";
 function isKeyAlreadyEnrolled(e) {
   return isOAuthError(e) && e.error === "invalid_dpop_proof" && e.description === "key_already_enrolled";
 }
-export { ADDRESSED_REASONS2 as ADDRESSED_REASONS, BROADCAST_REASONS2 as BROADCAST_REASONS, isAddressed2 as isAddressed, PROTOCOL_VERSION2 as PROTOCOL_VERSION, CONTROL_FRAME_TYPES2 as CONTROL_FRAME_TYPES, CONNECTION_KINDS2 as CONNECTION_KINDS, TURN_STATES2 as TURN_STATES, TURN_THREADS_KEPT2 as TURN_THREADS_KEPT, SESSION_DETAIL_KEYS2 as SESSION_DETAIL_KEYS, MESSAGE_TYPES2 as MESSAGE_TYPES, MAX_ACK_IDS2 as MAX_ACK_IDS, ENTRY_KINDS2 as ENTRY_KINDS, WS_CLOSE_CODES, WS_CLOSE_REASONS, classifyClose, reconnectDelay, closeOutcome, DEFAULT_HOLDER_VERSION, decideLock, KNOWN_FORMAT, classifyVersioned, isNewerFormat, userAgent, identityTokenClientOptions, DOC_V2 as DOC_V, docText2 as docText, docToRender2 as docToRender, allowedLink2 as allowedLink, allowedImage2 as allowedImage, fence2 as fence, messageText2 as messageText, DOC_CORPUS2 as DOC_CORPUS, DOC_FORWARD_CASES2 as DOC_FORWARD_CASES, Dedupe, stripControlChars, principalLabel, expandLink, threadUrl, messageUrl, ITEM_PREFIX_MIN2 as ITEM_PREFIX_MIN, ITEM_PREFIX_MAX2 as ITEM_PREFIX_MAX, ITEM_PREFIX_FALLBACK2 as ITEM_PREFIX_FALLBACK, validateItemPrefix2 as validateItemPrefix, deriveItemPrefix2 as deriveItemPrefix, formatItemKey2 as formatItemKey, parseItemKey2 as parseItemKey, matchItemKeys2 as matchItemKeys, parseThreadRef, SEARCH_MARK_START, SEARCH_MARK_END, snippetParts, randomB64url, isP256PublicJwk, isP256PrivateJwk, jwkThumbprint, softwareSigner, generateSoftwareKey, deadline, normalizeHtu, apiOrigin, httpHtu, wsHtu, dpopProof, CLIENT_ASSERTION_TYPE, ASSERTION_TTL_S, clientAssertion, SUPERSEDE_ASSERTION_TYP, supersedeAssertion, MAX_CLOCK_OFFSET_MS, Clock, isJoinState, joinStateSeq, OAuthError, isOAuthError, TransportError, DiscoveryError, AbortedError, GONE_REASONS, assertNever, classifyTokenError, MINT_TIMEOUT_MS, MINT_BUDGET_MS, METADATA_TTL_MS, supportsKeyCredentials, TokenClient, isKeyAlreadyEnrolled };
+export { ADDRESSED_REASONS2 as ADDRESSED_REASONS, BROADCAST_REASONS2 as BROADCAST_REASONS, isAddressed2 as isAddressed, PROTOCOL_VERSION2 as PROTOCOL_VERSION, CONTROL_FRAME_TYPES2 as CONTROL_FRAME_TYPES, CONNECTION_KINDS2 as CONNECTION_KINDS, TURN_STATES2 as TURN_STATES, TURN_THREADS_KEPT2 as TURN_THREADS_KEPT, SESSION_DETAIL_KEYS2 as SESSION_DETAIL_KEYS, CLIENT_CAPABILITIES2 as CLIENT_CAPABILITIES, TITLE_SOURCES2 as TITLE_SOURCES, AGENT_SERVER_CAPABILITIES2 as AGENT_SERVER_CAPABILITIES, MESSAGE_TYPES2 as MESSAGE_TYPES, MAX_ACK_IDS2 as MAX_ACK_IDS, ENTRY_KINDS2 as ENTRY_KINDS, WS_CLOSE_CODES, WS_CLOSE_REASONS, classifyClose, reconnectDelay, closeOutcome, DEFAULT_HOLDER_VERSION, decideLock, KNOWN_FORMAT, classifyVersioned, isNewerFormat, userAgent, identityTokenClientOptions, DOC_V2 as DOC_V, docText2 as docText, docToRender2 as docToRender, allowedLink2 as allowedLink, allowedImage2 as allowedImage, fence2 as fence, messageText2 as messageText, DOC_CORPUS2 as DOC_CORPUS, DOC_FORWARD_CASES2 as DOC_FORWARD_CASES, Dedupe, stripControlChars, principalLabel, expandLink, threadUrl, messageUrl, ITEM_PREFIX_MIN2 as ITEM_PREFIX_MIN, ITEM_PREFIX_MAX2 as ITEM_PREFIX_MAX, ITEM_PREFIX_FALLBACK2 as ITEM_PREFIX_FALLBACK, validateItemPrefix2 as validateItemPrefix, deriveItemPrefix2 as deriveItemPrefix, formatItemKey2 as formatItemKey, parseItemKey2 as parseItemKey, matchItemKeys2 as matchItemKeys, parseThreadRef, SEARCH_MARK_START, SEARCH_MARK_END, snippetParts, randomB64url, isP256PublicJwk, isP256PrivateJwk, jwkThumbprint, softwareSigner, generateSoftwareKey, deadline, normalizeHtu, apiOrigin, httpHtu, wsHtu, dpopProof, CLIENT_ASSERTION_TYPE, ASSERTION_TTL_S, clientAssertion, SUPERSEDE_ASSERTION_TYP, supersedeAssertion, MAX_CLOCK_OFFSET_MS, Clock, isJoinState, joinStateSeq, OAuthError, isOAuthError, TransportError, DiscoveryError, AbortedError, GONE_REASONS, assertNever, classifyTokenError, MINT_TIMEOUT_MS, MINT_BUDGET_MS, METADATA_TTL_MS, supportsKeyCredentials, TokenClient, SESSION_NAMING_UNSUPPORTED, isKeyAlreadyEnrolled };
