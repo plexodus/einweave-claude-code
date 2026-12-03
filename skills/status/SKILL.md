@@ -49,8 +49,12 @@ Report the snapshot itself:
 - Websocket state (`websocket`) and whether messages are actually flowing
   (`receiving_messages` — the socket can be `connected` but not yet
   authenticated).
-- Agent identity (`agent`), this session's context id (`context_id`), and
-  its display label (`label`, or "derived default" if null).
+- Agent identity (`agent`), this session's context id (`context_id`), and its
+  name: `name` is what others see (a manual name, the window's name, or the derived one);
+  `label` is the manual name, null when none was set by hand.
+- Session names (`naming`): `nameFollowsRuntime` — the session follows the window's name
+  (`readsWindowName` says whether this window is reading it now); the setting lives in
+  einweave (the agent's settings → Session names). Omit when `naming` is null (an older server).
 - Kind (`kind`: `session` = work session, `gateway` = the agent's triage connection) and,
   once authenticated, the server's `scope` (which channels' unheld work this session takes)
   and `holds` (the thread ids it holds).

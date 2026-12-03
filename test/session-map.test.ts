@@ -453,6 +453,11 @@ describe("RFC-039 D6: the conversation's transcript and title", () => {
     try {
       await run({ source: "fork", session_title: "named" });
       expect(JSON.parse(readFileSync(pidFile(process.pid), "utf8"))).toMatchObject({ sessionId: CONVERSATION_ID, source: "fork", transcript: T });
+      // N-1: a 0.53 server still running beside 0.54 hooks reads this record by name (`sessionId`, `claudePid`,
+      // `source`) and ignores the rest — the new key must not move or retype what it reads.
+      const rec = JSON.parse(readFileSync(pidFile(process.pid), "utf8"));
+      expect([typeof rec.sessionId, typeof rec.claudePid, typeof rec.source]).toEqual(["string", "number", "string"]);
+      expect(rec.claudePid).toBe(process.pid);
       await run({ source: "startup", session_title: null });
       await run({ source: "resume" });
       expect(seen).toEqual([
