@@ -97,6 +97,7 @@ import { TOOL_TURN } from "./turn/tools";
 import { agentNames, seenLine } from "./receipt-line";
 import { quoteName, sessionNameOf } from "./session-name";
 import { CheckoutSource, checkoutDetails } from "./checkout";
+import { currentInstallationId, deleteNamingCache, readNamingCache, writeNamingCache, type Naming } from "./naming-cache";
 import { decide as decideWindowName, emittedAnywhere, readState as readWindowName, sweepStates as sweepWindowNames, writeState as writeWindowName } from "./window-name";
 
 /** Text someone else wrote, for the pane: control characters stripped (control-chars.ts); null stays null. */
@@ -1319,6 +1320,7 @@ function mappedTranscript(m: ConversationMapping): string | null {
  * must be the conversation the mapping names for THIS Claude Code before its transcript or title count.
  */
 function onHookInfo(op: "prompt" | "stop" | "session", info: HookInfo): { title?: string } | void {
+  if (!session?.naming() && Date.now() - namingReadAt > NAMING_READ_MS) void readNamingNow();
   const m = mappedConversation();
   if (!m) return titles.poke();
   if (m.id !== titleConversation) {
@@ -1357,8 +1359,41 @@ function modPresent(): boolean {
   if (modRootAt === null) return false;
   return uiWatch.subscribers() > 0 || (modRelayEndedAt !== null && Date.now() - modRelayEndedAt < MOD_GONE_MS);
 }
+/** The live setting; with no socket (connect-on-demand) the profile's cache (naming-cache.ts); none = off. */
 function followsCheckout(): boolean {
-  return session?.naming()?.runtimeNameFollowsCheckout === true;
+  const live = session?.naming();
+  if (live) return live.runtimeNameFollowsCheckout === true;
+  return PROFILE_DIR ? readNamingCache(PROFILE_DIR)?.naming.runtimeNameFollowsCheckout === true : false;
+}
+/** RFC-039 D2: what `authenticated` / `session_naming` said, kept for the windows and hooks with no socket. */
+function cacheNaming(naming: Naming | null | undefined): void {
+  if (!PROFILE_DIR || !naming) return;
+  const id = currentInstallationId(PROFILE_DIR);
+  if (id) writeNamingCache(PROFILE_DIR, id, naming);
+}
+/**
+ * The settings read by possession (no socket): at boot, and on a hook op while not connected when the last read is
+ * older than NAMING_READ_MS. A revoked installation drops the cache; anything else (offline, 429, an older server)
+ * keeps what it had.
+ */
+const NAMING_READ_MS = 10 * 60_000;
+let namingReadAt = 0;
+let namingReading = false;
+async function readNamingNow(): Promise<void> {
+  if (!PROFILE_DIR || namingReading || session?.naming()) return;
+  namingReading = true;
+  namingReadAt = Date.now();
+  try {
+    const client = await creds.client();
+    if (!client) return;
+    const r = await client.readNaming();
+    if (r.ok) writeNamingCache(PROFILE_DIR, r.installationId, r.naming);
+    else if (r.reason === "installation_gone") deleteNamingCache(PROFILE_DIR);
+  } catch {
+    // offline, rate-limited: the cache stays as it was
+  } finally {
+    namingReading = false;
+  }
 }
 function nameWindow(m: ConversationMapping, info: HookInfo): string | undefined {
   if (!PROFILE_DIR || !info.printsTitle) return undefined;
@@ -1939,6 +1974,7 @@ function onStatus(st: SessionStatus): void {
       sessionName = st.name?.trim() || null;
       // RFC-039 D2/D6: read the window's name only while the agent's setting says it names the session.
       titles.enable(st.naming?.nameFollowsRuntime === true);
+      cacheNaming(st.naming);
       serverHolds = st.holds ?? [];
       const replaced = replaceSentBy !== null && replaceSentBy === session;
       if (replaced) {
@@ -1973,6 +2009,7 @@ function onStatus(st: SessionStatus): void {
     }
     case "naming": {
       titles.enable(st.naming.nameFollowsRuntime);
+      cacheNaming(st.naming);
       return;
     }
     case "name": {
@@ -5256,3 +5293,5 @@ if (startupProblem) {
   waitingFor = "files";
 }
 if (!shuttingDown && wantConnected && !startupProblem) void openSession();
+// RFC-039 D2: the naming settings for D7 while this window is not connected (a connect replaces them with the live ones).
+if (!startupProblem) void readNamingNow();

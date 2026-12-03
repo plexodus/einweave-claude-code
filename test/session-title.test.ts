@@ -6,7 +6,7 @@
  * through its ancestry (as in session-map.test.ts).
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startAuthStub, type StubOptions } from "./agent-auth-stub";
 import { enrolledProfile } from "./key-fixtures";
@@ -342,4 +342,21 @@ describe("the window follows its checkout (RFC-039 D7)", () => {
       expect(stub.stats.authCapabilities.at(-1)).toEqual(["session_title"]);
     });
   }, 60_000);
+
+  test("the settings a connect heard are cached for the profile: disconnected, the window still follows its checkout", async () => {
+    writeFileSync(transcript(CONV), "");
+    await sessionStart(CONV, "startup");
+    await run({ naming: D7 }, {}, async (stub, client) => {
+      const w = await relay();
+      await ready(stub, client);
+      expect(await until(() => existsSync(join(dir, "naming.json")), 5_000)).toBe(true);
+      expect(JSON.parse(readFileSync(join(dir, "naming.json"), "utf8"))).toMatchObject({ format: 1, naming: D7 });
+      await client.callTool({ name: "disconnect", arguments: {} });
+      expect(await until(async () => (await status(client)).websocket !== "connected", 5_000)).toBe(true);
+      await postRoot(repoOn("tasks/77-offline"));
+      expect((await prompt(null))?.title).toBe("77-offline");
+      w.end();
+    });
+  }, 60_000);
 });
+
