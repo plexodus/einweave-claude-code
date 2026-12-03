@@ -1888,8 +1888,10 @@ export const register: Register = on => {
         row('state', 'State', connected ? <Text color={PALETTE.brand}>● connected</Text> : runs('state', stateLine(v, now))),
         row('agent', 'Agent', <Text>{sess.agent ? `@${sess.agent}` : '-'}</Text>),
         Input && connected
-          ? row('label', 'Session', <Input key="label" value={sess.label ?? ''} placeholder="this session's name" submitLabel="Rename" onSubmit={(label: string) => act('set_session_label', { label })()} />)
-          : row('label', 'Session', <Text>{sess.label ?? '-'}</Text>),
+          ? row('label', 'Session', // RFC-039 D1/D8: the field holds the MANUAL name; the resolved one is its placeholder. Prefilled, an Enter
+          // would make it manual and the session would stop following its window, so an unchanged Enter sends nothing.
+          <Input key="label" value={sess.label ?? ''} placeholder={sess.name || "this session's name"} submitLabel="Rename" onSubmit={(label: string) => { if (label.trim() !== (sess.label ?? '')) act('set_session_label', { label })() }} />)
+          : row('label', 'Session', <Text>{sess.name || sess.label || '-'}</Text>),
         row('kind', 'Kind', <Text>{sess.kind ?? 'session'}</Text>),
         sess.scope && Select
           ? row(

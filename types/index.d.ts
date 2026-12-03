@@ -52,7 +52,8 @@ export interface UiSession {
 export interface UiSnapshot {
   v: 1
   connection: { state: UiConnection; detail: string | null }
-  session: { agent: string | null; label: string | null; kind: string | null; scope: { mode: string; channelIds: string[]; channelNames?: (string | null)[] } | null }
+  /** `label`: the manual name (null = none); RFC-039 D8 `name`: the resolved one, shown. */
+  session: { agent: string | null; label: string | null; name: string | null; kind: string | null; scope: { mode: string; channelIds: string[]; channelNames?: (string | null)[] } | null }
   holds: UiHeld[]
   /** This agent's other sessions (Hand over targets), online first; null until read, absent from an older plugin server. */
   sessions?: UiSession[] | null
@@ -197,6 +198,8 @@ export interface ChannelsView {
 export interface HoldHolderView {
   id: string
   label: string | null
+  /** RFC-039 D8: its resolved name; absent from an older server. */
+  name?: string | null
   online: boolean
   parked?: boolean
 }

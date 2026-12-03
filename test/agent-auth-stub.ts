@@ -101,6 +101,8 @@ export interface StubOptions {
   holds?: string[];
   /** RFC-039 D2: the naming settings `authenticated` says (and `session_names` offered); absent = an older server. */
   naming?: { nameFollowsRuntime: boolean; runtimeNameFollowsCheckout: boolean };
+  /** RFC-039 D8: the resolved name `authenticated` says (`name`); absent = an older server. */
+  sessionName?: string;
   /** The `error_description` `tooOldMints` answers with. Default: a `client_too_old:` one WITH a `>= x.y.z`; set to a `client_blocked:` one (which names none) to test the no-minimum fallback. */
   tooOldReason?: string;
 }
@@ -806,7 +808,7 @@ export function startAuthStub(opts: StubOptions = {}) {
           }
           ws.data.session = a.session;
           const s = core.sessions.get(a.session)!;
-          ws.send(JSON.stringify({ v: 2, type: "authenticated", payload: { agentId: "agent-1", agentName: "Agent", contextId: s.key, kind: f.kind, scope: f.scope ? { mode: f.scope.mode, channelIds: f.scope.channelIds ?? [] } : { mode: "all", channelIds: [] }, holds: opts.holds ?? [], ...(opts.naming ? { naming: opts.naming, capabilities: ["session_names"] } : {}) } }));
+          ws.send(JSON.stringify({ v: 2, type: "authenticated", payload: { agentId: "agent-1", agentName: "Agent", contextId: s.key, kind: f.kind, scope: f.scope ? { mode: f.scope.mode, channelIds: f.scope.channelIds ?? [] } : { mode: "all", channelIds: [] }, holds: opts.holds ?? [], ...(opts.sessionName !== undefined ? { name: opts.sessionName } : {}), ...(opts.naming ? { naming: opts.naming, capabilities: ["session_names"] } : {}) } }));
         } else if (f.type === "session_title") {
           core.stats.titles.push({ title: f.title, source: f.source });
         } else if (f.type === "title_drift") {

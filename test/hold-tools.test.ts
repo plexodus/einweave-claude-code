@@ -40,7 +40,7 @@ function holdApi(over: { holderOnline?: boolean; oldServer?: boolean; channelCou
       return Response.json({
         threads: [
           { thread: { id: T1, title: "Fix the build" }, channel: { id: CH_GENERAL, name: "general" }, hold: { state: "unheld", holder: null }, why: "addressed" },
-          { thread: { id: T2, title: "Review the PR" }, channel: { id: CH_OPS, name: "ops" }, hold: { state: "held", holder: { id: SIB, label: "Bellman #cd34", online: true, parked: false } }, why: "participant" },
+          { thread: { id: T2, title: "Review the PR" }, channel: { id: CH_OPS, name: "ops" }, hold: { state: "held", holder: { id: SIB, label: "Bellman · #cd34", name: "Bellman", online: true, parked: false } }, why: "participant" },
           ...(channelTier ? [{ thread: { id: T3, title: "Release notes" }, channel: { id: CH_OPS, name: "ops" }, hold: { state: "unheld", holder: null }, why: "channel", joinRequired: true }] : []),
         ],
         next: over.paged ? "p2" : null,
@@ -50,13 +50,13 @@ function holdApi(over: { holderOnline?: boolean; oldServer?: boolean; channelCou
     }
     if (req.method === "POST" && /^\/api\/threads\/[^/]+\/hold$/.test(url.pathname)) {
       if (body.action === "take" && url.pathname.includes(T2) && body.confirm !== true && over.holderOnline !== false) {
-        return Response.json({ error: "holder_online", holder: { id: SIB, label: "Bellman #cd34", online: true } }, { status: 409 });
+        return Response.json({ error: "holder_online", holder: { id: SIB, label: "Bellman · #cd34", name: "Bellman", online: true } }, { status: 409 });
       }
       return Response.json({ threadId: T1, agentId: "agent-1", hold: { state: "held" }, changed: true, moved: 2 });
     }
     if (req.method === "PUT" && url.pathname === "/api/sessions/me/scope") return Response.json({ scope: body });
     if (req.method === "GET" && url.pathname === "/api/agents/agent-1/sessions") {
-      return Response.json({ sessions: [{ id: SIB, label: "Bellman #cd34", kind: "gateway", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [T2] }] });
+      return Response.json({ sessions: [{ id: SIB, label: "Bellman · #cd34", sessionName: "Bellman", kind: "gateway", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [T2] }] });
     }
   };
   return { api, calls };
@@ -93,7 +93,7 @@ describe("the hold verbs, over HTTP", () => {
       expect(await until(async () => (await status(client)).websocket === "connected", 15_000)).toBe(true);
       const listed = await text(client, "list_threads", { takeable: true });
       expect(listed).toContain("1. #general · Fix the build — unheld");
-      expect(listed).toContain("2. #ops · Review the PR — held by Bellman #cd34 (online)");
+      expect(listed).toContain('2. #ops · Review the PR — held by "Bellman" (online)');
       expect(listed).toContain("3. #ops · Release notes — unheld, new posts in a channel you follow -- join #ops to take it");
       expect(h.calls.at(-1)!.path).toBe("/api/threads?takeable=1&include=channel");
 
@@ -101,7 +101,7 @@ describe("the hold verbs, over HTTP", () => {
       await status(client);
       await connect(client, {});
       const asked = await text(client, "take", { ref: "2" });
-      expect(asked).toContain("Bellman #cd34 is online and working on this. Take it anyway?");
+      expect(asked).toContain('"Bellman" is online and working on this. Take it anyway?');
       expect(h.calls.at(-1)).toMatchObject({ method: "POST", path: `/api/threads/${T2}/hold`, body: { action: "take" } });
 
       const done = await text(client, "take", { ref: T2, confirm: true });
@@ -137,7 +137,7 @@ describe("the hold verbs, over HTTP", () => {
     await setup({}, async (client) => {
       expect(await until(async () => (await status(client)).websocket === "connected", 15_000)).toBe(true);
       const t = await text(client, "list_sessions");
-      expect(t).toContain(`Bellman #cd34 — id ${SIB}, gateway, online, scope all channels, holds 1`);
+      expect(t).toContain(`"Bellman" — id ${SIB}, gateway, online, scope all channels, holds 1`);
       expect(h.calls.at(-1)!.path).toBe("/api/agents/agent-1/sessions");
     }, { api: h.api });
   }, 40_000);

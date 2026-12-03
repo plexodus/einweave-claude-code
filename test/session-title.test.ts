@@ -56,6 +56,20 @@ async function run(stubOpts: StubOptions, env: Record<string, string>, fn: (stub
 const sent = (stub: ReturnType<typeof startAuthStub>) => stub.stats.titles.map((t) => `${t.source}:${t.title}`);
 
 describe("the window's name reaches einweave (RFC-039 D6)", () => {
+  test("RFC-039 D8: status and the pane show the resolved name beside the manual label, and the live naming settings", async () => {
+    await run({ naming: ON, sessionName: "bridge · main" }, {}, async (stub, client) => {
+      expect(await until(async () => (await status(client)).websocket === "connected", 20_000)).toBe(true);
+      const st = await status(client);
+      expect(st.label).toBeNull(); // no manual name: the field a rename fills stays empty
+      expect(st.name).toBe("bridge · main");
+      expect(st.naming).toEqual(ON);
+      const ui = JSON.parse(((await client.callTool({ name: "ui_state", arguments: {} })) as any).content[0].text);
+      expect(ui.session).toMatchObject({ label: null, name: "bridge · main" });
+      stub.pushNaming(OFF);
+      expect(await until(async () => JSON.stringify((await status(client)).naming) === JSON.stringify(OFF), 5_000)).toBe(true);
+    });
+  }, 40_000);
+
   test("a /rename before any prompt: the fresh server reads the transcript path from the mapping; a later rename with no prompt; off reads nothing; on sends again", async () => {
     writeFileSync(transcript(CONV), custom("boot-name"));
     await sessionStart(CONV, "startup");

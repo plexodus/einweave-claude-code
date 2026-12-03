@@ -28,6 +28,7 @@ const INPUTS: UiInputs = {
   holder: null,
   agent: "bellman",
   label: "probe",
+  name: "probe",
   kind: "session",
   scope: { mode: "none" },
   holds: ["t1"],
@@ -43,7 +44,7 @@ describe("buildUiState", () => {
   test("connected: everything the session knows", () => {
     const s = buildUiState(INPUTS);
     expect(s.connection).toEqual({ state: "connected", detail: null });
-    expect(s.session).toEqual({ agent: "bellman", label: "probe", kind: "session", scope: { mode: "none" } });
+    expect(s.session).toEqual({ agent: "bellman", label: "probe", name: "probe", kind: "session", scope: { mode: "none" } });
     expect(s.holds).toEqual([{ threadId: "t1", title: "Fix the build", channel: "dev", quietSince: "2026-11-03T10:00:00.000Z", unseenByModel: 2, lastBy: "@kevin" }]);
     expect(s.sessions).toEqual([{ id: "s2", label: "other", online: true, name: null, folder: "bridge", branch: "main", activity: { state: "idle" as const, since: "2026-11-05T10:00:00.000Z" }, holds: { title: null, count: 0 } }]);
     expect(s.waiting?.forYou).toBe(2);

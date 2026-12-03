@@ -401,6 +401,8 @@ interface StatusFields {
   websocket?: string
   agent?: string | null
   label?: string | null
+  /** RFC-039 D8: the resolved name. */
+  name?: string | null
   kind?: string
   scope?: { mode: string; channelIds?: string[] }
   holds?: unknown[]
@@ -432,7 +434,7 @@ export function statusSummary(text: string, waiting: UiSnapshot['waiting'] = nul
   if (!s || typeof s !== 'object') return text
   if (s.configured === false) return 'not signed in on this machine: /einweave:login'
   const lines: string[] = []
-  const who = [s.agent ? `agent ${s.agent}` : null, s.label ? `name ${s.label}` : null, s.kind && s.kind !== 'session' ? s.kind : null].filter(Boolean)
+  const who = [s.agent ? `agent ${s.agent}` : null, s.name || s.label ? `name ${s.name || s.label}` : null, s.kind && s.kind !== 'session' ? s.kind : null].filter(Boolean)
   lines.push([s.websocket ?? 'unknown', ...who].join(' · '))
   if (s.scope) lines.push(`scope ${s.scope.mode === 'channels' ? `${s.scope.channelIds?.length ?? 0} channels` : s.scope.mode}`)
   if (Array.isArray(s.holds)) {
@@ -1010,7 +1012,7 @@ export function holdBadge(hold: ChannelThread['hold'], heldHere: boolean): { tex
   // Board ChannelsTab: brand for yours, amber for nobody's, dim for another session's.
   if (heldHere) return { text: 'held by you', tone: 'brand', asks: false }
   if (!hold) return null
-  const who = hold.holder?.label ?? 'another session'
+  const who = hold.holder?.name || hold.holder?.label || 'another session'
   if (hold.state === 'unheld') return { text: 'unheld', tone: 'amber', asks: false }
   if (hold.state === 'parked' || !hold.holder?.online) return { text: `held by ${who} · offline`, tone: 'dim', asks: false }
   // From an online holder, Take asks the person first: the button says so.

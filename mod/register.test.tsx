@@ -13,7 +13,7 @@ import { PALETTE, senderColor } from './model'
 const SNAP: UiSnapshot = {
   v: 1,
   connection: { state: 'connected', detail: null },
-  session: { agent: 'bellman', label: 'probe', kind: 'session', scope: { mode: 'none', channelIds: [] } },
+  session: { agent: 'bellman', label: 'probe', name: 'probe', kind: 'session', scope: { mode: 'none', channelIds: [] } },
   holds: [{ threadId: 't1', title: 'Fix the build' }],
   waiting: { forYou: 2, channel: 0, more: false, top: [] },
   version: '0.38.0',
@@ -585,6 +585,30 @@ test('a window that does not hold the session shows its name, with no field to r
   // Connect looks like the header's: plain, bold brand brackets.
   expect(await ui.find({ type: 'Button', key: 'connect-s' })).toMatchObject({ props: { plain: true }, children: [{ type: 'Text', props: { color: PALETTE.brand, weight: 'bold' }, children: ['[ Connect ]'] }] })
   await ui.unmount()
+})
+
+// RFC-039 D1/D8. Red: the field prefilled with the resolved name, or an unchanged Enter sent → the session would
+// stop following its window; the placeholder not the resolved name → the person cannot see what it is called.
+test('the Session field holds the manual name only: the resolved name is its placeholder, and an unchanged Enter sends nothing', async ($, on) => {
+  const FOLLOWS: UiSnapshot = { ...SNAP, session: { ...SNAP.session, label: null, name: 'bridge · main' } }
+  const { calls, clock } = engine(on, { polled: FOLLOWS })
+  await start($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'tab:session' })
+  expect(await ui.find({ key: 'label' })).toMatchObject({ type: 'Input', props: { value: '', placeholder: 'bridge · main' } })
+  await ui.input({ key: 'label', text: '' })
+  await ui.input({ key: 'label', text: '  ' })
+  await clock.settle()
+  expect(calls.filter(c => c.tool === 'set_session_label')).toEqual([])
+  await ui.input({ key: 'label', text: 'review bot' })
+  await clock.settle()
+  expect(calls.filter(c => c.tool === 'set_session_label')).toEqual([{ tool: 'set_session_label', args: { label: 'review bot' } }])
+  await ui.unmount()
+  // Where it cannot be edited (mobile), the row shows the resolved name.
+  const m = await $.ui.mount({ ...PANE, surface: 'mobile' })
+  await m.press({ key: 'tab:session' })
+  expect(await m.find({ key: 'row:label' })).toMatchObject({ text: expect.stringMatching(/^Session\s*bridge · main$/) })
+  await m.unmount()
 })
 
 test('no plugin answer: the tail says so instead of claiming a state', async ($, on) => {

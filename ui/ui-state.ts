@@ -76,7 +76,8 @@ export interface HeldInfo {
 export interface UiState {
   v: 1;
   connection: { state: UiConnection; detail: string | null };
-  session: { agent: string | null; label: string | null; kind: string | null; scope: unknown };
+  /** `label`: the manual name (what a rename typed; null = none). RFC-039 D8 `name`: the resolved one, shown. */
+  session: { agent: string | null; label: string | null; name: string | null; kind: string | null; scope: unknown };
   /** Threads this session holds, newest activity first; one the list has not caught up with last, its fields null. */
   holds: UiHeld[];
   /** This agent's other sessions, online first; null until read. */
@@ -106,6 +107,7 @@ export interface UiInputs {
   holder: { pid: number; termProgram?: string; tty?: string } | null;
   agent: string | null;
   label: string | null;
+  name: string | null;
   kind: string | null;
   scope: unknown;
   /** The live set of held ids (hello + hold_update): which threads are listed. */
@@ -140,7 +142,7 @@ export function buildUiState(i: UiInputs): UiState {
   return {
     v: 1,
     connection: { state, detail },
-    session: { agent: i.agent, label: i.label, kind: i.kind, scope: i.authenticated ? (i.scope ?? null) : null },
+    session: { agent: i.agent, label: i.label, name: i.name, kind: i.kind, scope: i.authenticated ? (i.scope ?? null) : null },
     holds: i.authenticated ? heldRows(i.holds, i.held) : [],
     sessions: i.authenticated ? i.sessions : null,
     waiting: i.authenticated ? i.waiting : null,

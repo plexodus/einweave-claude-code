@@ -16,7 +16,7 @@ import type { UiSnapshot, View } from "../types";
 const SNAP: UiSnapshot = {
   v: 1,
   connection: { state: "connected", detail: null },
-  session: { agent: "bellman", label: "probe", kind: "session", scope: { mode: "none", channelIds: [] } },
+  session: { agent: "bellman", label: "probe", name: "probe", kind: "session", scope: { mode: "none", channelIds: [] } },
   holds: [{ threadId: "t1", title: "Fix the build" }],
   waiting: { forYou: 2, channel: 14, more: false, top: [] },
   version: "0.38.0",
@@ -234,6 +234,8 @@ describe("statusSummary", () => {
   });
   test("not signed in, and text that is not JSON", () => {
     expect(statusSummary(JSON.stringify({ configured: false }))).toContain("/einweave:login");
+    // RFC-039 D8: no manual name, so the resolved one is what the person reads.
+    expect(statusSummary(JSON.stringify({ ...STATUS, label: null, name: "bridge · main" })).split("\n")[0]).toBe("connected · agent bellman · name bridge · main");
     expect(statusSummary("status failed: boom")).toBe("status failed: boom");
   });
 });
@@ -386,12 +388,14 @@ describe("the Inbox and thread tabs", () => {
   });
 
   test("hold badge (board ChannelsTab): yours brand, nobody's amber, another session's dim; Take from an online holder asks", () => {
-    const holder = { id: "s", label: "Bellman #cd34", online: true, parked: false };
+    const holder = { id: "s", label: "Bellman · #cd34", name: "Bellman", online: true, parked: false };
     expect(holdBadge({ state: "held", holder }, true)).toEqual({ text: "held by you", tone: "brand", asks: false });
     expect(holdBadge(undefined, true)?.text).toBe("held by you");
-    expect(holdBadge({ state: "held", holder }, false)).toEqual({ text: "held by Bellman #cd34 · online", tone: "dim", asks: true });
-    expect(holdBadge({ state: "held", holder: { ...holder, online: false } }, false)).toEqual({ text: "held by Bellman #cd34 · offline", tone: "dim", asks: false });
-    expect(holdBadge({ state: "parked", holder: { ...holder, online: false, parked: true } }, false)?.text).toBe("held by Bellman #cd34 · offline");
+    expect(holdBadge({ state: "held", holder }, false)).toEqual({ text: "held by Bellman · online", tone: "dim", asks: true });
+    expect(holdBadge({ state: "held", holder: { ...holder, online: false } }, false)).toEqual({ text: "held by Bellman · offline", tone: "dim", asks: false });
+    expect(holdBadge({ state: "parked", holder: { ...holder, online: false, parked: true } }, false)?.text).toBe("held by Bellman · offline");
+    // RFC-039 D8: an older server sends only the label: shown whole.
+    expect(holdBadge({ state: "held", holder: { id: "s", label: "Bellman · #cd34", online: true, parked: false } }, false)?.text).toBe("held by Bellman · #cd34 · online");
     expect(holdBadge({ state: "unheld", holder: null }, false)).toEqual({ text: "unheld", tone: "amber", asks: false });
     expect(holdBadge(undefined, false)).toBeNull();
   });

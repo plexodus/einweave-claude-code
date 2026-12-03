@@ -95,6 +95,7 @@ import { TurnList } from "./turn/list";
 import { parseTurnPost } from "./turn/post";
 import { TOOL_TURN } from "./turn/tools";
 import { agentNames, seenLine } from "./receipt-line";
+import { quoteName, sessionNameOf } from "./session-name";
 
 /** Text someone else wrote, for the pane: control characters stripped (control-chars.ts); null stays null. */
 function cleanOrNull(v: unknown): string | null {
@@ -155,6 +156,8 @@ const PROFILE_LABEL = "error" in PROFILE ? "(invalid)" : profileLabel(PROFILE);
 // RFC-028 D6: the server stores the label; this window adopts it on each auth and sends one
 // only as a change (session-settings.ts). A new one per conversation (rekeyTo).
 let labelSetting = createLabelSetting(SESSION_LABEL_OVERRIDE);
+/** RFC-039 D8: this session's resolved name as its server last said it (`authenticated.name`); null = not said. */
+let sessionName: string | null = null;
 
 // Master switch for the startup connect (Task 3, connect-on-demand):
 // persisted per-session intent (connect-store.ts) wins, else EINWEAVE_AUTOCONNECT.
@@ -1867,6 +1870,7 @@ function onStatus(st: SessionStatus): void {
       myContextId = st.contextId ?? "";
       serverScope = st.scope ?? null;
       labelSetting.adopt(st.label);
+      sessionName = st.name?.trim() || null;
       // RFC-039 D2/D6: read the window's name only while the agent's setting says it names the session.
       titles.enable(st.naming?.nameFollowsRuntime === true);
       serverHolds = st.holds ?? [];
@@ -2229,6 +2233,7 @@ function rekeyTo(conversationId: string, source = ""): boolean {
   publishTurn();
   // Everything keyed by the session key now reads the new conversation's files.
   labelSetting = createLabelSetting(SESSION_LABEL_OVERRIDE);
+  sessionName = null; // the new conversation's session says its own at its auth
   sessionInfoPromise = null;
   // The new conversation's own connect choice wins; else it carries on as this window was.
   wantConnected = readConnectState(STATE_DIR, SESSION_KEY) ?? wantConnected;
@@ -3107,12 +3112,12 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: "handover",
       description:
-        "RFC-028: move a thread this session holds to another session of this agent -- in two steps. Step 1: ref picks the thread (no ref lists what this session holds). Step 2: with only the thread, the agent's other sessions are listed; call again with to = N (from that list), a session id, or part of its label. The server acts by id; a stale number is never guessed. /clear needs no handover: the window keeps its threads.",
+        "RFC-028: move a thread this session holds to another session of this agent -- in two steps. Step 1: ref picks the thread (no ref lists what this session holds). Step 2: with only the thread, the agent's other sessions are listed; call again with to = N (from that list), a session id, or words of its name or its #id. The server acts by id; a stale number is never guessed. /clear needs no handover: the window keeps its threads.",
       inputSchema: {
         type: "object",
         properties: {
           ref: { type: "string", description: "The thread: N | link | thread id | item key (EW-112) | words from the title. Omit to list the threads you hold." },
-          to: { type: "string", description: "The session to hand it to: N from the session list | session id | part of its label." },
+          to: { type: "string", description: "The session to hand it to: N from the session list | session id | words of its name or its #id." },
         },
       },
     },
@@ -3643,7 +3648,7 @@ async function uiChannel(channelIdArg: string) {
     kind: t.kind ?? null,
     lastActivityAt: t.lastActivityAt ?? null,
     ...(t.hold
-      ? { hold: { state: t.hold.state, holder: t.hold.holder ? { id: t.hold.holder.id, label: cleanOrNull(t.hold.holder.label), online: t.hold.holder.online, parked: t.hold.holder.parked } : null } }
+      ? { hold: { state: t.hold.state, holder: t.hold.holder ? { id: t.hold.holder.id, label: cleanOrNull(t.hold.holder.label), name: cleanOrNull((t.hold.holder as { name?: string | null }).name), online: t.hold.holder.online, parked: t.hold.holder.parked } : null } }
       : {}),
   }));
   return { channel_id: channelId, threads };
@@ -3661,6 +3666,7 @@ function uiSnapshot() {
     holder: standbyHolder ?? (superseded ? (lastClose.supersededBy ?? null) : null),
     agent: agentName || agentId || null,
     label: labelSetting.current() || null,
+    name: sessionName,
     kind: connectionKind,
     scope: serverScope && { ...serverScope, channelNames: serverScope.channelIds.map((id) => channelNameOf(id) || null) },
     holds: serverHolds,
@@ -3766,7 +3772,7 @@ function describeSendHold(hold: any, threadId: unknown): string {
   if (hold.state === "held") return ", this session holds the thread";
   if (hold.state === "contribution") {
     const h = hold.holder ?? {};
-    const who = h.label || (h.id ? `session ${String(h.id).slice(-4)}` : "another session");
+    const who = quoteName(sessionNameOf(h.name, h.label));
     const state = h.parked ? "offline, parked" : h.online === false ? "offline" : "online";
     return `, contribution: ${who} (${state}) holds this thread and gets the replies -- to take it, reply with take: true${h.parked || h.online === false ? "" : " and confirm: true after the person agrees"}${threadId ? ` (thread ${threadId})` : ""}`;
   }
@@ -3861,7 +3867,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
           const j = (await res.json().catch(() => null)) as any;
           if (j?.error === "holder_online" && threadId) {
             holds.askedAbout(threadId);
-            const who = j.holder?.label || (j.holder?.id ? `session ${String(j.holder.id).slice(-4)}` : "another session");
+            const who = quoteName(sessionNameOf(j.holder?.name, j.holder?.label));
             return {
               content: [
                 {
@@ -4963,6 +4969,9 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
                   auth: creds.status(),
                   // The RAW label (what was typed), not the server's suffixed "Name · #id" form.
                   label: labelSetting.current() || null,
+                  // RFC-039 D8: the resolved name (manual, window title or derived), and the agent's naming settings.
+                  name: sessionName,
+                  naming: session?.naming() ?? null,
                   // RFC-039 D6: whether this window reads its name from the transcript now (the setting is on).
                   readsWindowName: titles.reading,
                 },

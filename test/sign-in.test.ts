@@ -542,7 +542,10 @@ describe("logout and enrolment keys", () => {
     const inst = await enrolledProfile(stub, dir);
     const { m, events } = signIn(dir, stub.url);
     await use(m);
+    // RFC-039 R2-M7: the agent's naming settings a 0.55 window cached go with the sign-in (from 0.54 on).
+    writeFileSync(join(dir, "naming.json"), "{}");
     expect(await m.logout(false)).toMatch(/revoked in einweave/);
+    expect(existsSync(join(dir, "naming.json"))).toBe(false);
     expect(stub.isRevoked(inst)).toBe("installation_revoked");
     expect(stub.stats.revokes).toEqual([{ id: inst, scope: "installation" }]);
     expect(stub.stats.locks).toBe(0);
@@ -550,8 +553,10 @@ describe("logout and enrolment keys", () => {
     expect(events.loggedOut).toBe(1);
 
     const inst2 = await enrolledProfile(stub, dir);
+    writeFileSync(join(dir, "naming.json"), "{}");
     // C17: --local says the machine stays enrolled, and where to revoke it.
     expect(await m.logout(true)).toMatch(/Signed out locally.*STAYS ENROLLED.*Settings → Agents → Machines/);
+    expect(existsSync(join(dir, "naming.json"))).toBe(false);
     expect(stub.isRevoked(inst2)).toBeNull();
     expect(readInstallation(dir)).toBeNull();
   });

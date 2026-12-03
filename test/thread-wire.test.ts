@@ -73,7 +73,7 @@ function startStub(): Stub {
         try { body = (await req.json()) as Record<string, unknown>; } catch {}
         // A take from an ONLINE holder without `confirm`: the server writes nothing and answers 409 (RFC-028 D3/D8).
         if (state.holderOnline && body.take === true && body.confirm !== true) {
-          return Response.json({ error: "holder_online", message: "online", holder: { id: "ctx-sibling", label: "Bellman #cd34", online: true } }, { status: 409 });
+          return Response.json({ error: "holder_online", message: "online", holder: { id: "ctx-sibling", label: "Bellman · #cd34", name: "Bellman", online: true } }, { status: 409 });
         }
         sends.push({ method: req.method, path: url.pathname, body });
         // The reply handler reads result.id (rememberOwnSend / rememberSentMessage) and
@@ -335,9 +335,9 @@ describe("reply posts a threaded reply to the thread-native route", () => {
   test("the result says whether this session holds the thread or only contributed to a sibling's", async () => {
     stub.setHold({ state: "held", holder: { id: "ctx-under-test", label: "me", online: true } });
     expect((await callTool("reply", { channel_id: "general", text: "a", thread_id: "01a1499b-dbc7-7001-a4bb-000000000001" })).text).toContain("this session holds the thread");
-    stub.setHold({ state: "contribution", holder: { id: "ctx-sibling", label: "Bellman #cd34", online: true } });
+    stub.setHold({ state: "contribution", holder: { id: "ctx-sibling", label: "Bellman · #cd34", name: "Bellman", online: true } });
     const online = (await callTool("reply", { channel_id: "general", text: "b", thread_id: "01a1499b-dbc7-7001-a4bb-000000000001" })).text;
-    expect(online).toContain("contribution: Bellman #cd34 (online) holds this thread");
+    expect(online).toContain('contribution: "Bellman" (online) holds this thread');
     expect(online).toContain("take: true and confirm: true after the person agrees");
     stub.setHold({ state: "contribution", holder: { id: "ctx-sibling", label: "Bellman #cd34", online: false, parked: true } });
     const parked = (await callTool("reply", { channel_id: "general", text: "c", thread_id: "01a1499b-dbc7-7001-a4bb-000000000001" })).text;
@@ -351,7 +351,7 @@ describe("reply posts a threaded reply to the thread-native route", () => {
     stub.setHolderOnline(true);
     const asked = await callTool("reply", { channel_id: "general", text: "mine", thread_id: "01a1499b-dbc7-7001-a4bb-000000000001", take: true });
     expect(asked.isError).toBe(false);
-    expect(asked.text).toContain("Bellman #cd34 is online and working on this. Take it anyway?");
+    expect(asked.text).toContain('"Bellman" is online and working on this. Take it anyway?');
     expect(asked.text).toContain("Nothing was sent");
     expect(asked.text).toContain('thread_id "01a1499b-dbc7-7001-a4bb-000000000001"');
     expect(stub.sends.length).toBe(0);
