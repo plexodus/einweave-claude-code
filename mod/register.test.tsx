@@ -2698,3 +2698,87 @@ test('turn: a snapshot naming another server boot sends the turn again; the same
   expect(spawns.length).toBeGreaterThanOrEqual(3)
   expect(posts.slice(before).filter(p => p.kind === 'snapshot').length, 'the restarted server gets the turn, once').toBe(1)
 })
+
+/**
+ * RFC-039 D7: the window's root (`$.session.root()`) told to the plugin's server (`POST /root`), so it names the
+ * window after that checkout; `/rename` tells it a person named the window (`POST /rename-seen`).
+ */
+test('D7 root: posted at start, before a prompt when it moved, after /cd and a main-loop worktree move; never for a subagent; unchanged sends nothing', async ($, on) => {
+  const roots: string[] = []
+  let root = '/work'
+  on('session.root', () => ({ value: root }))
+  on('http.fetch', (_$, e) => {
+    if (e.url === 'http://einweave/root') {
+      roots.push(JSON.parse(String(e.init?.body)).path)
+      return { value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } }
+    }
+    return { value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } }
+  })
+  on('agent.list', () => ({ value: [] as never }))
+  on('prompt.submit', (_$, e) => ({ text: e.text }))
+  on('command.run', () => ({ text: 'ran' }))
+  on('tool.call', () => ({ result: 'ran' }) as never)
+  const { clock } = engine(on, { polled: { ...SNAP, modSocket: '/tmp/ew/m1.sock', boot: 'b1' } })
+  await start($, clock)
+  await clock.settle()
+  expect(roots).toEqual(['/work'])
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } } as never)
+  await clock.settle()
+  expect(roots, 'unchanged: nothing').toEqual(['/work'])
+  root = '/work/../wt-a'
+  await $.command.run({ command: 'cd', args: '../wt-a' })
+  await clock.settle()
+  expect(roots.at(-1)).toBe('/work/../wt-a')
+  root = '/wt-b'
+  await $.tool.call({ tool: 'EnterWorktree', tool_use_id: 'w1', agentId: 'sub-1' } as never).catch(() => {})
+  await clock.settle()
+  expect(roots.at(-1), "a subagent's worktree is not the window's").toBe('/work/../wt-a')
+  await $.tool.call({ tool: 'EnterWorktree', tool_use_id: 'w2' } as never).catch(() => {})
+  await clock.settle()
+  expect(roots.at(-1)).toBe('/wt-b')
+  root = '/wt-c' // moved with no event the mod hears: the next prompt carries it
+  await $.prompt.submit({ text: 'next', wait: false, origin: { kind: 'composer' } } as never)
+  await clock.settle()
+  expect(roots).toEqual(['/work', '/work/../wt-a', '/wt-b', '/wt-c'])
+})
+
+test('D7 root: a prompt waits at most 300 ms for a server that never answers, then runs', async ($, on) => {
+  let roots = 0
+  on('session.root', () => ({ value: '/work' }))
+  on('http.fetch', (_$, e) => {
+    if (e.url === 'http://einweave/root') {
+      roots++
+      return new Promise<never>(() => {})
+    }
+    return { value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } }
+  })
+  on('agent.list', () => ({ value: [] as never }))
+  const entered: string[] = []
+  on('prompt.submit', (_$, e) => (entered.push(e.text), { text: e.text }))
+  const { clock } = engine(on, { polled: { ...SNAP, modSocket: '/tmp/ew/m1.sock', boot: 'b1' } })
+  await start($, clock)
+  const p = $.prompt.submit({ text: 'go', wait: false, origin: { kind: 'composer' } } as never)
+  await clock.advance(299)
+  expect(entered, 'still waiting').toEqual([])
+  await clock.advance(2)
+  await p
+  expect(entered).toEqual(['go'])
+  expect(roots, 'one post in flight: the prompt did not start a second').toBe(1)
+})
+
+test('D7 /rename: rename-seen goes after the command ran, with no body; the command result is untouched', async ($, on) => {
+  const order: string[] = []
+  on('session.root', () => ({ value: '/work' }))
+  on('http.fetch', (_$, e) => {
+    if (e.url === 'http://einweave/rename-seen') order.push(`seen body=${e.init?.body === undefined ? 'none' : 'some'}`)
+    return { value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } }
+  })
+  on('agent.list', () => ({ value: [] as never }))
+  on('command.run', (_$, e) => (order.push(`ran ${e.command} ${e.args}`), { text: 'Session renamed to: fix login' }))
+  const { clock } = engine(on, { polled: { ...SNAP, modSocket: '/tmp/ew/m1.sock', boot: 'b1' } })
+  await start($, clock)
+  const r = await $.command.run({ command: 'rename', args: 'fix login' })
+  await clock.settle()
+  expect(r).toEqual({ text: 'Session renamed to: fix login' })
+  expect(order).toEqual(['ran rename fix login', 'seen body=none'])
+})
