@@ -15,10 +15,12 @@ import { symlinkSync } from "node:fs";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { askCtl } from "../delivery/ctl-client";
 import { ctlSocketPath, modSocketPath } from "../delivery/ctl-path";
+import { writeState as writeWindowState } from "../window-name";
 
 const HOOK = join(import.meta.dir, "..", "hooks", "session-map.ts");
 const CONV = "71d38a17-ea93-421f-8ed3-ed598c15b66b";
 const CONV_B = "71d38a17-ea93-421f-8ed3-ed598c15b66c";
+const CONV_C = "71d38a17-ea93-421f-8ed3-ed598c15b66d";
 const ON = { nameFollowsRuntime: true, runtimeNameFollowsCheckout: false };
 const OFF = { nameFollowsRuntime: false, runtimeNameFollowsCheckout: false };
 const custom = (t: string) => JSON.stringify({ type: "custom-title", customTitle: t, sessionId: CONV }) + "\n";
@@ -259,8 +261,9 @@ describe("the window follows its checkout (RFC-039 D7)", () => {
     sock.write(JSON.stringify({ op: "watch" }) + "\n");
     return sock;
   };
-  const prompt = async (title: string | null) =>
-    (await askCtl(ctlSocketPath(dir, process.pid), { op: "prompt", id: null, sid: CONV, transcript: transcript(CONV), title, printsTitle: true })) as { title?: string } | null;
+  const promptAs = async (conv: string, title: string | null) =>
+    (await askCtl(ctlSocketPath(dir, process.pid), { op: "prompt", id: null, sid: conv, transcript: transcript(conv), title, printsTitle: true })) as { title?: string } | null;
+  const prompt = (title: string | null) => promptAs(CONV, title);
   const ready = async (stub: ReturnType<typeof startAuthStub>, client: Client) => {
     expect(await until(async () => (await status(client)).websocket === "connected", 20_000)).toBe(true);
     expect(await until(async () => (await postRoot("/").catch(() => null))?.ok === true, 10_000)).toBe(true);
@@ -353,8 +356,12 @@ describe("the window follows its checkout (RFC-039 D7)", () => {
       expect(JSON.parse(readFileSync(join(dir, "naming.json"), "utf8"))).toMatchObject({ format: 1, naming: D7 });
       await client.callTool({ name: "disconnect", arguments: {} });
       expect(await until(async () => (await status(client)).websocket !== "connected", 5_000)).toBe(true);
-      await postRoot(repoOn("tasks/77-offline"));
+      const repo = repoOn("tasks/77-offline");
+      await postRoot(repo);
       expect((await prompt(null))?.title).toBe("77-offline");
+      // A branch switch moves no root (the mod posts none): the next prompt still sees it.
+      Bun.spawnSync(["git", "-C", repo, "switch", "-q", "-c", "feat/z"]);
+      expect((await prompt("77-offline"))?.title).toBe("z");
       w.end();
     });
   }, 60_000);
@@ -366,8 +373,93 @@ describe("the window follows its checkout (RFC-039 D7)", () => {
     await run({ naming: ON }, { CLAUDE_PROJECT_DIR: dir }, async (stub, client) => {
       expect(await until(async () => (await status(client)).websocket === "connected", 20_000)).toBe(true);
       expect((stub.stats.authSessionInfo[0] as Record<string, string> | undefined)?.branchName).toBe("tasks/55-wt");
+      // A later SessionStart in the same window (/clear) reports a cwd a shell `cd` may have moved: not the root.
+      writeFileSync(transcript(CONV_B), "");
+      await sessionStart(CONV_B, "clear", { cwd: repoOn("tasks/66-elsewhere") });
+      const before = stub.stats.authSessionInfo.length;
+      await client.callTool({ name: "disconnect", arguments: {} });
+      await client.callTool({ name: "connect", arguments: {} });
+      expect(await until(() => stub.stats.authSessionInfo.length > before, 10_000)).toBe(true);
+      expect((stub.stats.authSessionInfo.at(-1) as Record<string, string>).branchName).toBe("tasks/55-wt");
     });
   }, 60_000);
+
+  test("a person's name stays a person's though another window was named so after its checkout; /clear carries it", async () => {
+    writeFileSync(transcript(CONV), "");
+    writeFileSync(transcript(CONV_B), "");
+    writeWindowState(dir, "other-window", { format: 0, emitted: ["main"], manual: false, transcript: transcript(CONV) });
+    await sessionStart(CONV, "startup");
+    await run({ naming: D7 }, {}, async (stub, client) => {
+      const w = await relay();
+      await ready(stub, client);
+      await postRoot(repoOn("feat/a"));
+      expect((await prompt("main"))?.title).toBeUndefined(); // `/rename main`: a person's
+      await sessionStart(CONV_B, "clear", { session_title: "main" });
+      expect((await promptAs(CONV_B, "main"))?.title).toBeUndefined(); // the parent's state came with its title
+      w.end();
+    });
+  }, 60_000);
+
+  test("/clear from a window never named after its checkout: the title it carries is a person's", async () => {
+    writeFileSync(transcript(CONV), "");
+    writeFileSync(transcript(CONV_B), "");
+    writeWindowState(dir, "other-window", { format: 0, emitted: ["main"], manual: false, transcript: transcript(CONV) });
+    await sessionStart(CONV, "startup");
+    await run({ naming: D7 }, {}, async (stub, client) => {
+      const w = await relay();
+      await ready(stub, client);
+      await postRoot(repoOn("feat/a"));
+      // An older hook's prompt: the window is known, but nothing names it (no state).
+      await askCtl(ctlSocketPath(dir, process.pid), { op: "prompt", id: null, sid: CONV, transcript: transcript(CONV), title: "main" });
+      await sessionStart(CONV_B, "clear", { session_title: "main" });
+      expect((await promptAs(CONV_B, "main"))?.title).toBeUndefined();
+      w.end();
+    });
+  }, 60_000);
+
+  test("/branch and /clear from a window that follows its checkout keep following", async () => {
+    writeFileSync(transcript(CONV), "");
+    writeFileSync(transcript(CONV_B), "");
+    writeFileSync(transcript(CONV_C), "");
+    await sessionStart(CONV, "startup");
+    await run({ naming: D7 }, {}, async (stub, client) => {
+      const w = await relay();
+      await ready(stub, client);
+      await postRoot(repoOn("feat/a"));
+      expect((await prompt(null))?.title).toBe("a");
+      await sessionStart(CONV_B, "fork", { session_title: "a" });
+      await postRoot(repoOn("feat/b"));
+      expect((await promptAs(CONV_B, "a"))?.title).toBe("b");
+      await sessionStart(CONV_C, "clear", { session_title: "b" });
+      await postRoot(repoOn("feat/e"));
+      expect((await promptAs(CONV_C, "b"))?.title).toBe("e");
+      w.end();
+    });
+  }, 60_000);
+
+  test("a fresh --fork-session (no parent known) adopts its carried name only from a window still following its checkout", async () => {
+    writeWindowState(dir, CONV, { format: 0, emitted: ["a"], manual: false, transcript: transcript(CONV) });
+    writeWindowState(dir, "renamed-window", { format: 0, emitted: ["b"], manual: true, transcript: transcript(CONV) });
+    writeFileSync(transcript(CONV), "");
+    writeFileSync(transcript(CONV_B), "");
+    writeFileSync(transcript(CONV_C), "");
+    await sessionStart(CONV_B, "fork", { session_title: "a" });
+    await run({ naming: D7 }, { CLAUDE_CODE_SESSION_ID: CONV_B }, async (stub, client) => {
+      const w = await relay();
+      await ready(stub, client);
+      await postRoot(repoOn("feat/c"));
+      expect((await promptAs(CONV_B, "a"))?.title).toBe("c");
+      w.end();
+    });
+    await sessionStart(CONV_C, "fork", { session_title: "b" });
+    await run({ naming: D7 }, { CLAUDE_CODE_SESSION_ID: CONV_C }, async (stub, client) => {
+      const w = await relay();
+      await ready(stub, client);
+      await postRoot(repoOn("feat/d"));
+      expect((await promptAs(CONV_C, "b"))?.title).toBeUndefined();
+      w.end();
+    });
+  }, 90_000);
 
   test("window_name: shows the state; auto hands a person-named window back to its checkout, renamed at the next prompt", async () => {
     writeFileSync(transcript(CONV), custom("my own name"));

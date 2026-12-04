@@ -7,14 +7,18 @@
  * hook prints it. The window's title as the hook saw it (`session_title`: Claude Code's CUSTOM title only, never the
  * generated one) tells us what the window is called now.
  *
- * Which titles are OURS: every name this profile's windows emitted (`emitted`, per conversation, on disk). A window
- * whose custom title is none of them was named by a person (`/rename`, `claude -n`, another hook): `manual`, and
- * nothing is emitted for that conversation again until `/einweave:window-name auto`. A conversation that carries a
- * title over (`/clear`, `/branch`, `--fork-session`, `--resume`) is judged by the same rule, so no parent id is
- * needed (a fork's hook input names none, measured).
+ * Which titles are OURS: the names this conversation emitted (`emitted`, per conversation, on disk). A window whose
+ * custom title is none of them was named by a person (`/rename`, `claude -n`, another hook): `manual`, and nothing is
+ * emitted for that conversation again until `/einweave:window-name auto`.
+ *
+ * A conversation that carries its parent's title over starts from its parent's state: in the same window (`/clear`,
+ * `/branch`) the server knows the parent (server.ts `nameWindow`). A fresh `--fork-session` process does not (its hook
+ * input names no parent, measured): its carried title is adopted only when a conversation that still follows its
+ * checkout emitted it (`followerEmitted`), else it is a person's. `claude -n`, `--resume` and a startup never adopt.
  *
  * State `<profile>/window-names/<conversation>.json`, 0600, written atomically; a file of a newer format is never
- * rewritten. Swept when its transcript is gone.
+ * rewritten. Swept when its transcript is gone and the state is older than a day (a fresh start writes its state
+ * before Claude Code creates the transcript).
  */
 import { mkdirSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -53,8 +57,11 @@ export function writeState(profileDir: string, conversation: string, state: Wind
   renameSync(tmp, path);
 }
 
-/** Every name this profile's windows emitted: a carried-over title is ours if any of them emitted it. */
-export function emittedAnywhere(profileDir: string, title: string): boolean {
+/**
+ * A fresh fork's carried title is ours if a conversation of this profile that still follows its checkout emitted it.
+ * A manual conversation's names prove nothing: its window shows a person's name, which may equal one it emitted once.
+ */
+export function followerEmitted(profileDir: string, title: string): boolean {
   let names: string[];
   try {
     names = readdirSync(windowNamesDir(profileDir));
@@ -64,13 +71,16 @@ export function emittedAnywhere(profileDir: string, title: string): boolean {
   for (const n of names) {
     if (!n.endsWith(".json")) continue;
     const s = parse(join(windowNamesDir(profileDir), n));
-    if (s && s !== "newer" && s.emitted.includes(title)) return true;
+    if (s && s !== "newer" && !s.manual && s.emitted.includes(title)) return true;
   }
   return false;
 }
 
+/** A state this young is kept though its transcript is missing: a fresh start's transcript appears after its first hook. */
+const SWEEP_GRACE_MS = 24 * 60 * 60 * 1000;
+
 /** Boot: a conversation whose transcript is gone keeps no state (its window can never come back). */
-export function sweepStates(profileDir: string): void {
+export function sweepStates(profileDir: string, now = Date.now()): void {
   let names: string[];
   try {
     names = readdirSync(windowNamesDir(profileDir));
@@ -89,6 +99,7 @@ export function sweepStates(profileDir: string): void {
     const s = parse(path);
     if (!s || s === "newer" || !s.transcript) continue;
     try {
+      if (now - statSync(path).mtimeMs < SWEEP_GRACE_MS) continue;
       statSync(s.transcript);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") {
@@ -109,8 +120,9 @@ export type Decision = {
 
 /**
  * One hook op. `hookTitle`: the window's custom title as the hook saw it (null = none; undefined = the hook did not
- * say, e.g. dropped at the request cap: unknown is never "different"). `ours(t)`: some conversation of this profile
- * emitted `t`. `name`: the checkout's D7 name (null = nothing to name it after).
+ * say, e.g. dropped at the request cap: unknown is never "different"). `name`: the checkout's D7 name (null = nothing
+ * to name it after). `adopt(t)`: only for a fresh fork (no parent known): may its carried title `t` count as ours?
+ * Asked only while the conversation has no state.
  */
 export function decide(i: {
   on: boolean;
@@ -118,7 +130,7 @@ export function decide(i: {
   hookTitle: string | null | undefined;
   state: WindowNameState | null;
   transcript: string;
-  ours: (title: string) => boolean;
+  adopt?: (title: string) => boolean;
 }): Decision {
   if (!i.on || i.hookTitle === undefined) return {};
   const state: WindowNameState = i.state ?? { format: 0, emitted: [], manual: false, transcript: i.transcript };
@@ -126,8 +138,8 @@ export function decide(i: {
   const transcript = i.transcript || state.transcript;
   let adopted: WindowNameState | undefined;
   if (typeof i.hookTitle === "string" && !state.emitted.includes(i.hookTitle)) {
-    if (!i.ours(i.hookTitle)) return { state: { ...state, manual: true, transcript } };
-    // Carried over from a conversation that emitted it (/clear, a fork): ours here too.
+    if (i.state !== null || !i.adopt?.(i.hookTitle)) return { state: { ...state, manual: true, transcript } };
+    // A fresh fork's title, carried from a conversation that follows its checkout: ours here too.
     adopted = { ...state, emitted: [...state.emitted, i.hookTitle].slice(-MAX_EMITTED), transcript };
   }
   const base = adopted ?? state;

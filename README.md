@@ -185,11 +185,12 @@ say it too:
 
 - **A linked worktree** is named after its folder (`claude -w 4427-fix` → `4427-fix`); **a main checkout** after its
   branch, the part after the last `/` (`tasks/4427-fix` → `4427-fix`). Detached HEAD or no git: left alone.
-- **When:** at the start (`claude -w`), and at the next prompt after `/cd` or a worktree move (`EnterWorktree`,
-  `ExitWorktree`). A `cd` in a shell does not move the window. Claude Code takes a window name only from a hook's
+- **When:** at the start (`claude -w`), and at the next prompt after `/cd`, a worktree move (`EnterWorktree`,
+  `ExitWorktree`) or a branch switch. A `cd` in a shell does not move the window. Claude Code takes a window name only from a hook's
   output, so a rename lands at your next prompt, never mid-turn.
 - **A name you give wins, for good.** `/rename`, `claude -n name`, or another plugin's naming hook: the window is
-  then never renamed. `/einweave:window-name auto` hands it back to its checkout.
+  then never renamed, and `/clear` or `/branch` keeps it so. `/einweave:window-name auto` hands it back to its
+  checkout.
 - **Needs the einweave mod** (it reports the window's directory). It works whether or not the session is connected:
   the plugin keeps the agent's setting for the profile and re-reads it every 10 minutes.
 

@@ -47,7 +47,7 @@ import { resolveStateDir } from "../state-dir";
 import { resolveProfile } from "../auth/profile";
 import { readCheckout } from "../checkout";
 import { readNamingCache } from "../naming-cache";
-import { decide, emittedAnywhere, readState, writeState } from "../window-name";
+import { decide, readState, writeState } from "../window-name";
 
 // Must match the server's SESSION_KEY_REGEX (server.ts): publishing an id the
 // server would reject is the same as publishing nothing.
@@ -63,6 +63,9 @@ const END_STDIN_TIMEOUT_MS = 500;
 // 2026-10-23 on prod, n=11: 0.8-1.8 s from /clear). The server waits up to 5 s for it; this
 // waits a little longer for the answer itself, all under hooks.json's 10 s (stdin ≤ 2 s first).
 const SESSION_OP_TIMEOUT_MS = 6500;
+// RFC-039 D7: the start names the window only when the `session` op settled this soon (no server, or one that answered):
+// stdin (≤ 2 s) + this + the checkout's git (≤ 3 × 1.5 s) stays under hooks.json's 10 s.
+const STARTUP_NAME_AFTER_MS = 1000;
 const SWEEP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 // Same rule as the server's SESSION_MAP_DIRS (server.ts). The two must agree,
@@ -459,12 +462,14 @@ async function runStart(
       log(`failed to write ${f}: ${err}`);
     }
   }
+  const asked = Date.now();
   const res = await tellRunningServer(claudePid, sessionId, source, {
     ...(transcript ? { transcript } : {}),
     ...(title !== undefined ? { title } : {}),
   });
-  // A running server decided (it knows the mod's root); at a fresh start nothing runs yet: this hook names the window.
-  const name = res ? res.title : source === "startup" && root ? await startupName(sessionId, root, title, transcript) : undefined;
+  // A running server's name wins (it knows the mod's root). At a fresh start none runs yet, or it names nothing (the
+  // mod not here yet): this hook names the window, unless a server that held the op left no budget for git.
+  const name = res?.title ?? (source === "startup" && root && Date.now() - asked < STARTUP_NAME_AFTER_MS ? await startupName(sessionId, root, title, transcript) : undefined);
   const context = res?.context ? { additionalContext: res.context } : {};
   const named = name ? { sessionTitle: name } : {};
   // ONE object: Claude Code reads one.
@@ -484,7 +489,7 @@ function gitSync(cwd: string, args: string[]): string | null {
 /**
  * RFC-039 D7 at a fresh start (`claude -w 4427-x`): the window is named after its checkout before the first prompt,
  * when the profile's cached settings say so (naming-cache.ts; none = off). An input title (`claude -n name`) is a
- * person's: manual. Never throws: a name is a nicety.
+ * person's: manual, whatever another window was named (a start adopts nothing). Never throws: a name is a nicety.
  */
 async function startupName(sessionId: string, root: string, title: string | null | undefined, transcript: string | undefined): Promise<string | undefined> {
   try {
@@ -495,7 +500,7 @@ async function startupName(sessionId: string, root: string, title: string | null
     if (state === "newer") return undefined;
     const checkout = await readCheckout(root, gitSync);
     // At startup an absent title is no title (a fresh conversation), not an unknown one.
-    const d = decide({ on: true, name: checkout.name, hookTitle: title ?? null, state, transcript: transcript ?? "", ours: (t) => emittedAnywhere(profile.dir, t) });
+    const d = decide({ on: true, name: checkout.name, hookTitle: title ?? null, state, transcript: transcript ?? "" });
     if (d.state) writeState(profile.dir, sessionId, d.state);
     return d.title;
   } catch (err) {

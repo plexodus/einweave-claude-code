@@ -551,7 +551,27 @@ describe("RFC-039 D7: the window named after its checkout at start", () => {
     expect(await state()).toMatchObject({ manual: true });
   });
 
-  test("a server already running decides (it knows the mod's root): the hook does not name the window itself", async () => {
+  test("`claude -n main` where another window was named `main` after its checkout: still the person's name", async () => {
+    await cacheOn();
+    (await import("../window-name.ts")).writeState(dir, "other-conv", { format: 0, emitted: ["main"], manual: false, transcript: join(dir, "t.jsonl") });
+    expect(await start({ cwd: join(dir, "myrepo-4427"), session_title: "main" })).toBe("");
+    expect(await state()).toMatchObject({ manual: true });
+  });
+
+  test("a server that holds the session op past a second leaves no hook budget for git: no name, nothing printed", async () => {
+    await cacheOn();
+    const path = ctlSocketPath(dir, process.pid);
+    mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
+    const srv = Bun.listen({ unix: path, socket: { open(s) { setTimeout(() => s.end(), 1_200); }, data() {} } });
+    try {
+      expect(await start({ cwd: join(dir, "myrepo-4427") })).toBe("");
+      expect(await state()).toBeNull();
+    } finally {
+      srv.stop(true);
+    }
+  });
+
+  test("a server already running that names nothing (the mod not here yet): the hook names the window itself", async () => {
     await cacheOn();
     const { startCtlServer } = await import("../delivery/ctl-server.ts");
     const { MissedTracker } = await import("../delivery/missed.ts");
@@ -564,8 +584,8 @@ describe("RFC-039 D7: the window named after its checkout at start", () => {
       onSession: async () => ({ rekeyed: false, context: null }),
     });
     try {
-      expect(await start({ cwd: join(dir, "myrepo-4427") })).toBe("");
-      expect(await state()).toBeNull();
+      expect(JSON.parse(await start({ cwd: join(dir, "myrepo-4427") }))).toEqual({ hookSpecificOutput: { hookEventName: "SessionStart", sessionTitle: "myrepo-4427" } });
+      expect(await state()).toMatchObject({ emitted: ["myrepo-4427"] });
     } finally {
       srv!.stop();
     }

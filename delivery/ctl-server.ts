@@ -57,9 +57,11 @@ export interface CtlServerOptions<E extends { id: string }> {
   onSession?: (conversationId: string, source: SessionSource | undefined) => Promise<{ rekeyed: boolean; context: string | null }>;
   /**
    * RFC-039 D6: what a `prompt`, `stop` or `session` op said about the window's conversation (`session`'s `sid` is its
-   * `id`). Called before the op is answered, never awaited: reading the transcript must not delay a hook.
+   * `id`). Called before the op is answered; reading the transcript must not delay a hook. RFC-039 D7: what it
+   * resolves with (a window name for the hook to print) is awaited: a bounded checkout read, only while D7 names the
+   * window.
    */
-  onHookInfo?: (op: "prompt" | "stop" | "session", info: HookInfo) => { title?: string } | void;
+  onHookInfo?: (op: "prompt" | "stop" | "session", info: HookInfo) => Promise<{ title?: string } | void> | { title?: string } | void;
   /** More context for the next prompt, once (the `for_you` line, delivery/for-you.ts). Absent: none. */
   promptNote?: () => string | null;
   /** The UI snapshot `watch` streams (ui/ui-state.ts UiWatch). Absent: `watch` is refused. */
@@ -205,7 +207,7 @@ export async function openCtlServer<E extends { id: string }>(o: CtlServerOption
       if (req.printsTitle) info.printsTitle = true;
       try {
         // RFC-039 D7: a name for the window rides the reply (only to a hook that prints it).
-        const t = o.onHookInfo?.(req.op, info)?.title;
+        const t = (await o.onHookInfo?.(req.op, info))?.title;
         if (t && req.printsTitle) title = t;
       } catch {}
     }

@@ -98,7 +98,7 @@ import { agentNames, seenLine } from "./receipt-line";
 import { quoteName, sessionNameOf } from "./session-name";
 import { CheckoutSource, checkoutDetails } from "./checkout";
 import { currentInstallationId, deleteNamingCache, readNamingCache, writeNamingCache, type Naming } from "./naming-cache";
-import { decide as decideWindowName, emittedAnywhere, readState as readWindowName, sweepStates as sweepWindowNames, writeState as writeWindowName } from "./window-name";
+import { decide as decideWindowName, followerEmitted, readState as readWindowName, sweepStates as sweepWindowNames, writeState as writeWindowName } from "./window-name";
 
 /** Text someone else wrote, for the pane: control characters stripped (control-chars.ts); null stays null. */
 function cleanOrNull(v: unknown): string | null {
@@ -1325,15 +1325,22 @@ function mappedTranscript(m: ConversationMapping): string | null {
  * worktree), else the project dir.
  */
 async function rootFromMapping(): Promise<void> {
-  if (modRootAt !== null) return;
+  if (modRootAt !== null || mappingRootTaken) return;
   const r = mappedConversation()?.root;
-  if (r && r !== checkout.rootPath) await checkout.setRoot(r);
+  if (!r) return;
+  // Only this process's first: a later SessionStart in the same window (/clear, an in-window /resume) reports a cwd a
+  // shell `cd` may have moved, and a shell `cd` moves neither the name nor the details.
+  mappingRootTaken = true;
+  if (r !== checkout.rootPath) await checkout.setRoot(r);
 }
+let mappingRootTaken = false;
 
-function onHookInfo(op: "prompt" | "stop" | "session", info: HookInfo): { title?: string } | void {
+async function onHookInfo(op: "prompt" | "stop" | "session", info: HookInfo): Promise<{ title?: string } | void> {
   if (!session?.naming() && Date.now() - namingReadAt > NAMING_READ_MS) void readNamingNow();
   const m = mappedConversation();
   if (!m) return titles.poke();
+  // The conversation this window ran before this one (the parent of a /clear or a /branch).
+  const before = titleConversation;
   if (m.id !== titleConversation) {
     titleConversation = m.id;
     titles.attach(mappedTranscript(m));
@@ -1343,7 +1350,7 @@ function onHookInfo(op: "prompt" | "stop" | "session", info: HookInfo): { title?
   if (fromHook) titles.attach(fromHook);
   // RFC-039 D7: a name for the window, to a hook that prints it. The tracker then holds that name rather than compare
   // this op's title, which is the name before it.
-  const title = ours && op !== "stop" ? nameWindow(m, info) : undefined;
+  const title = ours && op !== "stop" ? await nameWindow(m, info, before !== m.id ? before : null) : undefined;
   if (title) {
     titles.emitted(title);
     return { title };
@@ -1406,18 +1413,34 @@ async function readNamingNow(): Promise<void> {
     namingReading = false;
   }
 }
-function nameWindow(m: ConversationMapping, info: HookInfo): string | undefined {
+/** How long a hook op waits for the checkout read that a branch switch needs (the hook's own socket wait is 1.5 s). */
+const NAME_READ_WAIT_MS = 500;
+async function nameWindow(m: ConversationMapping, info: HookInfo, parent: string | null): Promise<string | undefined> {
   if (!PROFILE_DIR || !info.printsTitle) return undefined;
   try {
-    const state = readWindowName(PROFILE_DIR, m.id);
+    let state = readWindowName(PROFILE_DIR, m.id);
     if (state === "newer") return undefined;
+    const transcript = mappedTranscript(m) ?? "";
+    let parentUnknown = false;
+    if (state === null && typeof info.title === "string" && (m.source === "clear" || m.source === "fork")) {
+      // The title was carried over from the parent: so is its state (a person's name stays a person's).
+      const p = parent ? readWindowName(PROFILE_DIR, parent) : null;
+      if (p === "newer") return undefined;
+      if (p) writeWindowName(PROFILE_DIR, m.id, (state = { ...p, transcript }));
+      // No parent known: a fresh `--fork-session` (its hook input names none, measured), or a /clear before this server
+      // heard any op. A known parent with no state never followed its checkout: the title it carried is a person's.
+      else parentUnknown = parent === null;
+    }
+    const on = followsCheckout() && modPresent();
+    // A branch switch changes no root (the mod posts none): read the checkout now, so this prompt sees it.
+    if (on) await Promise.race([checkout.read(), Bun.sleep(NAME_READ_WAIT_MS)]).catch(() => {});
     const d = decideWindowName({
-      on: followsCheckout() && modPresent(),
+      on,
       name: checkout.current?.name ?? null,
       hookTitle: info.title,
       state,
-      transcript: mappedTranscript(m) ?? "",
-      ours: (t) => emittedAnywhere(PROFILE_DIR, t),
+      transcript,
+      ...(parentUnknown ? { adopt: (t: string) => followerEmitted(PROFILE_DIR, t) } : {}),
     });
     if (d.state) writeWindowName(PROFILE_DIR, m.id, d.state);
     return d.title;
@@ -1583,11 +1606,12 @@ const modRoutes: ModRoutes = {
   search: async (p) => (uiGate(), await searchPage(p)),
   // RFC-039 D7: the window's root. Answered once its checkout is read, so the prompt hook that follows sees the name.
   root: async (path) => {
+    // The mod owns the root from its first post on: set before the read, so the mapping's root cannot overwrite it
+    // while that read runs (rootFromMapping checks it).
+    const first = modRootAt === null;
+    if (first) modRootAt = Date.now();
     await checkout.setRoot(path);
-    if (modRootAt === null) {
-      modRootAt = Date.now();
-      firstRootSeen();
-    }
+    if (first) firstRootSeen();
     void refreshDetails();
     return { ok: true };
   },
