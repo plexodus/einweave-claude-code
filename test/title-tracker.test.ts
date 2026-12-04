@@ -474,5 +474,46 @@ describe("TitleTracker", () => {
     expect(sent.at(-1)).toEqual(["new", "transcript_custom"]);
     t.enable(false);
   });
-});
 
+  test("D7 before the transcript exists (`claude -w` before its first prompt): the name a hook gave the window is sent, then the transcript decides", async () => {
+    const { state, reader } = fakeReader();
+    state.next = { ok: false, custom: null, ai: null, atEof: false };
+    let asked = 0;
+    const { t, sent } = tracker({ reader: () => reader, watch: fakeWatch().watch, named: () => (asked++, "9999-x") });
+    t.attach("/x/t.jsonl");
+    t.enable(true);
+    await sleep(80);
+    t.poke();
+    await sleep(80);
+    expect(sent).toEqual([["9999-x", "hook"]]);
+    expect(asked).toBe(1); // once: nothing re-read per failed read
+    state.next = { ok: true, custom: "9999-x", ai: null, atEof: true };
+    t.poke();
+    await sleep(80);
+    expect(sent.at(-1)).toEqual(["9999-x", "transcript_custom"]);
+    // A transcript seen once: a later I/O error is an error, never the old name again.
+    state.next = { ok: false, custom: null, ai: null, atEof: false };
+    t.poke();
+    await sleep(80);
+    expect(sent.length).toBe(2);
+    t.enable(false);
+  });
+
+  test("D7 before the transcript exists: no name given (none, or a person's) sends nothing; a hook name sent since wins", async () => {
+    const { state, reader } = fakeReader();
+    state.next = { ok: false, custom: null, ai: null, atEof: false };
+    const none = tracker({ reader: () => reader, watch: fakeWatch().watch, named: () => null });
+    none.t.attach("/x/t.jsonl");
+    none.t.enable(true);
+    await sleep(80);
+    expect(none.sent).toEqual([]);
+    none.t.enable(false);
+    const later = tracker({ reader: () => reader, watch: fakeWatch().watch, named: () => "stale" });
+    later.t.attach("/x/t.jsonl");
+    later.t.enable(true);
+    later.t.emitted("fresh");
+    await sleep(80);
+    expect(later.sent).toEqual([["fresh", "hook"]]);
+    later.t.enable(false);
+  });
+});

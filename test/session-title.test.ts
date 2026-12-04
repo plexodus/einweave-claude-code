@@ -290,6 +290,22 @@ describe("the window follows its checkout (RFC-039 D7)", () => {
     });
   }, 60_000);
 
+  test("before the first prompt (no transcript yet) einweave hears the name a hook gave the window, never a person's", async () => {
+    // `claude -w 9999-x`: SessionStart named the window before einweave connected; Claude Code writes no transcript yet.
+    writeWindowState(dir, CONV, { format: 0, emitted: ["9999-x"], manual: false, transcript: transcript(CONV) });
+    await sessionStart(CONV, "startup");
+    await run({ naming: D7 }, {}, async (stub, client) => {
+      await ready(stub, client);
+      expect(await until(() => sent(stub).includes("hook:9999-x"), 5_000)).toBe(true);
+    });
+    writeWindowState(dir, CONV, { format: 0, emitted: ["9999-x"], manual: true, transcript: transcript(CONV) });
+    await run({ naming: D7 }, {}, async (stub, client) => {
+      await ready(stub, client);
+      await Bun.sleep(1_000);
+      expect(sent(stub)).toEqual([]);
+    });
+  }, 90_000);
+
   test("a name a person gave (a title none of ours) stops it for good; so does a /rename the mod saw", async () => {
     writeFileSync(transcript(CONV), "");
     await sessionStart(CONV, "startup");

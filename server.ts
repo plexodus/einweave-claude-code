@@ -1306,6 +1306,11 @@ const titles = new TitleTracker({
     return m ? transcriptOf(m) : null;
   },
   reader: (path) => new TitleReader(path, { open: (candidate) => openTranscript(candidate) }),
+  named: () => {
+    const m = mappedConversation();
+    const s = m && PROFILE_DIR ? readWindowName(PROFILE_DIR, m.id) : null;
+    return s && s !== "newer" && !s.manual ? (s.emitted.at(-1) ?? null) : null;
+  },
 });
 
 function mappedConversation(): ConversationMapping | null {
