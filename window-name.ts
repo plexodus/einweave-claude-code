@@ -12,7 +12,7 @@
  * emitted for that conversation again until `/einweave:window-name auto`.
  *
  * A conversation that carries its parent's title over starts from its parent's state: in the same window (`/clear`,
- * `/branch`) the server knows the parent (server.ts `nameWindow`). A fresh `--fork-session` process does not (its hook
+ * `/branch`) the server knows the parent (server.ts `nameWindow`; `/branch` titles the fork itself, see `inherit`). A fresh `--fork-session` process does not (its hook
  * input names no parent, measured): its carried title is adopted only when a conversation that still follows its
  * checkout emitted it (`followerEmitted`), else it is a person's. `claude -n`, `--resume` and a startup never adopt.
  *
@@ -74,6 +74,17 @@ export function followerEmitted(profileDir: string, title: string): boolean {
     if (s && s !== "newer" && !s.manual && s.emitted.includes(title)) return true;
   }
   return false;
+}
+
+/**
+ * The state a conversation takes over from its parent in the same window (`/clear`, `/branch`). In-window `/branch`
+ * never carries the parent's custom title: `/branch <name>` gives the person's name, a bare `/branch` gives
+ * `<first prompt> (Branch)` or `(Branch N)` (measured, Claude Code 2.1.336). That one is Claude Code's, not a person's:
+ * it counts as ours, so the fork keeps following.
+ */
+export function inherit(parent: WindowNameState, source: string, title: string, transcript: string): WindowNameState {
+  const generated = source === "fork" && / \(Branch(?: \d+)?\)$/.test(title) && !parent.emitted.includes(title);
+  return { ...parent, emitted: generated ? [...parent.emitted, title].slice(-MAX_EMITTED) : parent.emitted, transcript };
 }
 
 /** A state this young is kept though its transcript is missing: a fresh start's transcript appears after its first hook. */

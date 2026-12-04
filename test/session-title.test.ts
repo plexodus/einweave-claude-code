@@ -427,9 +427,10 @@ describe("the window follows its checkout (RFC-039 D7)", () => {
       await ready(stub, client);
       await postRoot(repoOn("feat/a"));
       expect((await prompt(null))?.title).toBe("a");
-      await sessionStart(CONV_B, "fork", { session_title: "a" });
+      // A bare /branch titles the fork `<first prompt> (Branch)`, never the parent's name (measured, CC 2.1.336).
+      await sessionStart(CONV_B, "fork", { session_title: "hi (Branch 2)" });
       await postRoot(repoOn("feat/b"));
-      expect((await promptAs(CONV_B, "a"))?.title).toBe("b");
+      expect((await promptAs(CONV_B, "hi (Branch 2)"))?.title).toBe("b");
       await sessionStart(CONV_C, "clear", { session_title: "b" });
       await postRoot(repoOn("feat/e"));
       expect((await promptAs(CONV_C, "b"))?.title).toBe("e");

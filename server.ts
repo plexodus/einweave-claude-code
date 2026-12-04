@@ -98,7 +98,7 @@ import { agentNames, seenLine } from "./receipt-line";
 import { quoteName, sessionNameOf } from "./session-name";
 import { CheckoutSource, checkoutDetails } from "./checkout";
 import { currentInstallationId, deleteNamingCache, readNamingCache, writeNamingCache, type Naming } from "./naming-cache";
-import { decide as decideWindowName, followerEmitted, readState as readWindowName, sweepStates as sweepWindowNames, writeState as writeWindowName } from "./window-name";
+import { decide as decideWindowName, followerEmitted, inherit as inheritWindowName, readState as readWindowName, sweepStates as sweepWindowNames, writeState as writeWindowName } from "./window-name";
 
 /** Text someone else wrote, for the pane: control characters stripped (control-chars.ts); null stays null. */
 function cleanOrNull(v: unknown): string | null {
@@ -1436,7 +1436,7 @@ async function nameWindow(m: ConversationMapping, info: HookInfo, parent: string
       // The title was carried over from the parent: so is its state (a person's name stays a person's).
       const p = parent ? readWindowName(PROFILE_DIR, parent) : null;
       if (p === "newer") return undefined;
-      if (p) writeWindowName(PROFILE_DIR, m.id, (state = { ...p, transcript }));
+      if (p) writeWindowName(PROFILE_DIR, m.id, (state = inheritWindowName(p, m.source, info.title, transcript)));
       // No parent known: a fresh `--fork-session` (its hook input names none, measured), or a /clear before this server
       // heard any op. A known parent with no state never followed its checkout: the title it carried is a person's.
       else parentUnknown = parent === null;
