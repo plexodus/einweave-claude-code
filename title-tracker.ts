@@ -18,7 +18,10 @@
  * prompt's value agrees with the reader again.
  *
  * Off (`enable(false)`) reads nothing and watches nothing. Nothing is sent before a read has reached the end of the
- * file, and a failed read sends nothing: an I/O error is never "the window has no name".
+ * file, and a failed read sends nothing: an I/O error is never "the window has no name". One exception (RFC-039 D7):
+ * Claude Code creates a transcript at the first prompt, but a hook may name the window before it (`claude -w`'s
+ * SessionStart) and before the agent's setting turned this on. Until a read succeeds, `named()` (the name a hook last
+ * printed for this conversation) is sent instead.
  */
 import { watch as fsWatch } from "node:fs";
 import { stat as fsStat } from "node:fs/promises";
@@ -32,6 +35,8 @@ export type TitleTrackerDeps = {
   setTitle(title: string | null, source: TitleSource): void;
   /** Reports a drift; false when there is no Session to report it on (the next `replay()` reports it). */
   drift(): boolean;
+  /** The name a hook last printed for this conversation's window (RFC-039 D7), null = none or a person named it. */
+  named?: () => string | null;
   /** The mapped conversation's transcript (the mapping file); asked on the tick, by `follow()`, and on `poke` with no path. */
   lookup?: () => string | null;
   reader?: (path: string) => TitleReaderLike;
@@ -260,7 +265,12 @@ export class TitleTracker {
   }
 
   private handle(res: TranscriptTitles, hook: Hook | undefined): void {
-    if (!res.ok) return;
+    if (!res.ok) {
+      // No transcript yet: the name a hook already gave the window, unless something was sent since (`emitted`).
+      const named = !this.seenEof && !this.value ? this.deps.named?.() : null;
+      if (named) this.send({ title: named, source: "hook" });
+      return;
+    }
     const o = this.override;
     if (o && (o.readerCustom === undefined ? res.custom === o.title : res.custom !== o.readerCustom)) this.override = null;
     if (hook && res.atEof && this.hookPending === hook) {

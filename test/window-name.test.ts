@@ -3,7 +3,7 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decide, followerEmitted, readState, sweepStates, windowNamesDir, writeState, type WindowNameState } from "../window-name";
+import { decide, followerEmitted, inherit, readState, sweepStates, windowNamesDir, writeState, type WindowNameState } from "../window-name";
 
 const T = "/x/conv.jsonl";
 const st = (emitted: string[], manual = false): WindowNameState => ({ format: 0, emitted, manual, transcript: T });
@@ -57,6 +57,26 @@ describe("decide", () => {
   test("nothing to name it after (detached main checkout, no git): nothing, and a person's title still counts as manual", () => {
     expect(decide({ on: true, name: null, hookTitle: null, state: null, transcript: T })).toEqual({});
     expect(decide({ on: true, name: null, hookTitle: "mine", state: null, transcript: T }).state?.manual).toBe(true);
+  });
+});
+
+describe("inherit (/clear, in-window /branch)", () => {
+  test("a bare /branch's own title (`<first prompt> (Branch[ N])`) is Claude Code's: counted as ours, so the fork follows", () => {
+    expect(inherit(st(["a"]), "fork", "hi (Branch)", "/y.jsonl")).toEqual({ ...st(["a", "hi (Branch)"]), transcript: "/y.jsonl" });
+    expect(inherit(st(["a"]), "fork", "fix it (Branch 3)", T).emitted).toEqual(["a", "fix it (Branch 3)"]);
+    const d = decide({ on: true, name: "b", hookTitle: "hi (Branch)", state: inherit(st(["a"]), "fork", "hi (Branch)", T), transcript: T });
+    expect(d.title).toBe("b");
+  });
+
+  test("`/branch <name>` is a person's name, and /clear never generates one: the parent's names only", () => {
+    expect(inherit(st(["a"]), "fork", "mine", T).emitted).toEqual(["a"]);
+    expect(inherit(st(["a"]), "fork", "hi (Branch) later", T).emitted).toEqual(["a"]);
+    expect(inherit(st(["a"]), "clear", "hi (Branch)", T).emitted).toEqual(["a"]);
+    expect(decide({ on: true, name: "b", hookTitle: "mine", state: inherit(st(["a"]), "fork", "mine", T), transcript: T }).state?.manual).toBe(true);
+  });
+
+  test("a manual parent's fork stays manual, whatever its title", () => {
+    expect(decide({ on: true, name: "b", hookTitle: "hi (Branch)", state: inherit(st(["a"], true), "fork", "hi (Branch)", T), transcript: T })).toEqual({});
   });
 });
 
