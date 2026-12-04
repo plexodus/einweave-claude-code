@@ -138,8 +138,10 @@ describe("finding 11b: proc state says \"connected\" only once authenticated, ne
       while (Date.now() < lockDeadline && !/session lock acquired/.test(err)) await Bun.sleep(30);
       expect(/session lock acquired/.test(err), "must have won the lock").toBe(true);
       const procFile = join(dir, "procs", `${p.pid}.json`);
-      // A moment for `open`'s `sock.send` to actually reach the stub and be held there.
-      await Bun.sleep(300);
+      // Until `open`'s auth frame reaches the stub and is held there (the first frame waits for the handshake and, RFC-039
+      // D7, up to 300 ms for the mod's first root: a fixed sleep raced that wait).
+      const holdDeadline = Date.now() + 5_000;
+      while (Date.now() < holdDeadline && releaseAuth === null) await Bun.sleep(20);
       expect(releaseAuth, "the stub must be holding the reply — the window this test needs").not.toBeNull();
       const midRec = JSON.parse(readFileSync(procFile, "utf8"));
       expect(midRec.state, "lock won, but NOT yet authenticated — must not say connected").toBe("disconnected");
