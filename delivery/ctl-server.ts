@@ -57,9 +57,11 @@ export interface CtlServerOptions<E extends { id: string }> {
   onSession?: (conversationId: string, source: SessionSource | undefined) => Promise<{ rekeyed: boolean; context: string | null }>;
   /**
    * RFC-039 D6: what a `prompt`, `stop` or `session` op said about the window's conversation (`session`'s `sid` is its
-   * `id`). Called before the op is answered, never awaited: reading the transcript must not delay a hook.
+   * `id`). Called before the op is answered; reading the transcript must not delay a hook. RFC-039 D7: what it
+   * resolves with (a window name for the hook to print) is awaited: a bounded checkout read, only while D7 names the
+   * window.
    */
-  onHookInfo?: (op: "prompt" | "stop" | "session", info: HookInfo) => void;
+  onHookInfo?: (op: "prompt" | "stop" | "session", info: HookInfo) => Promise<{ title?: string } | void> | { title?: string } | void;
   /** More context for the next prompt, once (the `for_you` line, delivery/for-you.ts). Absent: none. */
   promptNote?: () => string | null;
   /** The UI snapshot `watch` streams (ui/ui-state.ts UiWatch). Absent: `watch` is refused. */
@@ -195,14 +197,18 @@ export async function openCtlServer<E extends { id: string }>(o: CtlServerOption
     const req = parseCtlRequest(line);
     if (!req) return { ok: false, error: "bad request" };
     stats.lastHookAt = now();
+    let title: string | undefined;
     if (req.op === "prompt" || req.op === "stop" || req.op === "session") {
       const info: HookInfo = {};
       const sid = req.op === "session" ? req.id : req.sid;
       if (sid !== undefined) info.sid = sid;
       if (req.transcript !== undefined) info.transcript = req.transcript;
       if (req.title !== undefined) info.title = req.title;
+      if (req.printsTitle) info.printsTitle = true;
       try {
-        o.onHookInfo?.(req.op, info);
+        // RFC-039 D7: a name for the window rides the reply (only to a hook that prints it).
+        const t = (await o.onHookInfo?.(req.op, info))?.title;
+        if (t && req.printsTitle) title = t;
       } catch {}
     }
     switch (req.op) {
@@ -216,7 +222,7 @@ export async function openCtlServer<E extends { id: string }>(o: CtlServerOption
         return { ok: false, error: "watch is a stream" };
       case "session": {
         const r = (await o.onSession?.(req.id, req.source)) ?? { rekeyed: false, context: null };
-        return { ok: true, op: "session", rekeyed: r.rekeyed, context: r.context };
+        return { ok: true, op: "session", rekeyed: r.rekeyed, context: r.context, ...(title ? { title } : {}) };
       }
       case "prompt": {
         let confirmed = false;
@@ -232,7 +238,7 @@ export async function openCtlServer<E extends { id: string }>(o: CtlServerOption
         // `systemMessage`. The missed notice is the model's to-do and repeats until read: model only.
         const note = o.promptNote?.() || null;
         const notes = [missedNotice(split.fresh.map(o.toNotice), split.outstanding.map(o.toNotice)), note].filter((n) => n);
-        return { ok: true, op: "prompt", confirmed, context: notes.length > 0 ? notes.join("\n\n") : null, display: note };
+        return { ok: true, op: "prompt", confirmed, context: notes.length > 0 ? notes.join("\n\n") : null, display: note, ...(title ? { title } : {}) };
       }
     }
   };

@@ -81,8 +81,11 @@ export class TitleTracker {
   private hookPending: Hook | undefined;
   /** The reader's custom title at its last read that reached EOF. */
   private eofCustom: string | null | undefined;
-  /** After a drift: the hook's value, kept until the reader's custom title moves off `readerCustom`. */
-  private override: { title: string | null; readerCustom: string | null } | null = null;
+  /**
+   * After a drift: the hook's value, kept until the reader's custom title moves off `readerCustom`. After a D7 emit:
+   * the emitted name, kept likewise; with no read yet (`readerCustom` undefined) until the reader shows it.
+   */
+  private override: { title: string | null; readerCustom: string | null | undefined } | null = null;
   private drifted = false;
   /** A drift `drift()` could not report yet. */
   private driftOwed = false;
@@ -134,6 +137,19 @@ export class TitleTracker {
     if (!this.on) return;
     const p = this.deps.lookup?.() ?? null;
     if (p && p !== this.path) this.attach(p);
+  }
+
+  /**
+   * RFC-039 D7: a hook is printing `title` as the window's name. Sent now (source `hook`) and kept until the
+   * transcript shows it, so the reader's older custom title never sends the old name back in between. That prompt's
+   * own `session_title` is the name BEFORE this one: never compared.
+   */
+  emitted(title: string): void {
+    if (!this.on) return;
+    this.hookPending = undefined;
+    this.override = { title, readerCustom: this.eofCustom };
+    this.send({ title, source: "hook" });
+    this.poke();
   }
 
   /** A hook op ran: attach if the file is there now, and read what was appended. */
@@ -245,7 +261,8 @@ export class TitleTracker {
 
   private handle(res: TranscriptTitles, hook: Hook | undefined): void {
     if (!res.ok) return;
-    if (this.override && res.custom !== this.override.readerCustom) this.override = null;
+    const o = this.override;
+    if (o && (o.readerCustom === undefined ? res.custom === o.title : res.custom !== o.readerCustom)) this.override = null;
     if (hook && res.atEof && this.hookPending === hook) {
       this.hookPending = undefined;
       // The latest prompt's value decides: it agrees (or the reader moved after it) → follow the reader.
@@ -269,6 +286,10 @@ export class TitleTracker {
       : res.ai
         ? { title: res.ai, source: "transcript_ai" }
         : { title: null, source: "transcript_custom" };
+    this.send(next);
+  }
+
+  private send(next: Value): void {
     if (this.value && this.value.title === next.title && this.value.source === next.source) return;
     this.value = next;
     this.deps.setTitle(next.title, next.source);

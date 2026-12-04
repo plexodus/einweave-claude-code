@@ -424,6 +424,35 @@ describe("RFC-039 D6: the conversation's transcript and title", () => {
     try { rmSync(dir, { recursive: true, force: true }); } catch {}
   });
 
+  test("RFC-039 D7: a name the server gives on the session op is printed as sessionTitle, in ONE object with the context", async () => {
+    const { startCtlServer } = await import("../delivery/ctl-server.ts");
+    const { MissedTracker } = await import("../delivery/missed.ts");
+    const srv = await startCtlServer<{ id: string }>({
+      path: ctlSocketPath(dir, process.pid),
+      pending: { list: () => [], confirm: () => [] },
+      tracker: new MissedTracker(),
+      toNotice: (e: any) => e,
+      log: () => {},
+      onHookInfo: () => ({ title: "4427-x" }),
+      onSession: async () => ({ rekeyed: true, context: "you hold 1 thread" }),
+    });
+    expect(srv).not.toBeNull();
+    try {
+      const proc = Bun.spawn(["bun", HOOK, "start"], {
+        env: { ...process.env, CLAUDE_PLUGIN_DATA: dir, EINWEAVE_STATE_DIR: dir, CLAUDE_CODE_SSE_PORT: "", CLAUDE_PID: String(process.pid), CLAUDE_CODE_SESSION_ID: CONVERSATION_ID } as Record<string, string>,
+        stdin: "pipe", stdout: "pipe", stderr: "pipe",
+      });
+      proc.stdin.write(JSON.stringify({ hook_event_name: "SessionStart", session_id: CONVERSATION_ID, source: "clear" }));
+      proc.stdin.end();
+      const out = await new Response(proc.stdout).text();
+      await proc.exited;
+      expect(out.trim().split("\n")).toHaveLength(1);
+      expect(JSON.parse(out)).toEqual({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "you hold 1 thread", sessionTitle: "4427-x" } });
+    } finally {
+      srv!.stop();
+    }
+  });
+
   test("the payload's transcript_path goes into the mapping file and the session op, with session_title (null kept, absent kept absent)", async () => {
     const { startCtlServer } = await import("../delivery/ctl-server.ts");
     const { MissedTracker } = await import("../delivery/missed.ts");
@@ -435,7 +464,7 @@ describe("RFC-039 D6: the conversation's transcript and title", () => {
       tracker: new MissedTracker(),
       toNotice: (e: any) => e,
       log: () => {},
-      onHookInfo: (op, info) => seen.push([op, info]),
+      onHookInfo: (op, info) => void seen.push([op, info]),
       onSession: async (id, source) => (sessions.push([id, source]), { rekeyed: false, context: null }),
     });
     expect(srv).not.toBeNull();
@@ -461,13 +490,104 @@ describe("RFC-039 D6: the conversation's transcript and title", () => {
       await run({ source: "startup", session_title: null });
       await run({ source: "resume" });
       expect(seen).toEqual([
-        ["session", { sid: CONVERSATION_ID, transcript: T, title: "named" }],
-        ["session", { sid: CONVERSATION_ID, transcript: T, title: null }],
-        ["session", { sid: CONVERSATION_ID, transcript: T }],
+        ["session", { sid: CONVERSATION_ID, transcript: T, title: "named", printsTitle: true }],
+        ["session", { sid: CONVERSATION_ID, transcript: T, title: null, printsTitle: true }],
+        ["session", { sid: CONVERSATION_ID, transcript: T, printsTitle: true }],
       ]);
       expect(sessions).toEqual([[CONVERSATION_ID, "fork"], [CONVERSATION_ID, "startup"], [CONVERSATION_ID, "resume"]]);
     } finally {
       srv!.stop();
     }
   }, 30_000);
+});
+
+// RFC-039 D7 at a fresh start: no server runs yet, so the SessionStart hook names the window itself.
+describe("RFC-039 D7: the window named after its checkout at start", () => {
+  const D7 = { nameFollowsRuntime: true, runtimeNameFollowsCheckout: true };
+  let repo = "";
+  beforeEach(() => {
+    dir = mkdtempSync(join("/tmp", "ewsd-"));
+    repo = join(dir, "myrepo");
+    mkdirSync(repo);
+    const g = (cwd: string, ...a: string[]) => Bun.spawnSync(["git", "-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", ...a]);
+    g(repo, "init", "-q", "-b", "main");
+    g(repo, "commit", "-q", "--allow-empty", "-m", "c");
+    g(repo, "worktree", "add", "-q", "-b", "tasks/4427-x", join(dir, "myrepo-4427"));
+    writeFileSync(join(dir, "installation.json"), JSON.stringify({ apiUrl: "http://x", installationId: "inst-1", jkt: "k" }));
+  });
+  afterEach(() => {
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  });
+  const cacheOn = async () => (await import("../naming-cache.ts")).writeNamingCache(dir, "inst-1", D7);
+  const start = async (payload: Record<string, unknown>) => {
+    const proc = Bun.spawn(["bun", HOOK, "start"], {
+      env: { ...process.env, CLAUDE_PLUGIN_DATA: dir, EINWEAVE_STATE_DIR: dir, CLAUDE_CODE_SSE_PORT: "", CLAUDE_PID: String(process.pid), CLAUDE_CODE_SESSION_ID: CONVERSATION_ID, EINWEAVE_PROFILE: "" } as Record<string, string>,
+      stdin: "pipe", stdout: "pipe", stderr: "pipe",
+    });
+    proc.stdin.write(JSON.stringify({ hook_event_name: "SessionStart", session_id: CONVERSATION_ID, source: "startup", ...payload }));
+    proc.stdin.end();
+    const out = await new Response(proc.stdout).text();
+    await proc.exited;
+    return out;
+  };
+  const state = async () => (await import("../window-name.ts")).readState(dir, CONVERSATION_ID);
+
+  test("a start in a worktree (`claude -w`): the window is named after it before the first prompt; the mapping keeps the root", async () => {
+    await cacheOn();
+    const out = await start({ cwd: join(dir, "myrepo-4427") });
+    expect(out.trim().split("\n")).toHaveLength(1);
+    expect(JSON.parse(out)).toEqual({ hookSpecificOutput: { hookEventName: "SessionStart", sessionTitle: "myrepo-4427" } });
+    expect(await state()).toMatchObject({ emitted: ["myrepo-4427"], manual: false });
+    expect(JSON.parse(readFileSync(pidFile(process.pid), "utf8"))).toMatchObject({ root: join(dir, "myrepo-4427") });
+  });
+
+  test("no cached settings (never connected, or off): nothing", async () => {
+    expect(await start({ cwd: join(dir, "myrepo-4427") })).toBe("");
+  });
+
+  test("`claude -n name`: the person named it: nothing, and manual for good", async () => {
+    await cacheOn();
+    expect(await start({ cwd: repo, session_title: "my name" })).toBe("");
+    expect(await state()).toMatchObject({ manual: true });
+  });
+
+  test("`claude -n main` where another window was named `main` after its checkout: still the person's name", async () => {
+    await cacheOn();
+    (await import("../window-name.ts")).writeState(dir, "other-conv", { format: 0, emitted: ["main"], manual: false, transcript: join(dir, "t.jsonl") });
+    expect(await start({ cwd: join(dir, "myrepo-4427"), session_title: "main" })).toBe("");
+    expect(await state()).toMatchObject({ manual: true });
+  });
+
+  test("a server that holds the session op past a second leaves no hook budget for git: no name, nothing printed", async () => {
+    await cacheOn();
+    const path = ctlSocketPath(dir, process.pid);
+    mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
+    const srv = Bun.listen({ unix: path, socket: { open(s) { setTimeout(() => s.end(), 1_200); }, data() {} } });
+    try {
+      expect(await start({ cwd: join(dir, "myrepo-4427") })).toBe("");
+      expect(await state()).toBeNull();
+    } finally {
+      srv.stop(true);
+    }
+  });
+
+  test("a server already running that names nothing (the mod not here yet): the hook names the window itself", async () => {
+    await cacheOn();
+    const { startCtlServer } = await import("../delivery/ctl-server.ts");
+    const { MissedTracker } = await import("../delivery/missed.ts");
+    const srv = await startCtlServer<{ id: string }>({
+      path: ctlSocketPath(dir, process.pid),
+      pending: { list: () => [], confirm: () => [] },
+      tracker: new MissedTracker(),
+      toNotice: (e: any) => e,
+      log: () => {},
+      onSession: async () => ({ rekeyed: false, context: null }),
+    });
+    try {
+      expect(JSON.parse(await start({ cwd: join(dir, "myrepo-4427") }))).toEqual({ hookSpecificOutput: { hookEventName: "SessionStart", sessionTitle: "myrepo-4427" } });
+      expect(await state()).toMatchObject({ emitted: ["myrepo-4427"] });
+    } finally {
+      srv!.stop();
+    }
+  });
 });

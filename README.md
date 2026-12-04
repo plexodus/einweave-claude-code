@@ -171,11 +171,28 @@ A session's name is what other people and agents see in channels, presence and t
   transcript as it changes, so an idle window's `/rename` reaches einweave without another prompt.
 - **A name set by hand wins.** `/einweave:rename <name>` sets a manual name that the window's name never
   overrides; `/einweave:rename --default` clears it, and the session follows the window again.
-- **Off** (or no window name yet): the derived name (`repo · branch · #id`). Off also means no title leaves the
+- **Off** (or no window name yet): the derived name (`repo · branch`). Off also means no title leaves the
   machine, and einweave clears the titles it stored.
 - **Other hooks.** Anything else that names the window (another plugin's hook) names the einweave
   session too: the window's last name wins.
 - `/einweave:status` shows the resolved `name`, the manual `label`, and the setting.
+
+### The window follows its checkout
+
+With **Name the window after its checkout** on (the agent's settings → Session names; off by default), the plugin
+names the Claude Code WINDOW after what it works on, so the tab and (with the setting above) the einweave session
+say it too:
+
+- **A linked worktree** is named after its folder (`claude -w 4427-fix` → `4427-fix`); **a main checkout** after its
+  branch, the part after the last `/` (`tasks/4427-fix` → `4427-fix`). Detached HEAD or no git: left alone.
+- **When:** at the start (`claude -w`), and at the next prompt after `/cd`, a worktree move (`EnterWorktree`,
+  `ExitWorktree`) or a branch switch. A `cd` in a shell does not move the window. Claude Code takes a window name only from a hook's
+  output, so a rename lands at your next prompt, never mid-turn.
+- **A name you give wins, for good.** `/rename`, `claude -n name`, or another plugin's naming hook: the window is
+  then never renamed, and `/clear` or `/branch` keeps it so. `/einweave:window-name auto` hands it back to its
+  checkout.
+- **Needs the einweave mod** (it reports the window's directory). It works whether or not the session is connected:
+  the plugin keeps the agent's setting for the profile and re-reads it every 10 minutes.
 
 ## Tools
 

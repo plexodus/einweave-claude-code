@@ -26,7 +26,7 @@
  */
 
 import { procStartOf } from "../proc-start";
-import { spawn } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import {
   readFileSync,
   writeFileSync,
@@ -44,6 +44,10 @@ import { hookInfoFrom, type HookInfo, type SessionSource } from "../delivery/ctl
 import { ctlSocketPath } from "../delivery/ctl-path";
 import { checkPrivateDir } from "../delivery/private-dir";
 import { resolveStateDir } from "../state-dir";
+import { resolveProfile } from "../auth/profile";
+import { readCheckout } from "../checkout";
+import { readNamingCache } from "../naming-cache";
+import { decide, readState, writeState } from "../window-name";
 
 // Must match the server's SESSION_KEY_REGEX (server.ts): publishing an id the
 // server would reject is the same as publishing nothing.
@@ -59,6 +63,9 @@ const END_STDIN_TIMEOUT_MS = 500;
 // 2026-10-23 on prod, n=11: 0.8-1.8 s from /clear). The server waits up to 5 s for it; this
 // waits a little longer for the answer itself, all under hooks.json's 10 s (stdin ≤ 2 s first).
 const SESSION_OP_TIMEOUT_MS = 6500;
+// RFC-039 D7: the start names the window only when the `session` op settled this soon (no server, or one that answered):
+// stdin (≤ 2 s) + this + the checkout's git (≤ 3 × 1.5 s) stays under hooks.json's 10 s.
+const STARTUP_NAME_AFTER_MS = 1000;
 const SWEEP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 // Same rule as the server's SESSION_MAP_DIRS (server.ts). The two must agree,
@@ -436,26 +443,70 @@ async function runStart(
   // RFC-039 D6: the transcript rides the mapping (a fresh server reads it from there: its first hook op may be
   // long after this) and the `session` op; the title only the op (it is this moment's, not the file's).
   const { title, transcript } = hookInfoFrom(payload);
+  // RFC-039 D7: the window's root as it starts (the server's until the mod reports one).
+  const root = typeof payload.cwd === "string" && payload.cwd.startsWith("/") ? payload.cwd : null;
+  const source = typeof payload.source === "string" ? payload.source : "";
   for (const f of files) {
     try {
       writeMapping(f, {
         sessionId,
-        source: typeof payload.source === "string" ? payload.source : "",
+        source,
         claudePid,
         procStart: cliProcStart(claudePid),
         ssePort,
         ...(transcript ? { transcript } : {}),
+        ...(root ? { root } : {}),
         updatedAt: new Date().toISOString(),
       });
     } catch (err) {
       log(`failed to write ${f}: ${err}`);
     }
   }
-  await tellRunningServer(claudePid, sessionId, typeof payload.source === "string" ? payload.source : "", {
+  const asked = Date.now();
+  const res = await tellRunningServer(claudePid, sessionId, source, {
     ...(transcript ? { transcript } : {}),
     ...(title !== undefined ? { title } : {}),
   });
+  // A running server's name wins (it knows the mod's root). At a fresh start none runs yet, or it names nothing (the
+  // mod not here yet): this hook names the window, unless a server that held the op left no budget for git.
+  const name = res?.title ?? (source === "startup" && root && Date.now() - asked < STARTUP_NAME_AFTER_MS ? await startupName(sessionId, root, title, transcript) : undefined);
+  const context = res?.context ? { additionalContext: res.context } : {};
+  const named = name ? { sessionTitle: name } : {};
+  // ONE object: Claude Code reads one.
+  if ("additionalContext" in context || "sessionTitle" in named) {
+    writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", ...context, ...named } }));
+  }
   sweep();
+}
+
+/** A git call bounded for a hook's budget: trimmed stdout, or null. */
+function gitSync(cwd: string, args: string[]): string | null {
+  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", timeout: 1_500, stdio: ["ignore", "pipe", "ignore"] });
+  const out = r.status === 0 ? String(r.stdout ?? "").trim() : "";
+  return out || null;
+}
+
+/**
+ * RFC-039 D7 at a fresh start (`claude -w 4427-x`): the window is named after its checkout before the first prompt,
+ * when the profile's cached settings say so (naming-cache.ts; none = off). An input title (`claude -n name`) is a
+ * person's: manual, whatever another window was named (a start adopts nothing). Never throws: a name is a nicety.
+ */
+async function startupName(sessionId: string, root: string, title: string | null | undefined, transcript: string | undefined): Promise<string | undefined> {
+  try {
+    const profile = resolveProfile(resolveStateDir(), process.env.EINWEAVE_PROFILE);
+    if ("error" in profile) return undefined;
+    if (readNamingCache(profile.dir)?.naming.runtimeNameFollowsCheckout !== true) return undefined;
+    const state = readState(profile.dir, sessionId);
+    if (state === "newer") return undefined;
+    const checkout = await readCheckout(root, gitSync);
+    // At startup an absent title is no title (a fresh conversation), not an unknown one.
+    const d = decide({ on: true, name: checkout.name, hookTitle: title ?? null, state, transcript: transcript ?? "" });
+    if (d.state) writeState(profile.dir, sessionId, d.state);
+    return d.title;
+  } catch (err) {
+    log(`window name at start: ${err}`);
+    return undefined;
+  }
 }
 
 /**
@@ -465,19 +516,20 @@ async function runStart(
  * conversation it now serves; it re-keys if the id differs. At a fresh start the server
  * is not listening yet or already has this id — either way nothing happens. Fail open.
  */
-async function tellRunningServer(claudePid: number | null, sessionId: string, source: string, info: Omit<HookInfo, "sid">): Promise<void> {
-  if (!claudePid) return;
+async function tellRunningServer(claudePid: number | null, sessionId: string, source: string, info: Omit<HookInfo, "sid">): Promise<{ context: string | null; title?: string } | null> {
+  if (!claudePid) return null;
   const path = ctlSocketPath(resolveStateDir(), claudePid);
   // What the socket answers goes into the conversation: only from a directory that is ours alone.
-  if (!checkPrivateDir(dirname(path)).ok) return;
+  if (!checkPrivateDir(dirname(path)).ok) return null;
   // The server drops a source it does not know; this side sends what Claude Code said.
-  const res = await askCtl(path, { op: "session", id: sessionId, ...(source ? { source: source as SessionSource } : {}), ...info }, SESSION_OP_TIMEOUT_MS);
-  if (res?.ok === true && res.op === "session") {
-    log(res.rekeyed === true ? `server re-keyed to ${sessionId}` : `server already on ${sessionId}`);
-    if (typeof res.context === "string" && res.context.length > 0) {
-      writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: res.context } }));
-    }
-  }
+  const res = await askCtl(path, { op: "session", id: sessionId, ...(source ? { source: source as SessionSource } : {}), ...info, printsTitle: true }, SESSION_OP_TIMEOUT_MS);
+  if (res?.ok !== true || res.op !== "session") return null;
+  log(res.rekeyed === true ? `server re-keyed to ${sessionId}` : `server already on ${sessionId}`);
+  // RFC-039 D7: the window's name after its checkout; the caller prints it with the context in ONE object.
+  return {
+    context: typeof res.context === "string" && res.context.length > 0 ? res.context : null,
+    ...(typeof res.title === "string" && res.title.length > 0 ? { title: res.title } : {}),
+  };
 }
 
 main()

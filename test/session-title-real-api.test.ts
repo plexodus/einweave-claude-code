@@ -15,7 +15,7 @@
  * it FAILS (never a quiet green). Seeding: test/fixtures/real-api-seed.ts (its own process).
  */
 import { test, expect, describe, beforeAll, afterAll } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -215,4 +215,57 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-039 D6: the window's name against
     expect((await stored())?.runtime_title ?? null).toBeNull();
     expect(await sessionNamed("after off")).toBe(false);
   }, 120_000);
+
+  // RFC-039 D2 read side (B5): a window that never connects still knows the settings (it names the window after its
+  // checkout from them); a revoked installation drops them.
+  test("a window that never connects reads the settings by possession and caches them; revoked, the next read drops them", async () => {
+    const on = await api("PUT", `/api/agents/${seed.agentId}/session-naming`, { nameFollowsRuntime: true, runtimeNameFollowsCheckout: true });
+    expect(on.status, JSON.stringify(on.json)).toBe(200);
+    const dir2 = mkdtempSync(join("/tmp", "ewnc-"));
+    const start = async () => {
+      const transport = new StdioClientTransport({
+        command: "bun",
+        args: [SERVER_TS],
+        env: {
+          ...process.env,
+          EINWEAVE_API_URL: apiUrl,
+          EINWEAVE_BROWSER: "none",
+          EINWEAVE_STATE_DIR: dir2,
+          CLAUDE_PLUGIN_DATA: dir2,
+          CLAUDE_CODE_SSE_PORT: "",
+          CLAUDE_CODE_SESSION_ID: "71d38a17-ea93-421f-8ed3-ed598c15b77b",
+          EINWEAVE_ENROLMENT_KEY: seed.keys[1]!,
+          EINWEAVE_TEST: "1",
+        } as Record<string, string>,
+        stderr: "pipe",
+      });
+      const c = new Client({ name: "naming-cache-real-api", version: "0" }, { capabilities: {} });
+      await c.connect(transport);
+      return c;
+    };
+    const cache = () => {
+      try {
+        return JSON.parse(readFileSync(join(dir2, "naming.json"), "utf8"));
+      } catch {
+        return null;
+      }
+    };
+    try {
+      const c1 = await start();
+      expect(await until(() => cache() !== null, 15_000), "the boot read wrote the cache").toBe(true);
+      const installationId = JSON.parse(readFileSync(join(dir2, "installation.json"), "utf8")).installationId;
+      expect(cache()).toMatchObject({ format: 1, installationId, naming: { nameFollowsRuntime: true, runtimeNameFollowsCheckout: true } });
+      const st = JSON.parse(String(((await c1.callTool({ name: "status", arguments: { local: true } })) as any).content[0].text));
+      expect(st.websocket).not.toBe("connected"); // never connected: the read was by possession
+      await c1.close();
+      const revoked = await api("DELETE", `/api/agents/${seed.agentId}/installations/${installationId}`);
+      expect(revoked.status, JSON.stringify(revoked.json)).toBe(200);
+      const c2 = await start();
+      expect(await until(() => cache() === null, 15_000), "a revoked installation's cache is dropped").toBe(true);
+      await c2.close();
+    } finally {
+      rmSync(dir2, { recursive: true, force: true });
+    }
+  }, 90_000);
 });
+

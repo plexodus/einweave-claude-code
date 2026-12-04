@@ -25,6 +25,7 @@ import {
 import { deliveredEntryId } from '../delivery/tags'
 import { handBackChild, TurnLoops } from './turn-loops'
 import { TurnSender } from './turn-sender'
+import { RootSender, type RootPost } from './root-sender'
 import type { TurnPost } from '../types/turn'
 import { cellWidth, plainLines, type Line } from './text'
 import { hyperlinks } from './links'
@@ -161,6 +162,7 @@ async function take($: EngineInterface, got: { rev: number; snap: UiSnapshot }, 
   // late it lands, never overwrites it. A restarted plugin's relay counts from rev 1 under a higher polled rev.
   await update($, view, v => (live === undefined && v.live ? v : { ...applySnapshot(v, got.rev, got.snap, now, restart), ...(live === undefined ? {} : { live }) }))
   turnResync($, got.snap)
+  rootResync($, got.snap)
   if (!wasDown && got.snap.connection.state === 'disconnected') $.clock.after(BAND_GRACE_MS + 50, () => detach(update($, view, v => ({ ...v }))))
 }
 
@@ -668,6 +670,43 @@ function turnResync($: EngineInterface, snap: UiSnapshot | null | undefined): vo
   turnSender.resend()
 }
 
+/**
+ * RFC-039 D7: the window's root (`$.session.root()`: `/cd`, a worktree move; never a shell `cd`), told to the
+ * plugin's server, which names the window after that checkout. A prompt waits for it at most ROOT_WAIT_MS: the
+ * prompt's own hook then names the window after the checkout it is about.
+ */
+const ROOT_WAIT_MS = 300
+let rootPoster: RootPost | null = null
+const rootSender = new RootSender(path => (rootPoster ? rootPoster(path) : Promise.resolve({ ok: false, boot: null })))
+
+/** One post. 400/413 (refused) and 404 (an older server) are spent: they would never go. No socket waits. */
+async function postRoot($: EngineInterface, path: string): Promise<{ ok: boolean; boot: string | null }> {
+  const snap = (await read($, view)).snap
+  const socketPath = snap?.modSocket
+  if (!socketPath) return { ok: false, boot: null }
+  const r = await $.http.fetch('http://einweave/root', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path }), socketPath })
+  return { ok: r.ok || r.status === 400 || r.status === 404 || r.status === 413, boot: snap.boot ?? null }
+}
+
+/** A snapshot landed: a root that found no socket yet goes now; a restarted server (another boot) hears it again. */
+function rootResync($: EngineInterface, snap: UiSnapshot | null | undefined): void {
+  if (!snap?.modSocket) return
+  rootPoster = path => postRoot($, path)
+  detach(rootSender.resync(snap.boot ?? null))
+}
+
+/** The window's root now, through this event's engine. */
+async function sendRoot($: EngineInterface): Promise<void> {
+  rootPoster = path => postRoot($, path)
+  await rootSender.send(await $.session.root())
+}
+
+/** A `/rename` ran in this window: the person named it (D7 stops). The args are not authoritative: nothing is sent. */
+async function renameSeen($: EngineInterface): Promise<void> {
+  const socketPath = (await read($, view)).snap?.modSocket
+  if (socketPath) await $.http.fetch('http://einweave/rename-seen', { method: 'POST', socketPath })
+}
+
 /** Close the subagent loops `$.agent.list()` says are done (a missed `turn.complete`), never by time. */
 async function reconcileLoops($: EngineInterface): Promise<void> {
   const marks = turnLoops.reconcileMark()
@@ -712,10 +751,12 @@ export const register: Register = on => {
     detach(poll($))
     // The relay ends when the module unloads (its sleep or spawn is aborted): nothing to report then.
     detach(runRelay($))
+    detach(sendRoot($))
     $.clock.every(POLL_MS, () => {
       detach(
         read($, view).then(v => {
           turnResync($, v.snap)
+          rootResync($, v.snap)
           return v.live ? undefined : poll($)
         }),
       )
@@ -736,11 +777,14 @@ export const register: Register = on => {
   /**
    * RFC-038 D3: the turn events, every loop (main and each subagent), in Claude Code's own order. A prompt joins
    * its loop's `pending` only once it ENTERED (its `next` resolved without `drop`); a loop's next model request
-   * (`turn.step`) moves `pending` into the turn. No hook here changes or delays anything it hears.
+   * (`turn.step`) moves `pending` into the turn. No hook here changes anything it hears; the one bounded delay is
+   * RFC-039 D7's: the window's root reaches the server (≤ ROOT_WAIT_MS) before the prompt's own hook asks for a
+   * name. Both arms may reject (the prompt aborted, no socket): `next` runs regardless.
    */
   on('prompt.submit', async ($, e, next) => {
     const id = deliveredEntryId(e.text)
     const child = id === null && (e.origin.kind === 'peer' || e.origin.kind === 'task-notification') ? handBackChild(e.text) : null
+    await Promise.race([sendRoot($), $.clock.sleep(ROOT_WAIT_MS, { signal: next.signal })]).catch(() => {})
     const r = await next(e)
     if (id !== null || child !== null) {
       if (r.drop !== undefined) {
@@ -788,7 +832,21 @@ export const register: Register = on => {
     } finally {
       turnLoops.toolDone(e.tool_use_id)
       turnChanged($)
+      // RFC-039 D7: the main loop moved into or out of a worktree (a subagent's own worktree is not the window's).
+      if (e.agentId === undefined && (e.tool === 'EnterWorktree' || e.tool === 'ExitWorktree')) detach(sendRoot($))
     }
+  }).catch(($, e, next) => next(e))
+  // RFC-039 D7: `/cd` moved the window's root; `/rename` named the window (the person's name: D7 stops). Both after
+  // Claude Code ran them, their result untouched.
+  on('command.run', { command: 'cd' }, async ($, e, next) => {
+    const r = await next(e)
+    detach(sendRoot($))
+    return r
+  }).catch(($, e, next) => next(e))
+  on('command.run', { command: 'rename' }, async ($, e, next) => {
+    const r = await next(e)
+    detach(renameSeen($))
+    return r
   }).catch(($, e, next) => next(e))
   on('agent.spawn', async ($, e, next) => {
     // Delegated work keeps its thread: the child inherits the spawning loop's open turn (a resume adds to it).

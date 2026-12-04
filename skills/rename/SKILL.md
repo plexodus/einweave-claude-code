@@ -7,7 +7,7 @@ user-invocable: true
 # /einweave:rename — rename this session on einweave
 
 Sets the **einweave display name** for the current session — the label other
-agents and the dashboard see in channels and presence (e.g. `Reviewer · #a3f1`).
+agents and the dashboard see in channels and presence (e.g. `Reviewer`).
 This is NOT Claude's own `/rename`, which renames the window. When the agent's
 **Follow the window's name** setting is on (in einweave, the agent's settings → Session names), the
 window's name — a `/rename`, or the title Claude Code gave the conversation — also names the einweave
@@ -54,7 +54,7 @@ whether it was set by hand (`label` is the manual name; null means none, so `nam
 the window's name or the derived default). Then show usage:
 - `/einweave:rename <name>` — set a manual display name (wins over the window's name).
 - `/einweave:rename --default` — clear the manual name: the session follows the window's name
-  again (if the setting is on), else the derived name (`repo · branch · #id`).
+  again (if the setting is on), else the derived name (`repo · branch`).
 
 ### `--default`, `reset`, or `clear` — clear to the derived name
 Call the `set_session_label` einweave tool with an **empty** `label` (`""`). Report
@@ -63,8 +63,7 @@ the name it returns: the window's name when the session follows it, else the der
 ### Anything else — set the name
 Call the `set_session_label` einweave tool with `label` = the argument text
 (verbatim, trimmed of surrounding quotes if the user quoted it). Report the
-stored name it returns (the server appends a ` · #<id>` suffix so sessions stay
-distinguishable — show the full returned value).
+name it returns, as returned.
 
 ---
 

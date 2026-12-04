@@ -45,6 +45,7 @@ export const TOOL_TURN: Readonly<Record<string, ToolTurn>> = {
   item_schema: "none",
   scope: "none",
   set_session_label: "none",
+  window_name: "none",
   connect: "none",
   disconnect: "none",
   login: "none",

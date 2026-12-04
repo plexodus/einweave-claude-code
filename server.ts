@@ -96,6 +96,9 @@ import { parseTurnPost } from "./turn/post";
 import { TOOL_TURN } from "./turn/tools";
 import { agentNames, seenLine } from "./receipt-line";
 import { quoteName, sessionNameOf } from "./session-name";
+import { CheckoutSource, checkoutDetails } from "./checkout";
+import { currentInstallationId, deleteNamingCache, readNamingCache, writeNamingCache, type Naming } from "./naming-cache";
+import { decide as decideWindowName, followerEmitted, readState as readWindowName, sweepStates as sweepWindowNames, writeState as writeWindowName } from "./window-name";
 
 /** Text someone else wrote, for the pane: control characters stripped (control-chars.ts); null stays null. */
 function cleanOrNull(v: unknown): string | null {
@@ -575,11 +578,11 @@ async function execOut(argv: string[]): Promise<string> {
   }
 }
 
-async function git(args: string[]): Promise<string | null> {
-  if (!PROJECT_DIR) return null;
-  const out = await execOut(["git", "-C", PROJECT_DIR, ...args]);
-  return out || null;
-}
+/**
+ * RFC-039 D7: what this window works on, read by the one checkout reader (checkout.ts). Its root is the project
+ * dir until the mod reports the window's own (`POST /root`: `/cd`, a worktree switch); a shell `cd` moves neither.
+ */
+const checkout = new CheckoutSource(PROJECT_DIR, async (cwd, args) => (await execOut(["git", "-C", cwd, ...args])) || null);
 
 // Everything the server needs to register the context. Repo/branch details are
 // enrichment only, so auth can proceed without them.
@@ -609,21 +612,10 @@ function minimalSessionInfo(): Record<string, string> {
 
 async function collectSessionInfo(): Promise<Record<string, string>> {
   const info = minimalSessionInfo();
-  if (PROJECT_DIR) {
-    const worktreeName = PROJECT_DIR.split("/").filter(Boolean).pop() ?? "";
-    const repoRoot = await git(["rev-parse", "--show-toplevel"]);
-    const repoName = repoRoot
-      ? (repoRoot.split("/").filter(Boolean).pop() ?? "")
-      : worktreeName;
-    if (repoName) info.repoName = repoName;
-    if (worktreeName) info.worktreeName = worktreeName;
-    const branchName =
-      (await git(["branch", "--show-current"])) ??
-      (await git(["symbolic-ref", "-q", "--short", "HEAD"]));
-    if (branchName) info.branchName = branchName;
-    const headShortSha = await git(["rev-parse", "--short", "HEAD"]);
-    if (headShortSha) info.headShortSha = headShortSha;
-  }
+  await rootFromMapping();
+  // A read superseded by a newer root answers null: the newer root's read is the one that counts.
+  const c = (await checkout.read()) ?? checkout.current;
+  if (c) Object.assign(info, checkoutDetails(c));
   return info;
 }
 
@@ -1165,6 +1157,8 @@ const REMINT_REARM_MS = 30_000;
  * first tool call proves it too; this is the fallback when neither is seen.
  */
 const HOST_READY_FALLBACK_MS = 10_000;
+/** RFC-039 D7: how long the first auth frame waits for the mod's first `/root` (S-C, unmeasured: built for both). */
+const FIRST_ROOT_WAIT_MS = 300;
 /**
  * TEST-ONLY cap (ms) on how long the FIRST auth frame waits for the handshake (RFC-039 D3); default the
  * gate's own fallback. Never shortens the notification gate: a push before `initialize` is lost.
@@ -1326,9 +1320,27 @@ function mappedTranscript(m: ConversationMapping): string | null {
  * A hook op ran (delivery/ctl-server.ts). The control socket is reachable by any process of this user, so its `sid`
  * must be the conversation the mapping names for THIS Claude Code before its transcript or title count.
  */
-function onHookInfo(op: "prompt" | "stop" | "session", info: HookInfo): void {
+/**
+ * RFC-039 D7: until the mod reports the window's root, the SessionStart hook's `cwd` is it (`claude -w` starts in a
+ * worktree), else the project dir.
+ */
+async function rootFromMapping(): Promise<void> {
+  if (modRootAt !== null || mappingRootTaken) return;
+  const r = mappedConversation()?.root;
+  if (!r) return;
+  // Only this process's first: a later SessionStart in the same window (/clear, an in-window /resume) reports a cwd a
+  // shell `cd` may have moved, and a shell `cd` moves neither the name nor the details.
+  mappingRootTaken = true;
+  if (r !== checkout.rootPath) await checkout.setRoot(r);
+}
+let mappingRootTaken = false;
+
+async function onHookInfo(op: "prompt" | "stop" | "session", info: HookInfo): Promise<{ title?: string } | void> {
+  if (!session?.naming() && Date.now() - namingReadAt > NAMING_READ_MS) void readNamingNow();
   const m = mappedConversation();
   if (!m) return titles.poke();
+  // The conversation this window ran before this one (the parent of a /clear or a /branch).
+  const before = titleConversation;
   if (m.id !== titleConversation) {
     titleConversation = m.id;
     titles.attach(mappedTranscript(m));
@@ -1336,11 +1348,117 @@ function onHookInfo(op: "prompt" | "stop" | "session", info: HookInfo): void {
   const ours = info.sid === m.id;
   const fromHook = ours && info.transcript ? acceptTranscript(info.transcript, m.id) : null;
   if (fromHook) titles.attach(fromHook);
+  // RFC-039 D7: a name for the window, to a hook that prints it. The tracker then holds that name rather than compare
+  // this op's title, which is the name before it.
+  const title = ours && op !== "stop" ? await nameWindow(m, info, before !== m.id ? before : null) : undefined;
+  if (title) {
+    titles.emitted(title);
+    return { title };
+  }
   // RFC-039 D6: only UserPromptSubmit's title is compared. SessionStart's is the name BEFORE every SessionStart hook
-  // ran, and a hook may name the window in that same event (4b's checkout title does).
+  // ran, and a hook may name the window in that same event (D7's checkout name does).
   if (ours && op === "prompt") titles.hookTitle(info.title);
   else titles.poke();
 }
+
+/**
+ * RFC-039 D7: name the window after its checkout (window-name.ts decides; the hook prints it). Only while the agent's
+ * "name the window after its checkout" is on AND the mod is here (it reports the window's root: without it a
+ * `/cd` or a worktree switch would go unseen), and only to a hook that prints the name (`printsTitle`).
+ */
+const PROFILE_DIR = "error" in PROFILE ? null : PROFILE.dir;
+if (PROFILE_DIR) sweepWindowNames(PROFILE_DIR);
+/** The mod's first `/root` (it is here); the relay's last close (a reload reconnects within MOD_GONE_MS). */
+let modRootAt: number | null = null;
+let modRelayEndedAt: number | null = null;
+/** TEST-ONLY override (ms); default 30 s. */
+const MOD_GONE_MS = testKnob("EINWEAVE_TEST_MOD_GONE_MS", (n) => Number.isInteger(n) && n >= 50) ?? 30_000;
+function modPresent(): boolean {
+  if (modRootAt === null) return false;
+  return uiWatch.subscribers() > 0 || (modRelayEndedAt !== null && Date.now() - modRelayEndedAt < MOD_GONE_MS);
+}
+/** The live setting; with no socket (connect-on-demand) the profile's cache (naming-cache.ts); none = off. */
+function followsCheckout(): boolean {
+  const live = session?.naming();
+  if (live) return live.runtimeNameFollowsCheckout === true;
+  return PROFILE_DIR ? readNamingCache(PROFILE_DIR)?.naming.runtimeNameFollowsCheckout === true : false;
+}
+/** RFC-039 D2: what `authenticated` / `session_naming` said, kept for the windows and hooks with no socket. */
+function cacheNaming(naming: Naming | null | undefined): void {
+  if (!PROFILE_DIR || !naming) return;
+  const id = currentInstallationId(PROFILE_DIR);
+  if (id) writeNamingCache(PROFILE_DIR, id, naming);
+}
+/**
+ * The settings read by possession (no socket): at boot, and on a hook op while not connected when the last read is
+ * older than NAMING_READ_MS. A revoked installation drops the cache; anything else (offline, 429, an older server)
+ * keeps what it had.
+ */
+const NAMING_READ_MS = 10 * 60_000;
+let namingReadAt = 0;
+let namingReading = false;
+async function readNamingNow(): Promise<void> {
+  if (!PROFILE_DIR || namingReading || session?.naming()) return;
+  namingReading = true;
+  namingReadAt = Date.now();
+  try {
+    const client = await creds.client();
+    if (!client) return;
+    const r = await client.readNaming();
+    if (r.ok) writeNamingCache(PROFILE_DIR, r.installationId, r.naming);
+    else if (r.reason === "installation_gone") deleteNamingCache(PROFILE_DIR);
+  } catch {
+    // offline, rate-limited: the cache stays as it was
+  } finally {
+    namingReading = false;
+  }
+}
+/** How long a hook op waits for the checkout read that a branch switch needs (the hook's own socket wait is 1.5 s). */
+const NAME_READ_WAIT_MS = 500;
+async function nameWindow(m: ConversationMapping, info: HookInfo, parent: string | null): Promise<string | undefined> {
+  if (!PROFILE_DIR || !info.printsTitle) return undefined;
+  try {
+    let state = readWindowName(PROFILE_DIR, m.id);
+    if (state === "newer") return undefined;
+    const transcript = mappedTranscript(m) ?? "";
+    let parentUnknown = false;
+    if (state === null && typeof info.title === "string" && (m.source === "clear" || m.source === "fork")) {
+      // The title was carried over from the parent: so is its state (a person's name stays a person's).
+      const p = parent ? readWindowName(PROFILE_DIR, parent) : null;
+      if (p === "newer") return undefined;
+      if (p) writeWindowName(PROFILE_DIR, m.id, (state = { ...p, transcript }));
+      // No parent known: a fresh `--fork-session` (its hook input names none, measured), or a /clear before this server
+      // heard any op. A known parent with no state never followed its checkout: the title it carried is a person's.
+      else parentUnknown = parent === null;
+    }
+    const on = followsCheckout() && modPresent();
+    // A branch switch changes no root (the mod posts none): read the checkout now, so this prompt sees it.
+    if (on) await Promise.race([checkout.read(), Bun.sleep(NAME_READ_WAIT_MS)]).catch(() => {});
+    const d = decideWindowName({
+      on,
+      name: checkout.current?.name ?? null,
+      hookTitle: info.title,
+      state,
+      transcript,
+      ...(parentUnknown ? { adopt: (t: string) => followerEmitted(PROFILE_DIR, t) } : {}),
+    });
+    if (d.state) writeWindowName(PROFILE_DIR, m.id, d.state);
+    return d.title;
+  } catch {
+    return undefined; // a name is a nicety: never the reason a prompt's reply fails
+  }
+}
+/** A person renamed this window (`/rename`, the mod saw it): D7 stops naming it until `window_name auto`. */
+function windowRenamed(): void {
+  const m = mappedConversation();
+  if (m && PROFILE_DIR) {
+    const state = readWindowName(PROFILE_DIR, m.id);
+    if (state !== "newer") writeWindowName(PROFILE_DIR, m.id, { format: 0, emitted: state?.emitted ?? [], manual: true, transcript: mappedTranscript(m) ?? state?.transcript ?? "" });
+  }
+  titles.poke();
+}
+let firstRootSeen!: () => void;
+const firstRoot = new Promise<void>((r) => (firstRootSeen = r));
 
 /**
  * A checkout or a commit mid-session (Jörgen 2026-11-05, the hand-over picker's follow-up): every
@@ -1354,7 +1472,7 @@ const DETAIL_KEYS = ["repoName", "worktreeName", "branchName", "headShortSha"] a
 const detailsOf = (info: Record<string, string>) => JSON.stringify(DETAIL_KEYS.map((k) => info[k] ?? ""));
 let detailsBusy = false;
 async function refreshDetails(): Promise<void> {
-  if (!PROJECT_DIR || detailsBusy || !session || Object.keys(authSessionInfo).length === 0) return;
+  if (!checkout.rootPath || detailsBusy || !session || Object.keys(authSessionInfo).length === 0) return;
   detailsBusy = true;
   try {
     const info = await collectSessionInfo();
@@ -1486,6 +1604,18 @@ const modRoutes: ModRoutes = {
   channel: async (id) => (uiGate(), await uiChannel(id)),
   thread: async (id, page) => (uiGate(), await uiThread(id, { before_seq: page.beforeSeq, limit: page.limit })),
   search: async (p) => (uiGate(), await searchPage(p)),
+  // RFC-039 D7: the window's root. Answered once its checkout is read, so the prompt hook that follows sees the name.
+  root: async (path) => {
+    // The mod owns the root from its first post on: set before the read, so the mapping's root cannot overwrite it
+    // while that read runs (rootFromMapping checks it).
+    const first = modRootAt === null;
+    if (first) modRootAt = Date.now();
+    await checkout.setRoot(path);
+    if (first) firstRootSeen();
+    void refreshDetails();
+    return { ok: true };
+  },
+  renameSeen: async () => (windowRenamed(), { ok: true }),
   // RFC-038 D3: one post of the mod's ordered turn sender (never a model's call): kept, and sent while a Session exists.
   turn: async (body) => {
     const post = parseTurnPost(body);
@@ -1529,9 +1659,14 @@ function ctlOptions(claudePid: number, takeover: boolean): CtlServerOptions<Pend
       },
       subscribe: (fn) => {
         const off = uiWatch.subscribe(fn);
+        modRelayEndedAt = null;
         // The first watcher: read what waits now rather than at the next minute.
         if (uiWaiting === null || uiGateway === null) void refreshWaiting();
-        return off;
+        return () => {
+          off();
+          // RFC-039 D7: the mod's relay closed (an unload, or a reload that reconnects soon).
+          if (uiWatch.subscribers() === 0) modRelayEndedAt = Date.now();
+        };
       },
     },
     ...(takeover ? { takeover: true } : {}),
@@ -1567,6 +1702,8 @@ interface ConversationMapping {
   id: string;
   source: string;
   transcript: string | null;
+  /** RFC-039 D7: the window's root as the SessionStart hook saw it (`cwd`); null = not said. */
+  root: string | null;
 }
 
 /**
@@ -1580,7 +1717,12 @@ function mappedConversationOf(pid: number): ConversationMapping | null {
     try {
       const m = JSON.parse(readFileSync(join(dir, `pid-${pid}.json`), "utf8")) as Record<string, unknown>;
       if (m.claudePid === pid && typeof m.sessionId === "string" && SESSION_KEY_REGEX.test(m.sessionId)) {
-        return { id: m.sessionId, source: typeof m.source === "string" ? m.source : "", transcript: typeof m.transcript === "string" ? m.transcript : null };
+        return {
+          id: m.sessionId,
+          source: typeof m.source === "string" ? m.source : "",
+          transcript: typeof m.transcript === "string" ? m.transcript : null,
+          root: typeof m.root === "string" && m.root.startsWith("/") ? m.root : null,
+        };
       }
     } catch {}
   }
@@ -1785,6 +1927,10 @@ async function openSession(opts: { takeover?: boolean; gatewayTakeover?: boolean
   // RFC-039 D3: the handshake names Claude Code's version (authSessionInfoForFrame); the FIRST auth frame waits
   // for it, else the version would ride only the next reconnect. Open on `initialized`, a tool call, or 10 s.
   await (AUTH_HANDSHAKE_WAIT_MS === undefined ? hostReady : Promise.race([hostReady, Bun.sleep(AUTH_HANDSHAKE_WAIT_MS)]));
+  // RFC-039 D7: the mod's first root makes this window declare checkout_title on that first frame (else only at the
+  // next reconnect). A window without the mod waits this once.
+  await Promise.race([firstRoot, Bun.sleep(FIRST_ROOT_WAIT_MS)]);
+  firstRootSeen(); // waited once: a later connect does not wait again
   const info = await getSessionInfoForAuth();
   const startingScope = connectionKind === "session" && !scopeSetHere ? await startingScopeFromEnv() : null;
   const replace = readPendingReplace(STATE_DIR, SESSION_KEY); // RFC-028 §11 (recordReplace)
@@ -1813,7 +1959,8 @@ async function openSession(opts: { takeover?: boolean; gatewayTakeover?: boolean
     lock: keyCheckedLock(myLock),
     sessionInfo: authSessionInfoForFrame,
     // RFC-039 D5: this window reports its title (setTitle); 4b adds checkout_title.
-    clientCapabilities: () => ["session_title"],
+    // D7's checkout_title only while the mod is here: it is what reports the window's root.
+    clientCapabilities: () => (modPresent() ? ["session_title", "checkout_title"] : ["session_title"]),
     livenessTimeoutMs: LIVENESS_TIMEOUT_MS,
     standbyRetryMs: LOCK_RETRY_MS,
     autoConnect: false,
@@ -1869,6 +2016,7 @@ function onStatus(st: SessionStatus): void {
       sessionName = st.name?.trim() || null;
       // RFC-039 D2/D6: read the window's name only while the agent's setting says it names the session.
       titles.enable(st.naming?.nameFollowsRuntime === true);
+      cacheNaming(st.naming);
       serverHolds = st.holds ?? [];
       const replaced = replaceSentBy !== null && replaceSentBy === session;
       if (replaced) {
@@ -1903,6 +2051,7 @@ function onStatus(st: SessionStatus): void {
     }
     case "naming": {
       titles.enable(st.naming.nameFollowsRuntime);
+      cacheNaming(st.naming);
       return;
     }
     case "name": {
@@ -3159,6 +3308,17 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     // RFC-029 §7: the work-item tools (work-tools.ts).
     ...WORK_TOOLS,
+    {
+      name: "window_name",
+      description:
+        "RFC-039: this WINDOW's name (Claude Code's tab/title, not the einweave session name) and whether it follows its checkout (the agent's setting \"name the window after its checkout\"). Shows the setting, the checkout's name, whether a person named the window (manual: it is then never renamed), and the names einweave gave it. auto: true hands the window back to its checkout: it is renamed at the next prompt.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          auto: { type: "boolean", description: "true: the window follows its checkout again (clears a manual name); renamed at the next prompt." },
+        },
+      },
+    },
     {
       name: "set_session_label",
       description:
@@ -4948,6 +5108,35 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
         return { content: [{ type: "text", text: JSON.stringify(await uiChannel(typeof args.channel_id === "string" ? args.channel_id : "")) }] };
       }
 
+      case "window_name": {
+        // Not gated: the window follows its checkout whether or not this session is on einweave (naming-cache.ts).
+        if (!PROFILE_DIR) throw new Error("no einweave profile here (see /einweave:status)");
+        const m = mappedConversation();
+        if (!m) throw new Error("this window's conversation is not known yet: send a prompt, then ask again");
+        const state = readWindowName(PROFILE_DIR, m.id);
+        if (state === "newer") throw new Error("a newer einweave plugin keeps this window's name: update this one (/einweave:update)");
+        let s = state ?? { format: 0 as const, emitted: [], manual: false, transcript: mappedTranscript(m) ?? "" };
+        if (args.auto === true && s.manual) {
+          // The window's title now is the person's; counted as ours, else the next prompt reads it as manual again.
+          const path = mappedTranscript(m);
+          const now = path ? await new TitleReader(path, { open: (c) => openTranscript(c) }).read() : null;
+          const current = now?.ok ? now.custom : null;
+          s = { ...s, manual: false, emitted: current && !s.emitted.includes(current) ? [...s.emitted, current] : s.emitted };
+          writeWindowName(PROFILE_DIR, m.id, s);
+        }
+        const c = (await checkout.read()) ?? checkout.current;
+        const setting = followsCheckout();
+        const note = !setting
+          ? "The agent's \"name the window after its checkout\" is off (einweave: the agent's settings → Session names)."
+          : !modPresent()
+            ? "The einweave mod is not running in this window: without it a /cd or a worktree move goes unseen, so the window is not renamed."
+            : s.manual
+              ? "A person named this window: it is not renamed. Pass auto: true to hand it back to its checkout."
+              : args.auto === true
+                ? "The window follows its checkout again: it is renamed at your next prompt."
+                : "The window follows its checkout.";
+        return { content: [{ type: "text", text: JSON.stringify({ setting, mod: modPresent(), checkout: c?.name ?? null, manual: s.manual, emitted: s.emitted, note }, null, 2) }] };
+      }
       case "status": {
         // Deliberately NOT gated by requireBridge() — this tool's entire job
         // is to answer "why can't I use the other ones", so it must work in
@@ -5186,3 +5375,5 @@ if (startupProblem) {
   waitingFor = "files";
 }
 if (!shuttingDown && wantConnected && !startupProblem) void openSession();
+// RFC-039 D2: the naming settings for D7 while this window is not connected (a connect replaces them with the live ones).
+if (!startupProblem) void readNamingNow();

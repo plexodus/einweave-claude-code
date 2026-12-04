@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, statSync, writeFileSync, mkdirSync, existsSync, ch
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { ctlSocketPath } from "../delivery/ctl-path";
+import { askCtl } from "../delivery/ctl-client";
 import { forYouBox } from "../delivery/for-you";
 import { startCtlServer, openCtlServer, sweepStaleCtlSockets, sweepCtlDirs, removeLegacyCtlDir, type CtlServer, type CtlServerOptions } from "../delivery/ctl-server";
 import { checkPrivateDir } from "../delivery/private-dir";
@@ -64,6 +65,8 @@ function setup(opts: { promptNote?: () => string | null; onHookInfo?: CtlServerO
     });
   // What the person sees (`systemMessage`) on the last hook run; null when the hook showed nothing.
   let shown: string | null = null;
+  /** The whole object the last hook run printed (null = nothing). */
+  let printed: unknown = null;
   const hook = async (mode: string, prompt?: string, extra: Record<string, unknown> = {}) => {
     const env: Record<string, string> = { ...(process.env as Record<string, string>), EINWEAVE_STATE_DIR: dir, CLAUDE_PID: String(PID) };
     const proc = Bun.spawn(["bun", HOOK, mode], { stdin: "pipe", stdout: "pipe", env });
@@ -72,28 +75,55 @@ function setup(opts: { promptNote?: () => string | null; onHookInfo?: CtlServerO
     const out = await new Response(proc.stdout).text();
     await proc.exited;
     const parsed = out ? JSON.parse(out) : null;
+    printed = parsed;
     shown = parsed?.systemMessage ?? null;
     return parsed ? (parsed.hookSpecificOutput.additionalContext as string) : null;
   };
-  return { dir, held, confirmCalls, logs, push, start, hook, shown: () => shown, at: (t: number) => (clock = t) };
+  return { dir, held, confirmCalls, logs, push, start, hook, shown: () => shown, printed: () => printed, at: (t: number) => (clock = t) };
 }
 
 describe("control socket ⇄ hook", () => {
   test("RFC-039 D6: the hooks pass the conversation's id, transcript and title; stdout is unchanged", async () => {
     const seen: Array<[string, unknown]> = [];
-    const t = setup({ onHookInfo: (op, info) => seen.push([op, info]) });
+    const t = setup({ onHookInfo: (op, info) => void seen.push([op, info]) });
     expect(await t.start()).not.toBeNull();
     const T = `/Users/x/.claude/projects/-r/${A}.jsonl`;
     expect(await t.hook("prompt", "hi", { session_id: A, transcript_path: T, session_title: "named" })).toBeNull();
     expect(await t.hook("prompt", "hi", { session_id: A, transcript_path: T, session_title: null })).toBeNull();
     expect(await t.hook("prompt", "hi", { session_id: A, transcript_path: T })).toBeNull();
     expect(await t.hook("stop", undefined, { session_id: A, transcript_path: T, session_title: "never on stop" })).toBeNull();
+    // RFC-039 D7: the prompt hook says it prints a name; stop prints nothing.
     expect(seen).toEqual([
-      ["prompt", { sid: A, transcript: T, title: "named" }],
-      ["prompt", { sid: A, transcript: T, title: null }],
-      ["prompt", { sid: A, transcript: T }],
+      ["prompt", { sid: A, transcript: T, title: "named", printsTitle: true }],
+      ["prompt", { sid: A, transcript: T, title: null, printsTitle: true }],
+      ["prompt", { sid: A, transcript: T, printsTitle: true }],
       ["stop", { sid: A, transcript: T }],
     ]);
+  });
+
+  test("RFC-039 D7: a name the server gives rides the reply and the hook prints it as sessionTitle, in ONE object with the context", async () => {
+    let name: string | undefined = "4427-x";
+    const t = setup({ onHookInfo: () => (name ? { title: name } : undefined), promptNote: () => "note for you" });
+    expect(await t.start()).not.toBeNull();
+    await t.hook("prompt", "hi", { session_id: A });
+    expect(t.printed()).toEqual({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "note for you", sessionTitle: "4427-x" }, systemMessage: "note for you" });
+    const t2 = setup({ onHookInfo: () => ({ title: "only-a-name" }) });
+    expect(await t2.start()).not.toBeNull();
+    await t2.hook("prompt", "hi", { session_id: A });
+    expect(t2.printed()).toEqual({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", sessionTitle: "only-a-name" } });
+    name = undefined;
+    await t.hook("prompt", "hi", { session_id: A });
+    expect(t.printed()).toEqual({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "note for you" }, systemMessage: "note for you" });
+  });
+
+  test("RFC-039 D7: a request that does not say it prints a name (an older hook) gets none in the reply", async () => {
+    const t = setup({ onHookInfo: () => ({ title: "4427-x" }) });
+    const srv = (await t.start())!;
+    const old = await askCtl(srv.path, { op: "prompt", id: null, sid: A });
+    expect(old).toMatchObject({ ok: true, op: "prompt" });
+    expect((old as { title?: string }).title).toBeUndefined();
+    const now = await askCtl(srv.path, { op: "prompt", id: null, sid: A, printsTitle: true });
+    expect((now as { title?: string }).title).toBe("4427-x");
   });
 
   test("a delivered entry is confirmed exactly once; nothing to say → the hook prints nothing", async () => {
