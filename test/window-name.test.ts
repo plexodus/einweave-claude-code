@@ -107,4 +107,15 @@ describe("state files", () => {
     expect(readState(dir, "gone")).toBeNull();
     expect(readState(dir, "fresh")).not.toBeNull();
   });
+
+  test("sweep keeps a conversation whose transcript moved to another project folder (EnterWorktree moves it)", () => {
+    const projects = join(dir, "projects");
+    mkdirSync(join(projects, "-wt-b"), { recursive: true });
+    writeFileSync(join(projects, "-wt-b", "conv-m.jsonl"), "");
+    writeState(dir, "conv-m", { ...st(["a"]), transcript: join(projects, "-wt-a", "conv-m.jsonl") });
+    const day = (Date.now() - 25 * 3600_000) / 1000;
+    utimesSync(join(windowNamesDir(dir), "conv-m.json"), day, day);
+    sweepStates(dir);
+    expect(readState(dir, "conv-m")).not.toBeNull();
+  });
 });

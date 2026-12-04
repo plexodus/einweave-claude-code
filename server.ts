@@ -1303,7 +1303,7 @@ const titles = new TitleTracker({
   // The path names the conversation; `titleConversation` stays onHookInfo's (an older hook's /clear sends no path).
   lookup: () => {
     const m = mappedConversation();
-    return m ? mappedTranscript(m) : null;
+    return m ? transcriptOf(m) : null;
   },
   reader: (path) => new TitleReader(path, { open: (candidate) => openTranscript(candidate) }),
 });
@@ -1312,7 +1312,14 @@ function mappedConversation(): ConversationMapping | null {
   const pid = myIdentity().claudePid;
   return pid === null ? null : mappedConversationOf(pid);
 }
-function mappedTranscript(m: ConversationMapping): string | null {
+/**
+ * The conversation's transcript NOW: the path its latest hook op sent, else the one the SessionStart mapping recorded.
+ * Claude Code moves a transcript (EnterWorktree moves it to the new worktree's project folder), and only the hooks
+ * see the new path; the mapping keeps the first.
+ */
+let hookTranscript: { id: string; path: string } | null = null;
+function transcriptOf(m: ConversationMapping): string | null {
+  if (hookTranscript?.id === m.id) return hookTranscript.path;
   return m.transcript ? acceptTranscript(m.transcript, m.id) : null;
 }
 
@@ -1343,11 +1350,14 @@ async function onHookInfo(op: "prompt" | "stop" | "session", info: HookInfo): Pr
   const before = titleConversation;
   if (m.id !== titleConversation) {
     titleConversation = m.id;
-    titles.attach(mappedTranscript(m));
+    titles.attach(transcriptOf(m));
   }
   const ours = info.sid === m.id;
   const fromHook = ours && info.transcript ? acceptTranscript(info.transcript, m.id) : null;
-  if (fromHook) titles.attach(fromHook);
+  if (fromHook) {
+    hookTranscript = { id: m.id, path: fromHook };
+    titles.attach(fromHook);
+  }
   // RFC-039 D7: a name for the window, to a hook that prints it. The tracker then holds that name rather than compare
   // this op's title, which is the name before it.
   const title = ours && op !== "stop" ? await nameWindow(m, info, before !== m.id ? before : null) : undefined;
@@ -1420,7 +1430,7 @@ async function nameWindow(m: ConversationMapping, info: HookInfo, parent: string
   try {
     let state = readWindowName(PROFILE_DIR, m.id);
     if (state === "newer") return undefined;
-    const transcript = mappedTranscript(m) ?? "";
+    const transcript = transcriptOf(m) ?? "";
     let parentUnknown = false;
     if (state === null && typeof info.title === "string" && (m.source === "clear" || m.source === "fork")) {
       // The title was carried over from the parent: so is its state (a person's name stays a person's).
@@ -1442,7 +1452,9 @@ async function nameWindow(m: ConversationMapping, info: HookInfo, parent: string
       transcript,
       ...(parentUnknown ? { adopt: (t: string) => followerEmitted(PROFILE_DIR, t) } : {}),
     });
-    if (d.state) writeWindowName(PROFILE_DIR, m.id, d.state);
+    // A moved transcript (EnterWorktree): the state follows it, else the boot sweep would look for the old path.
+    const keep = d.state ?? (state && transcript && state.transcript !== transcript ? { ...state, transcript } : undefined);
+    if (keep) writeWindowName(PROFILE_DIR, m.id, keep);
     return d.title;
   } catch {
     return undefined; // a name is a nicety: never the reason a prompt's reply fails
@@ -1453,7 +1465,7 @@ function windowRenamed(): void {
   const m = mappedConversation();
   if (m && PROFILE_DIR) {
     const state = readWindowName(PROFILE_DIR, m.id);
-    if (state !== "newer") writeWindowName(PROFILE_DIR, m.id, { format: 0, emitted: state?.emitted ?? [], manual: true, transcript: mappedTranscript(m) ?? state?.transcript ?? "" });
+    if (state !== "newer") writeWindowName(PROFILE_DIR, m.id, { format: 0, emitted: state?.emitted ?? [], manual: true, transcript: transcriptOf(m) ?? state?.transcript ?? "" });
   }
   titles.poke();
 }
@@ -5115,10 +5127,10 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
         if (!m) throw new Error("this window's conversation is not known yet: send a prompt, then ask again");
         const state = readWindowName(PROFILE_DIR, m.id);
         if (state === "newer") throw new Error("a newer einweave plugin keeps this window's name: update this one (/einweave:update)");
-        let s = state ?? { format: 0 as const, emitted: [], manual: false, transcript: mappedTranscript(m) ?? "" };
+        let s = state ?? { format: 0 as const, emitted: [], manual: false, transcript: transcriptOf(m) ?? "" };
         if (args.auto === true && s.manual) {
           // The window's title now is the person's; counted as ours, else the next prompt reads it as manual again.
-          const path = mappedTranscript(m);
+          const path = transcriptOf(m);
           const now = path ? await new TitleReader(path, { open: (c) => openTranscript(c) }).read() : null;
           const current = now?.ok ? now.custom : null;
           s = { ...s, manual: false, emitted: current && !s.emitted.includes(current) ? [...s.emitted, current] : s.emitted };

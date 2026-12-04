@@ -17,11 +17,11 @@
  * checkout emitted it (`followerEmitted`), else it is a person's. `claude -n`, `--resume` and a startup never adopt.
  *
  * State `<profile>/window-names/<conversation>.json`, 0600, written atomically; a file of a newer format is never
- * rewritten. Swept when its transcript is gone and the state is older than a day (a fresh start writes its state
- * before Claude Code creates the transcript).
+ * rewritten. Swept when its transcript is gone (from every project folder: EnterWorktree moves it) and the state is
+ * older than a day (a fresh start writes its state before Claude Code creates the transcript).
  */
 import { mkdirSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { readVersioned } from "./format-guard";
 
 export type WindowNameState = { format: 0; emitted: string[]; manual: boolean; transcript: string };
@@ -102,12 +102,32 @@ export function sweepStates(profileDir: string, now = Date.now()): void {
       if (now - statSync(path).mtimeMs < SWEEP_GRACE_MS) continue;
       statSync(s.transcript);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT" && !movedTranscript(s.transcript)) {
         try {
           unlinkSync(path);
         } catch {}
       }
     }
+  }
+}
+
+/**
+ * Claude Code moves a transcript to another project folder (EnterWorktree: the new worktree's); a window that closed
+ * before its next prompt left the old path in its state. Same file name, any sibling folder under `projects/`.
+ */
+function movedTranscript(transcript: string): boolean {
+  const projects = dirname(dirname(transcript));
+  if (basename(projects) !== "projects") return false;
+  try {
+    return readdirSync(projects).some((d) => {
+      try {
+        return statSync(join(projects, d, basename(transcript))).isFile();
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
   }
 }
 
