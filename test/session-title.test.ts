@@ -461,6 +461,32 @@ describe("the window follows its checkout (RFC-039 D7)", () => {
     });
   }, 90_000);
 
+  test("EnterWorktree moves the transcript: the hook's path is the one read (auto sees the person's name; the state keeps the new path)", async () => {
+    writeFileSync(transcript(CONV), "");
+    await sessionStart(CONV, "startup"); // the mapping records the transcript's first path
+    const moved = join(cfg, "projects", "-moved", `${CONV}.jsonl`);
+    mkdirSync(join(cfg, "projects", "-moved"), { recursive: true });
+    rmSync(transcript(CONV));
+    writeFileSync(moved, custom("keep"));
+    // Already a person's name before the move: the prompt changes nothing but where the transcript is.
+    writeWindowState(dir, CONV, { format: 0, emitted: [], manual: true, transcript: transcript(CONV) });
+    const stored = () => JSON.parse(readFileSync(join(dir, "window-names", `${CONV}.json`), "utf8")).transcript;
+    await run({ naming: D7 }, {}, async (stub, client) => {
+      const w = await relay();
+      await ready(stub, client);
+      await postRoot(repoOn("feat/zz"));
+      const p = async (title: string | null) =>
+        (await askCtl(ctlSocketPath(dir, process.pid), { op: "prompt", id: null, sid: CONV, transcript: moved, title, printsTitle: true })) as { title?: string } | null;
+      expect((await p("keep"))?.title).toBeUndefined(); // `/rename keep`: manual
+      expect(stored()).toBe(moved);
+      const after = JSON.parse(String(((await client.callTool({ name: "window_name", arguments: { auto: true } })) as any).content[0].text));
+      expect(after).toMatchObject({ manual: false, emitted: ["keep"] });
+      expect((await p("keep"))?.title).toBe("zz");
+      expect(stored()).toBe(moved);
+      w.end();
+    });
+  }, 60_000);
+
   test("window_name: shows the state; auto hands a person-named window back to its checkout, renamed at the next prompt", async () => {
     writeFileSync(transcript(CONV), custom("my own name"));
     await sessionStart(CONV, "startup");
