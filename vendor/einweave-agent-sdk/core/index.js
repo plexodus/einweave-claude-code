@@ -79,6 +79,7 @@ import {
   parseThreadRef,
   principalLabel,
   reconnectDelay,
+  sessionTag,
   snippetParts,
   softwareSigner,
   stripControlChars,
@@ -88,7 +89,7 @@ import {
   userAgent,
   validateItemPrefix,
   wsHtu
-} from "../index-cyqsevds.js";
+} from "../index-t05wc7cr.js";
 export {
   ADDRESSED_REASONS,
   AGENT_SERVER_CAPABILITIES,
@@ -170,6 +171,7 @@ export {
   parseThreadRef,
   principalLabel,
   reconnectDelay,
+  sessionTag,
   snippetParts,
   softwareSigner,
   stripControlChars,

@@ -1,5 +1,6 @@
 /**
- * The pre-0.30 `BRIDGE_*` environment variables, which 0.30 no longer reads. A leftover
+ * The pre-0.30 `BRIDGE_*` environment variables, which 0.30 no longer reads (and the few
+ * `EINWEAVE_*` ones a later release renamed). A leftover
  * one is not harmless: `BRIDGE_PROFILE` (the 0.29 login skill recommended it, per project
  * in `.claude/settings.local.json`) used to pick WHICH agent a session is — ignoring it
  * silently connects as the DEFAULT agent, the wrong identity. So any of them in the real
@@ -16,7 +17,9 @@ const LEGACY: ReadonlyArray<readonly [string, string]> = [
   ["BRIDGE_ENROLMENT_KEY", "EINWEAVE_ENROLMENT_KEY"],
   ["BRIDGE_AUTOCONNECT", "EINWEAVE_AUTOCONNECT"],
   ["BRIDGE_SESSION_KEY", "EINWEAVE_SESSION_KEY"],
-  ["BRIDGE_SESSION_LABEL", "EINWEAVE_SESSION_LABEL"],
+  ["BRIDGE_SESSION_LABEL", "EINWEAVE_SESSION_NAME"],
+  // 0.56.0 (RFC-039 contract): a session has a NAME, never a label.
+  ["EINWEAVE_SESSION_LABEL", "EINWEAVE_SESSION_NAME"],
   ["BRIDGE_BROWSER", "EINWEAVE_BROWSER"],
   ["BRIDGE_TOKEN", "nothing — static tokens are retired; sign in with /einweave:login"],
   ["BRIDGE_CONTEXT_CLAIM_MODE", "nothing — no longer used"],
@@ -33,5 +36,5 @@ export function legacyEnvProblem(env: Record<string, string | undefined>): strin
   const consequence = found.some(([name]) => IDENTITY.has(name))
     ? "Connecting anyway would use the wrong identity (the default agent's credentials)."
     : "They would be silently ignored, so this session would not behave as configured.";
-  return `old BRIDGE_ environment variable(s) are set but no longer read: ${list}. ${consequence} Rename them (check .claude/settings.local.json and your shell profile) and restart this session.`;
+  return `old environment variable(s) are set but no longer read: ${list}. ${consequence} Rename them (check .claude/settings.local.json and your shell profile) and restart this session.`;
 }

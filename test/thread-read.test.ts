@@ -652,10 +652,10 @@ describe("read_thread / list_threads", () => {
     expect(r.text).toContain("too old for the Channels tab");
   });
 
-  test("ui_channel: a channel's threads with their holds, titles and holder labels stripped of control characters; GET only, nothing marked", async () => {
+  test("ui_channel: a channel's threads with their holds, titles and holder names stripped of control characters; GET only, nothing marked", async () => {
     stub.set({
       threads: [
-        { id: "t1", title: "Fix \x1b[1mthe\x1b[0m build", status: "open", kind: "task", lastActivityAt: "2026-10-30T09:00:00.000Z", hold: { state: "held", holder: { id: "s1", label: "Bell\x07man · #s1", name: "Bell\x07man", online: true, parked: false } } },
+        { id: "t1", title: "Fix \x1b[1mthe\x1b[0m build", status: "open", kind: "task", lastActivityAt: "2026-10-30T09:00:00.000Z", hold: { state: "held", holder: { id: "s1", name: "Bell\x07man", online: true, parked: false } } },
         { id: "t2", title: "Old", status: "resolved", replyCount: 2 },
       ],
     });
@@ -663,7 +663,7 @@ describe("read_thread / list_threads", () => {
     expect(view).toEqual({
       channel_id: CHANNEL_ID,
       threads: [
-        { id: "t1", title: "Fix the build", status: "open", kind: "task", lastActivityAt: "2026-10-30T09:00:00.000Z", hold: { state: "held", holder: { id: "s1", label: "Bellman · #s1", name: "Bellman", online: true, parked: false } } },
+        { id: "t1", title: "Fix the build", status: "open", kind: "task", lastActivityAt: "2026-10-30T09:00:00.000Z", hold: { state: "held", holder: { id: "s1", name: "Bellman", online: true, parked: false } } },
         // An older server sends no hold: absent, not "unheld".
         { id: "t2", title: "Old", status: "resolved", kind: null, lastActivityAt: null },
       ],

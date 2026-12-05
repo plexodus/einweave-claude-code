@@ -25,11 +25,12 @@ import {
   principalLabel,
   randomB64url,
   reconnectDelay,
+  sessionTag,
   softwareSigner,
   supportsKeyCredentials,
   userAgent,
   wsHtu
-} from "./index-cyqsevds.js";
+} from "./index-t05wc7cr.js";
 
 // src/runtime/runtime.ts
 function unref(handle) {
@@ -1014,8 +1015,8 @@ class Session {
       advice: p.client,
       ...typeof p.kind === "string" ? { connectionKind: p.kind } : {},
       ...typeof p.scope === "object" && p.scope !== null ? { scope: p.scope } : {},
-      ...typeof p.label === "string" || p.label === null ? { label: p.label } : {},
       ...typeof p.name === "string" ? { name: p.name } : {},
+      ...typeof p.nameSource === "string" ? { nameSource: p.nameSource } : {},
       ...naming ? { naming } : {},
       ...Array.isArray(p.holds) ? { holds: p.holds } : {},
       ...Array.isArray(p.carried) ? { carried: p.carried } : {},
@@ -1164,7 +1165,7 @@ function withDetails(base, details) {
 }
 
 // src/runtime/sdk-version.generated.ts
-var SDK_VERSION = "0.44.0";
+var SDK_VERSION = "0.45.0";
 
 // src/runtime/api.ts
 var HTTP_TIMEOUT_MS = 20000;
@@ -1385,7 +1386,7 @@ function createApi(rt, client) {
       list: () => req("GET", "/api/agents"),
       contexts: (agentId) => req("GET", `/api/agents/${encodeURIComponent(agentId)}/contexts`),
       sessions: (agentId) => req("GET", `/api/agents/${encodeURIComponent(agentId)}/sessions`),
-      setContextLabel: (agentId, contextId, label) => req("PUT", `/api/agents/${encodeURIComponent(agentId)}/contexts/${encodeURIComponent(contextId)}/label`, { body: { label } })
+      setManualName: (agentId, contextId, name) => req("PUT", `/api/agents/${encodeURIComponent(agentId)}/contexts/${encodeURIComponent(contextId)}/name`, { body: { name } })
     },
     me: {
       workspace: () => req("GET", "/api/me/workspace"),
@@ -2281,5 +2282,6 @@ export {
   memorySeqStore,
   memorySessionLock,
   principalLabel,
-  queueAdapter
+  queueAdapter,
+  sessionTag
 };

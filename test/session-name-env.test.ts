@@ -41,7 +41,7 @@ function startStub() {
   return { port: server.port!, authFrame: () => authFrame, stop: () => server.stop(true) };
 }
 
-async function authFrameWith(label: string): Promise<any> {
+async function authFrameWith(name: string): Promise<any> {
   const dir = mkdtempSync(join(tmpdir(), "sl-"));
   const stub = startStub();
   const plugin = Bun.spawn(["bun", SERVER], {
@@ -53,7 +53,7 @@ async function authFrameWith(label: string): Promise<any> {
       EINWEAVE_ENROLMENT_KEY: ENROLMENT_KEY, EINWEAVE_AUTOCONNECT: "1",
       CLAUDE_CODE_SESSION_ID: "11111111-2222-3333-4444-555555555555",
       CLAUDE_CODE_SSE_PORT: "",
-      EINWEAVE_SESSION_LABEL: label,
+      EINWEAVE_SESSION_NAME: name,
     } as Record<string, string>,
     stdin: "pipe", stdout: "pipe", stderr: "pipe",
   });
@@ -68,17 +68,17 @@ async function authFrameWith(label: string): Promise<any> {
   }
 }
 
-describe("EINWEAVE_SESSION_LABEL", () => {
-  test("is sent as sessionInfo.sessionLabel when set", async () => {
+describe("EINWEAVE_SESSION_NAME", () => {
+  test("is sent as sessionInfo.manualName when set", async () => {
     const frame = await authFrameWith("Researcher");
     expect(frame?.type).toBe("auth");
-    expect(frame?.sessionInfo?.sessionLabel).toBe("Researcher");
+    expect(frame?.sessionInfo?.manualName).toBe("Researcher");
   }, 30_000);
 
   test("is absent from sessionInfo when empty", async () => {
     const frame = await authFrameWith("");
     expect(frame?.type).toBe("auth");
-    expect(frame?.sessionInfo?.sessionLabel).toBeUndefined();
+    expect(frame?.sessionInfo).not.toHaveProperty("manualName");
   }, 30_000);
 });
 

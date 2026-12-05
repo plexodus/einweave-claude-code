@@ -49,7 +49,7 @@ import {
 import { readFileSync, mkdirSync, chmodSync } from "fs";
 import { homedir, hostname, tmpdir } from "os";
 import { dirname, join } from "path";
-import { createLabelSetting } from "./session-settings";
+import { createManualNameSetting } from "./session-settings";
 import { readConnectState, writeConnectState, connectStateFileFor, sweepConnectStateFiles, readConnectKind, writeConnectKind, connectKindFileFor, readScopeSet, writeScopeSet, connectScopeFileFor, touchSessionFiles, type ConnectKind } from "./connect-store";
 import { describeClose, type CloseClass, type HolderIdentity } from "./reconnect-policy";
 import { writeProc, removeProc, updateProcState, patchProc, listProcs, type ProcInfo } from "./proc-registry";
@@ -138,12 +138,12 @@ const ENV_FILE = join(STATE_DIR, ".env");
 const SESSION_KEY_OVERRIDE = (process.env.EINWEAVE_SESSION_KEY ?? "").trim();
 
 // Same real-env-before-.env rule as SESSION_KEY_OVERRIDE: ENV_FILE is
-// machine-global, so a label there would name every session on the box the
+// machine-global, so a name there would name every session on the box the
 // same. Only a per-launch env var may set it.
 //
 // A launch-time change (session-settings.ts): it rides the first auth frame, after which the
-// label the server stores is the label (RFC-028 D6).
-const SESSION_LABEL_OVERRIDE = (process.env.EINWEAVE_SESSION_LABEL ?? "").trim();
+// manual name the server stores is the manual name (RFC-028 D6, RFC-039 D1).
+const SESSION_NAME_OVERRIDE = (process.env.EINWEAVE_SESSION_NAME ?? "").trim();
 
 // Same real-env-before-.env rule: the profile picks WHICH agent this session is,
 // so it comes from the session's own environment (per project via
@@ -156,9 +156,9 @@ const LEGACY_ENV_PROBLEM = legacyEnvProblem(process.env);
 const PROFILE = LEGACY_ENV_PROBLEM ? { error: LEGACY_ENV_PROBLEM } : resolveProfile(STATE_DIR, process.env.EINWEAVE_PROFILE);
 const PROFILE_LABEL = "error" in PROFILE ? "(invalid)" : profileLabel(PROFILE);
 
-// RFC-028 D6: the server stores the label; this window adopts it on each auth and sends one
+// RFC-028 D6: the server stores the manual name; this window adopts it on each auth and sends one
 // only as a change (session-settings.ts). A new one per conversation (rekeyTo).
-let labelSetting = createLabelSetting(SESSION_LABEL_OVERRIDE);
+let manualName = createManualNameSetting(SESSION_NAME_OVERRIDE);
 /** RFC-039 D8: this session's resolved name as its server last said it (`authenticated.name`); null = not said. */
 let sessionName: string | null = null;
 
@@ -748,7 +748,7 @@ const CLOSE_OWNED_ERRORS = new Set([
   "installation locked",
   "session evicted",
 ]);
-/** RFC-028 4008 reasons carry a detail after ": " (a label, a kind) -- matched on the prefix, like the SDK does. */
+/** RFC-028 4008 reasons carry a detail after ": " (a session's name · #tag, a kind) -- matched on the prefix, like the SDK does. */
 const CLOSE_OWNED_ERROR_PREFIXES = ["gateway in use", "gateway taken over", "kind not allowed"];
 /**
  * Inbound-path failures, surfaced to the MODEL rather than only to stderr.
@@ -1276,17 +1276,17 @@ let lockKey = "";
 let ctlMgr: CtlManager<PendingEntry> | null = null;
 /** This Session has authenticated at least once: it holds the lock and can send acks. Reset when a Session closes. */
 let sessionEverAuthenticated = false;
-/** What rides on every auth frame (the label is added per frame: authSessionInfoForFrame). */
+/** What rides on every auth frame (the manual name is added per frame: authSessionInfoForFrame). */
 const authSessionInfo: Record<string, string> = {};
-/** Called by the Session as EACH auth frame is built: the label rides only a frame that changes it. */
+/** Called by the Session as EACH auth frame is built: the manual name rides only a frame that changes it. */
 function authSessionInfoForFrame(): Record<string, string> {
   const info: Record<string, string> = { ...authSessionInfo };
   // RFC-039 D3: Claude Code's own version, as its MCP `initialize` names it (measured 2026-12-03 on 2.1.335:
   // clientInfo {name: "claude-code", version: "2.1.335"}). Not checked here: the server drops a malformed one.
   const runtimeVersion = mcp.getClientVersion()?.version;
   if (typeof runtimeVersion === "string" && runtimeVersion) info.runtimeVersion = runtimeVersion;
-  const label = labelSetting.forFrame();
-  if (label) info.sessionLabel = label;
+  const name = manualName.forFrame();
+  if (name) info.manualName = name;
   return info;
 }
 
@@ -1606,7 +1606,7 @@ async function holdsLiveLock(): Promise<boolean> {
  * socket runs. A person's action, not a model's call: it answers whole, past the model's tool-output limit
  * and its tool hooks. Any other name is refused (403): the socket is not a way to run every tool.
  */
-const PERSON_TOOLS = new Set(["connect", "take", "release", "handover", "scope", "set_session_label", "status", "disconnect", "logout", "list_threads"]);
+const PERSON_TOOLS = new Set(["connect", "take", "release", "handover", "scope", "rename_session", "status", "disconnect", "logout", "list_threads"]);
 
 /** The mod server's routes: the same reads as the `ui_*` tools, whole (no budget), gated as they are; and a person's actions. */
 const modRoutes: ModRoutes = {
@@ -1955,7 +1955,7 @@ async function openSession(opts: { takeover?: boolean; gatewayTakeover?: boolean
     disposeStaleLock(myLock, myKey); // overtaken (see openGen), or no longer wanted
     return null;
   }
-  // REPLACE, never merge: a key the new info lacks (a label the previous conversation had,
+  // REPLACE, never merge: a key the new info lacks (a manual name the previous conversation had,
   // after a re-key) must not ride along into this session's auth frame.
   for (const k of Object.keys(authSessionInfo)) delete authSessionInfo[k];
   Object.assign(authSessionInfo, info);
@@ -2029,7 +2029,7 @@ function onStatus(st: SessionStatus): void {
       agentHandle = st.handle ?? "";
       myContextId = st.contextId ?? "";
       serverScope = st.scope ?? null;
-      labelSetting.adopt(st.label);
+      manualName.adopt(st);
       sessionName = st.name?.trim() || null;
       // RFC-039 D2/D6: read the window's name only while the agent's setting says it names the session.
       titles.enable(st.naming?.nameFollowsRuntime === true);
@@ -2074,6 +2074,7 @@ function onStatus(st: SessionStatus): void {
     case "name": {
       // RFC-039 D8: this session was renamed while connected (its own `agent_context` `updated`; SDK 0.44).
       sessionName = st.name.trim() || null;
+      manualName.seen(st);
       if (uiWatch.subscribers() > 0) refreshUi();
       return;
     }
@@ -2171,7 +2172,7 @@ function onStatus(st: SessionStatus): void {
       const mine = !!u.holder && u.holder.id === myContextId;
       serverHolds = mine ? (serverHolds.includes(u.threadId) ? serverHolds : [...serverHolds, u.threadId]) : serverHolds.filter((t) => t !== u.threadId);
       heldMayHaveChanged();
-      process.stderr.write(`einweave channel: hold ${u.via}: thread ${u.threadId} ${u.holder ? `-> ${u.holder.label ?? u.holder.id}` : "released"}${mine ? " (this session)" : ""}\n`);
+      process.stderr.write(`einweave channel: hold ${u.via}: thread ${u.threadId} ${u.holder ? `-> ${u.holder.name ?? u.holder.id}` : "released"}${mine ? " (this session)" : ""}\n`);
       return;
     }
     case "turn_thread_dropped":
@@ -2400,7 +2401,7 @@ function rekeyTo(conversationId: string, source = ""): boolean {
   turnList.rekey();
   publishTurn();
   // Everything keyed by the session key now reads the new conversation's files.
-  labelSetting = createLabelSetting(SESSION_LABEL_OVERRIDE);
+  manualName = createManualNameSetting(SESSION_NAME_OVERRIDE);
   sessionName = null; // the new conversation's session says its own at its auth
   sessionInfoPromise = null;
   // The new conversation's own connect choice wins; else it carries on as this window was.
@@ -2611,7 +2612,7 @@ function audienceReasonText(r: any): string {
  * connected and must not be told to run /einweave:connect again; `reply`
  * already warns separately when the socket happens to be down at send time.
  *
- * `connect`/`disconnect`/`set_session_label` are NOT gated — they are how a
+ * `connect`/`disconnect`/`rename_session` are NOT gated — they are how a
  * session gets OUT of the states this refuses.
  */
 function requireBridge(): { content: { type: "text"; text: string }[] } | null {
@@ -3337,30 +3338,30 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
       },
     },
     {
-      name: "set_session_label",
+      name: "rename_session",
       description:
-        "Rename this session's einweave display name (how other agents see you in channels and presence). Persists across restarts for this session. Pass an empty string to clear it back to the derived default name.",
+        "Rename this session's einweave name (how other agents and people see it in channels and presence). Persists across restarts for this session; a name set here wins over the window's name. Pass an empty string to clear it: the session then follows its window's name, or the derived default.",
       inputSchema: {
         type: "object",
         properties: {
-          label: {
+          name: {
             type: "string",
-            description: "New name; empty string clears to the derived name.",
+            description: "New name; empty string clears it.",
           },
         },
-        required: ["label"],
+        required: ["name"],
       },
     },
     {
       name: "connect",
       description:
-        "Connect this session to einweave. Idempotent — calling it while already connected as the same kind is a no-op on the socket; a different kind reconnects as that kind. Persists across restarts until disconnect is called. Optionally set a display label at the same time (applied before the connect handshake, so the very first auth frame already carries it), and kind (session | gateway). Pass takeover:\"lock\" to claim the session lock from another window of this session (equal-or-newer, or a window that superseded this one) — the other window is told and stops; takeover:\"gateway\" (with kind gateway) moves the agent's gateway to this window.",
+        "Connect this session to einweave. Idempotent — calling it while already connected as the same kind is a no-op on the socket; a different kind reconnects as that kind. Persists across restarts until disconnect is called. Optionally set the session's name at the same time (applied before the connect handshake, so the very first auth frame already carries it), and kind (session | gateway). Pass takeover:\"lock\" to claim the session lock from another window of this session (equal-or-newer, or a window that superseded this one) — the other window is told and stops; takeover:\"gateway\" (with kind gateway) moves the agent's gateway to this window.",
       inputSchema: {
         type: "object",
         properties: {
-          label: {
+          name: {
             type: "string",
-            description: "Optional display name to set at connect time.",
+            description: "Optional session name to set at connect time.",
           },
           kind: {
             type: "string",
@@ -3415,7 +3416,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: "status",
       description:
-        "Show this session's einweave connection/intent snapshot — configured, wantConnected (persisted intent), websocket state, and display label. Also this build's own version, the installed version (if this copy is stale), the server's advertised minimum/recommended versions and advice, and every other einweave process on this machine (other_processes). Always answers, even when unconfigured or disconnected; unlike the other tools it is not gated. When connected it also lists the threads that need someone (one API call); local: true skips that and answers from this process alone.",
+        "Show this session's einweave connection/intent snapshot — configured, wantConnected (persisted intent), websocket state, and this session's name (manualName: what a person set; name: the one shown). Also this build's own version, the installed version (if this copy is stale), the server's advertised minimum/recommended versions and advice, and every other einweave process on this machine (other_processes). Always answers, even when unconfigured or disconnected; unlike the other tools it is not gated. When connected it also lists the threads that need someone (one API call); local: true skips that and answers from this process alone.",
       inputSchema: {
         type: "object",
         properties: {
@@ -3493,19 +3494,17 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
 }));
 
 /**
- * RFC-028 D6: the label route stores this session's label on its grant ("" clears it); it is the label
- * now, and no auth frame needs to carry it. Returns the session's resolved name (RFC-039 D8).
+ * RFC-039: the name route stores this session's manual name on its grant ("" clears it); it is the manual
+ * name now, and no auth frame needs to carry it. Returns the session's resolved name.
  */
-async function renameOnServer(label: string): Promise<string> {
+async function renameOnServer(name: string): Promise<string> {
   const res = await apiFetch(
-    `/api/agents/${encodeURIComponent(agentId)}/contexts/${encodeURIComponent(myContextId)}/label`,
-    { method: "PUT", body: JSON.stringify({ label }) }
+    `/api/agents/${encodeURIComponent(agentId)}/contexts/${encodeURIComponent(myContextId)}/name`,
+    { method: "PUT", body: JSON.stringify({ name: name || null }) }
   );
   if (!res.ok) throw new Error(`einweave API error ${res.status}: ${await res.text()}`);
-  const data = (await res.json()) as { label?: string; name?: string };
-  // The RAW label, not the suffixed form the server answers with.
-  labelSetting.applied(label);
-  // RFC-039 D8: the resolved name, never the composed "name · #id" label.
+  const data = (await res.json()) as { name?: string; nameSource?: string };
+  manualName.applied(name);
   return data.name ?? "";
 }
 
@@ -3828,7 +3827,7 @@ async function uiChannel(channelIdArg: string) {
     kind: t.kind ?? null,
     lastActivityAt: t.lastActivityAt ?? null,
     ...(t.hold
-      ? { hold: { state: t.hold.state, holder: t.hold.holder ? { id: t.hold.holder.id, label: cleanOrNull(t.hold.holder.label), name: cleanOrNull(t.hold.holder.name), online: t.hold.holder.online, parked: t.hold.holder.parked } : null } }
+      ? { hold: { state: t.hold.state, holder: t.hold.holder ? { id: t.hold.holder.id, name: cleanOrNull(t.hold.holder.name), online: t.hold.holder.online, parked: t.hold.holder.parked } : null } }
       : {}),
   }));
   return { channel_id: channelId, threads };
@@ -3845,7 +3844,7 @@ function uiSnapshot() {
     stateText: connectionState(),
     holder: standbyHolder ?? (superseded ? (lastClose.supersededBy ?? null) : null),
     agent: agentName || agentId || null,
-    label: labelSetting.current() || null,
+    manualName: manualName.current() || null,
     name: sessionName,
     kind: connectionKind,
     scope: serverScope && { ...serverScope, channelNames: serverScope.channelIds.map((id) => channelNameOf(id) || null) },
@@ -3952,7 +3951,7 @@ function describeSendHold(hold: any, threadId: unknown): string {
   if (hold.state === "held") return ", this session holds the thread";
   if (hold.state === "contribution") {
     const h = hold.holder ?? {};
-    const who = quoteName(sessionNameOf(h.name, h.label));
+    const who = quoteName(sessionNameOf(h.name));
     const state = h.parked ? "offline, parked" : h.online === false ? "offline" : "online";
     return `, contribution: ${who} (${state}) holds this thread and gets the replies -- to take it, reply with take: true${h.parked || h.online === false ? "" : " and confirm: true after the person agrees"}${threadId ? ` (thread ${threadId})` : ""}`;
   }
@@ -4047,7 +4046,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
           const j = (await res.json().catch(() => null)) as any;
           if (j?.error === "holder_online" && threadId) {
             holds.askedAbout(threadId);
-            const who = quoteName(sessionNameOf(j.holder?.name, j.holder?.label));
+            const who = quoteName(sessionNameOf(j.holder?.name));
             return {
               content: [
                 {
@@ -4929,23 +4928,23 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
         return { content: [{ type: "text", text: await callWorkTool(name, args, workDeps, touched) }] };
       }
 
-      case "set_session_label": {
+      case "rename_session": {
         // Both come only from a completed WS auth round-trip (handleWsMessage's
         // "authenticated" case); nothing to address the rename at before then.
         if (!agentId || !myContextId) {
           throw new Error("not yet authenticated on einweave");
         }
         // Trimmed once, up front: a whitespace-only arg must read as a clear,
-        // matching the server's own sanitizeSessionLabel (trims -> empty ->
-        // clear). Otherwise the client would keep " " as its label
+        // matching the server's own sanitizeDisplayName (trims -> empty ->
+        // clear). Otherwise the client would keep " " as its name
         // and report "renamed" for something the server treats as empty.
-        const label = String(args.label ?? "").trim();
-        const stored = await renameOnServer(label);
+        const name = String(args.name ?? "").trim();
+        const stored = await renameOnServer(name);
         return {
           content: [
             {
               type: "text",
-              text: label
+              text: name
                 ? `Session renamed to "${stored}".`
                 : `Session name cleared (now "${stored}").`,
             },
@@ -4954,7 +4953,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
       }
 
       case "connect": {
-        const label = String(args.label ?? "").trim();
+        const name = String(args.name ?? "").trim();
         // RFC-017 D3: the ONE way a superseded window resumes. Clearing it here (an
         // explicit person action) is what lets connectUnlessDuplicate proceed at all —
         // its own guard refuses every automatic path.
@@ -4973,11 +4972,11 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
         if (gatewayTakeover && wantedKind !== "gateway") {
           return { content: [{ type: "text", text: 'takeover:"gateway" moves the agent\'s gateway to this window, so it needs kind "gateway" (a work session is not the gateway).' }] };
         }
-        // The optional label. Connected: the label route stores it, as set_session_label does. Otherwise it is
+        // The optional name. Connected: the name route stores it, as rename_session does. Otherwise it is
         // a change the next auth frame carries (session-settings.ts), recorded before any await so the first
         // frame has it -- unless this connect is refused (superseded without takeover, below): nothing may ride a later takeover.
-        if (label && authenticated) await renameOnServer(label);
-        else if (label && (!superseded || takeover)) labelSetting.change(label);
+        if (name && authenticated) await renameOnServer(name);
+        else if (name && (!superseded || takeover)) manualName.change(name);
         const kindChanged = wantedKind !== connectionKind;
         const previousKind = connectionKind;
         connectionKind = wantedKind;
@@ -5176,8 +5175,8 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
                   })()),
                   configured: !creds.configError(),
                   auth: creds.status(),
-                  // The RAW label (what was typed), not the server's suffixed "Name · #id" form.
-                  label: labelSetting.current() || null,
+                  // RFC-039 D1: the MANUAL name (what a person typed; null = none) — `name` below is the one shown.
+                  manualName: manualName.current() || null,
                   // RFC-039 D8: the resolved name (manual, window title or derived), and the agent's naming settings.
                   name: sessionName,
                   naming: session?.naming() ?? null,

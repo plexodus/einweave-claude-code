@@ -32,7 +32,7 @@ function startStub(authOpts: Parameters<typeof createAgentAuthRoutes>[0] = {}) {
   agentAuth.addEnrolmentKey(ENROLMENT_KEY);
   let authCount = 0;
   const authKeys: string[] = [];
-  const authLabels: Array<string | undefined> = [];
+  const authNames: Array<string | undefined> = [];
   const authScopes: unknown[] = [];
   const authReplaces: unknown[] = [];
   /** Held threads an auth WITHOUT `replaces` reports (a session that already holds work). */
@@ -54,7 +54,7 @@ function startStub(authOpts: Parameters<typeof createAgentAuthRoutes>[0] = {}) {
       if (url.pathname === "/api/deliveries") return Response.json({ entries: [] });
       // RFC-028 §11: what this session holds, with titles.
       if (url.pathname === "/api/agents/bellman/sessions") {
-        return Response.json({ sessions: [{ id: "ctx-under-test", label: null, kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [THREAD] }] });
+        return Response.json({ sessions: [{ id: "ctx-under-test", name: null, kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [THREAD] }] });
       }
       if (url.pathname === `/api/threads/${THREAD}/messages`) return Response.json({ thread: { id: THREAD, title: "Fix the build" }, messages: [] });
       return new Response("no", { status: 404 });
@@ -68,7 +68,7 @@ function startStub(authOpts: Parameters<typeof createAgentAuthRoutes>[0] = {}) {
           sockets.add(ws);
           authCount++;
           authKeys.push(String(frame.sessionInfo?.sessionKey ?? ""));
-          authLabels.push(frame.sessionInfo?.sessionLabel);
+          authNames.push(frame.sessionInfo?.manualName);
           authScopes.push(frame.scope);
           authReplaces.push(frame.replaces);
           // RFC-028 §11, as the server answers it: carried threads (`"all"`: every one the replaced
@@ -99,8 +99,8 @@ function startStub(authOpts: Parameters<typeof createAgentAuthRoutes>[0] = {}) {
     authCount: () => authCount,
     /** The session key each auth frame named, in order. */
     authKeys: () => [...authKeys],
-    /** The sessionLabel each auth frame carried (undefined = none), in order. */
-    authLabels: () => [...authLabels],
+    /** The manualName each auth frame carried (undefined = none), in order. */
+    authNames: () => [...authNames],
     /** The `scope` each auth frame carried (undefined = none), in order. */
     authScopes: () => [...authScopes],
     /** The `replaces` each auth frame carried (undefined = none), in order. */
@@ -519,17 +519,16 @@ describe("plugin ⇄ hook ⇄ server: confirmation reaches the server", () => {
     expect(stub.authCount()).toBe(before);
   }, 30_000);
 
-  test("RFC-028 B4: the previous conversation's label does not ride into the new session", async () => {
-    // This stub stores no label (no authenticated.label): the label then rides every frame of ITS conversation.
+  test("RFC-028 B4: the previous conversation's manual name does not ride into the new session", async () => {
     const p = await boot(false);
-    await call(p, "connect", { label: "deploy-fix" });
+    await call(p, "connect", { name: "deploy-fix" });
     await waitFor(() => stub.authKeys().includes("sess-0301") && stub.connected(), 15_000, "first auth");
-    expect(stub.authLabels()[stub.authKeys().indexOf("sess-0301")]).toBe("deploy-fix");
+    expect(stub.authNames()[stub.authKeys().indexOf("sess-0301")]).toBe("deploy-fix");
     let err = "";
     const end = Date.now() + 10_000;
     while (Date.now() < end && !/re-keyed/.test(err)) err = await runSessionStart("sess-0302");
     await waitFor(() => stub.authKeys().includes("sess-0302"), 10_000, "auth under the new key");
-    expect(stub.authLabels()[stub.authKeys().indexOf("sess-0302")]).toBeUndefined();
+    expect(stub.authNames()[stub.authKeys().indexOf("sess-0302")]).toBeUndefined();
   }, 40_000);
 
   test("RFC-028 B4: a standby second copy never takes the old conversation once it is free — it follows the session map", async () => {

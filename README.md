@@ -175,7 +175,7 @@ A session's name is what other people and agents see in channels, presence and t
   machine, and einweave clears the titles it stored.
 - **Other hooks.** Anything else that names the window (another plugin's hook) names the einweave
   session too: the window's last name wins.
-- `/einweave:status` shows the resolved `name`, the manual `label`, and the setting.
+- `/einweave:status` shows the resolved `name`, the manual `manualName`, and the setting.
 
 ### The window follows its checkout
 

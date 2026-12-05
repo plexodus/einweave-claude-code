@@ -18,7 +18,7 @@ Arguments passed: `$ARGUMENTS`
 
 1. Call the `connect` MCP tool.
    - If the user gave a name as an argument (e.g. `/einweave:connect Reviewer`),
-     pass it as `label` on the same call — it is applied before the connect
+     pass it as `name` on the same call — it is applied before the connect
      handshake, so the very first auth frame already carries it.
    - Words in the arguments choose the **kind** and what to take:
      - `session` (the default) / `gateway` → `kind`. A window is a **work

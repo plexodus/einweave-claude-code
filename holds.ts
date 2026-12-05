@@ -10,7 +10,7 @@
  * another kind of list, N is past its end), nothing is acted on and the fresh list is shown
  * instead: a stale number is never guessed into a thread.
  */
-import { parseItemKey, type TurnState } from "./vendor/einweave-agent-sdk/core/index.js";
+import { parseItemKey, sessionTag, type TurnState } from "./vendor/einweave-agent-sdk/core/index.js";
 import { resolveThreadArg, type ResolveRef } from "./thread-ref";
 import { quoteName, sessionNameOf } from "./session-name";
 
@@ -21,7 +21,7 @@ const SEARCH_PAGE_SIZE = 50;
 export type ListKind = "takeable" | "held" | "sessions";
 export interface ListItem {
   id: string;
-  /** What the person saw next to the number: a thread title or a session label. */
+  /** What the person saw next to the number: a thread title or a session's line. */
   label: string;
 }
 export interface ListMemory {
@@ -97,7 +97,7 @@ export interface HoldsDeps {
 export interface TakeableRow {
   thread: { id: string; title: string; lastActivityAt?: string; /** PR K: null/absent = never a work item. */ key?: string | null };
   channel: { id: string; name: string };
-  hold: { state: "unheld" | "parked" | "held"; holder: { id: string; label: string | null; /** RFC-039 D8: resolved. */ name?: string | null; online: boolean; parked: boolean } | null };
+  hold: { state: "unheld" | "parked" | "held"; holder: { id: string; /** RFC-039: resolved, without a tag. */ name: string | null; online: boolean; parked: boolean } | null };
   why: "addressed" | "participant" | "channel";
   /** With include=channel: not a member of the channel -- take needs membership (join_channel first). */
   joinRequired?: boolean;
@@ -124,11 +124,12 @@ export interface HeldRow {
 /** A sibling session, for the mod's Hand over picker. */
 export interface SiblingSession {
   id: string;
-  label: string;
+  /** Its short tag, `sessionTag(id)` (the mod has no vendor imports, so the server composes it). */
+  tag: string;
   kind: string | null;
   /** A socket is open now. */
   online: boolean;
-  /** RFC-039 D8: its resolved name (manual, window title or derived); null = an older server. The picker's place line leads with it. */
+  /** RFC-039: its resolved name (manual, window title or derived); null = none to show. The picker's place line leads with it. */
   name: string | null;
   /** Its details (bridge #357 `details`): where it works and on what branch; null = not reported. */
   folder: string | null;
@@ -141,16 +142,13 @@ export interface SiblingSession {
 
 interface SessionRow {
   id: string;
-  label: string | null;
+  /** RFC-039: the resolved name (manual, window title or derived), without a tag. */
+  name: string | null;
   kind: string | null;
   scope: { mode: string; channelIds: string[] };
   state: "live" | "parked";
   online: boolean;
   holds: string[];
-  /** Absent from an older server (before bridge #357 / SDK 0.29: name + details; #355 / SDK 0.28: activity). */
-  name?: string | null;
-  /** RFC-039 D8: the resolved name (manual, window title or derived). Absent from an older server. */
-  sessionName?: string;
   details?: { folder: string | null; branch: string | null; client: string | null; host: string | null };
   activity?: { state: TurnState; since: string } | null;
   heldThreads?: Array<{ id: string; title: string }>;
@@ -158,7 +156,7 @@ interface SessionRow {
 }
 
 /** RFC-039 D8: a sessions row's name, as model-visible text (quoted). */
-const rowName = (s: SessionRow): string => quoteName(sessionNameOf(s.sessionName, s.label));
+const rowName = (s: SessionRow): string => quoteName(sessionNameOf(s.name));
 
 /** A thread as a list names it: its item key first when it has one (`EW-112 Fix login`), then the title. */
 const threadName = (t: { title: string; key?: string | null }, fallback = ""): string => [t.key, t.title || fallback].filter(Boolean).join(" ");
@@ -169,8 +167,8 @@ function describeTakeable(r: TakeableRow): string {
     h.state === "unheld"
       ? "unheld"
       : h.state === "parked"
-        ? `parked (${quoteName(sessionNameOf(h.holder?.name, h.holder?.label))} is offline)`
-        : `held by ${quoteName(sessionNameOf(h.holder?.name, h.holder?.label))} (online)`;
+        ? `parked (${quoteName(sessionNameOf(h.holder?.name))} is offline)`
+        : `held by ${quoteName(sessionNameOf(h.holder?.name))} (online)`;
   return `#${r.channel.name} · ${threadName(r.thread)} — ${state}, ${r.why === "addressed" ? "addressed to you" : r.why === "participant" ? "you took part" : "new posts in a channel you follow"}${r.joinRequired ? ` -- join #${r.channel.name} to take it` : ""}`;
 }
 
@@ -259,24 +257,24 @@ export function createHolds(deps: HoldsDeps) {
    * One sessions read, two views: the gateway (above) and the sessions a thread can be handed to (the mod's
    * picker): this agent's others, observers excluded as `handover` excludes them, online first.
    */
-  async function sessionsView(): Promise<{ gateway: { online: boolean; label: string | null }; siblings: SiblingSession[] }> {
+  async function sessionsView(): Promise<{ gateway: { online: boolean; name: string | null }; siblings: SiblingSession[] }> {
     const all = await fetchSessions(deps.myAgentId());
     const gw = all.find((s) => s.kind === "gateway" && s.state === "live");
     const siblings = all
       .filter((s) => s.id !== deps.mySessionId() && s.kind !== "observer")
       .map((s) => ({
         id: s.id,
-        label: sessionNameOf(s.sessionName, s.label) ?? "another session",
+        tag: sessionTag(s.id),
         kind: s.kind,
         online: s.online,
-        name: s.sessionName ?? null,
+        name: sessionNameOf(s.name),
         folder: s.details?.folder ?? null,
         branch: s.details?.branch ?? null,
         activity: s.activity ?? null,
         holds: { title: s.heldThreads?.[0]?.title ?? null, count: s.holds.length + (s.hiddenHolds ?? 0) },
       }))
       .sort((a, b) => Number(b.online) - Number(a.online));
-    return { gateway: gw ? { online: true, label: sessionNameOf(gw.sessionName, gw.label) ?? "the gateway" } : { online: false, label: null }, siblings };
+    return { gateway: gw ? { online: true, name: sessionNameOf(gw.name) ?? "the gateway" } : { online: false, name: null }, siblings };
   }
 
   async function showHeld(lead?: string, verb = "release"): Promise<string> {
@@ -429,7 +427,7 @@ export function createHolds(deps: HoldsDeps) {
       const res = await deps.api("POST", `/api/threads/${encodeURIComponent(target.id)}/hold`, { action: "take", ...(p.confirm === true ? { confirm: true } : {}) });
       if (res.status === 409 && res.body?.error === "holder_online") {
         const h = res.body?.holder ?? {};
-        const who = quoteName(sessionNameOf(h.name, h.label));
+        const who = quoteName(sessionNameOf(h.name));
         pendingConfirm = target.id;
         return (
           `${who} is online and working on this. Take it anyway?\n` +
@@ -512,7 +510,7 @@ export function createHolds(deps: HoldsDeps) {
 
       const sessions = (await fetchSessions(deps.myAgentId())).filter((s) => s.id !== deps.mySessionId() && s.kind !== "observer");
       // Its short id beside the name: two sessions may share a name (derived from one checkout), and words pick by it.
-      const describe = (s: SessionRow) => `${rowName(s)} #${s.id.slice(-4)} — ${s.kind ?? "session"}, ${s.state === "live" ? (s.online ? "online" : "live") : "parked"}, holds ${s.holds.length}`;
+      const describe = (s: SessionRow) => `${rowName(s)} ${sessionTag(s.id)} — ${s.kind ?? "session"}, ${s.state === "live" ? (s.online ? "online" : "live") : "parked"}, holds ${s.holds.length}`;
       const items = sessions.map((s): ListItem => ({ id: s.id, label: describe(s) }));
       const named = new Map(sessions.map((s) => [s.id, rowName(s)] as const));
       const list = (lead: string) => {
@@ -576,7 +574,7 @@ export function createHolds(deps: HoldsDeps) {
      * The agent's gateway for the mod's Unowned line: online while its session is LIVE -- a socket, or one
      * that dropped inside the grace -- since that is when the server's lease still routes to it.
      */
-    async gateway(): Promise<{ online: boolean; label: string | null }> {
+    async gateway(): Promise<{ online: boolean; name: string | null }> {
       return (await sessionsView()).gateway;
     },
 

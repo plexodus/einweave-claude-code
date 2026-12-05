@@ -2,15 +2,16 @@
  * The model's "your question was seen" line (✓✓, first `seen` only).
  *
  * RFC-039 D4: a session's id and name reach only its agent and the agent's managers, so a receipt
- * from an agent this one does not manage carries `contextId`/`contextLabel` null. The line names
- * the AGENT; a session label, when the server sends one, is someone else's text and is quoted as
+ * from an agent this one does not manage carries `contextId`/`contextName` null. The line names
+ * the AGENT; a session name, when the server sends one, is someone else's text and is quoted as
  * data. A raw id is never the name ("seen by null" was the pre-D4 fallback).
  */
 export interface SeenReceipt {
   messageId: string;
   agentId: string;
   contextId?: string | null;
-  contextLabel?: string | null;
+  /** RFC-039: the seeing session's resolved name, without a tag. */
+  contextName?: string | null;
   at?: string | null;
 }
 
@@ -20,7 +21,7 @@ export function seenLine(
   agentName: string | null
 ): { content: string; meta: Record<string, string> } {
   const who = agentName ? JSON.stringify(agentName) : "an agent";
-  const session = r.contextLabel ? ` (session ${JSON.stringify(r.contextLabel)})` : "";
+  const session = r.contextName ? ` (session ${JSON.stringify(r.contextName)})` : "";
   return {
     content: `✓✓ Your ${type} (${r.messageId}) was seen by ${who}${session} at ${r.at ?? "now"}.`,
     meta: {
@@ -28,7 +29,7 @@ export function seenLine(
       message_id: r.messageId,
       seen_by_agent: r.agentId,
       ...(r.contextId ? { seen_by_context: r.contextId } : {}),
-      ...(r.contextLabel ? { seen_by_label: r.contextLabel } : {}),
+      ...(r.contextName ? { seen_by_name: r.contextName } : {}),
     },
   };
 }

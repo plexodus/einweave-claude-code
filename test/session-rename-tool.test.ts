@@ -1,9 +1,10 @@
 /**
- * P2: per-session label wiring + the `set_session_label` tool. RFC-028 D6: the server stores
- * the label (authenticated.label); a window sends one only as a change (session-settings.ts).
+ * The manual name's wiring + the `rename_session` tool. RFC-028 D6 / RFC-039: the server stores the
+ * manual name (`authenticated.name` with `nameSource: "manual"`); a window sends one only as a change,
+ * as `sessionInfo.manualName` (session-settings.ts).
  *
  * server.ts has zero exports and runs `connectUnlessDuplicate()` at the top
- * level, so — like session-label.test.ts and
+ * level, so — like session-name-env.test.ts and
  * session-lock.test.ts — this drives it as a spawned child process rather
  * than importing it.
  *
@@ -12,7 +13,7 @@
  * hook running (EINWEAVE_STATE_DIR/CLAUDE_PLUGIN_DATA point at a throwaway temp
  * dir with no `sessions/` subdirectory, so the ancestry walk always misses),
  * it falls through to CLAUDE_CODE_SESSION_ID (CLAUDE_CODE_SSE_PORT left "" so
- * the SSE-port path is skipped too) — same fixed id session-label.test.ts
+ * the SSE-port path is skipped too) — same fixed id session-name-env.test.ts
  * already uses for the same reason.
  */
 import { describe, test, expect } from "bun:test";
@@ -69,7 +70,7 @@ function startStub() {
   return { port: server.port!, authFrame: () => authFrame, stop: () => server.stop(true) };
 }
 
-async function authFrameWithStore(opts: { envLabel?: string }): Promise<any> {
+async function authFrameWithStore(opts: { envName?: string }): Promise<any> {
   const dir = mkdtempSync(join(tmpdir(), "srt-"));
   const stub = startStub();
   const env: Record<string, string> = {
@@ -81,7 +82,7 @@ async function authFrameWithStore(opts: { envLabel?: string }): Promise<any> {
     CLAUDE_CODE_SESSION_ID: SESSION_KEY,
     CLAUDE_CODE_SSE_PORT: "",
   };
-  if (opts.envLabel !== undefined) env.EINWEAVE_SESSION_LABEL = opts.envLabel;
+  if (opts.envName !== undefined) env.EINWEAVE_SESSION_NAME = opts.envName;
   const plugin = Bun.spawn(["bun", SERVER], {
     env,
     stdin: "pipe",
@@ -99,30 +100,33 @@ async function authFrameWithStore(opts: { envLabel?: string }): Promise<any> {
   }
 }
 
-describe("session label at launch", () => {
-  test("EINWEAVE_SESSION_LABEL rides the first auth frame", async () => {
-    const frame = await authFrameWithStore({ envLabel: "FromEnv" });
+describe("session name at launch", () => {
+  test("EINWEAVE_SESSION_NAME rides the first auth frame, as manualName (never the retired sessionLabel)", async () => {
+    const frame = await authFrameWithStore({ envName: "FromEnv" });
     expect(frame?.type).toBe("auth");
-    expect(frame?.sessionInfo?.sessionLabel).toBe("FromEnv");
+    expect(frame?.sessionInfo?.manualName).toBe("FromEnv");
+    expect(frame?.sessionInfo).not.toHaveProperty("sessionLabel");
   }, 30_000);
 
-  test("no env label means no sessionLabel (a label from an earlier launch is the server's to keep)", async () => {
+  test("no env name means no manualName (a name from an earlier launch is the server's to keep)", async () => {
     const frame = await authFrameWithStore({});
     expect(frame?.type).toBe("auth");
-    expect(frame?.sessionInfo?.sessionLabel).toBeUndefined();
+    expect(frame?.sessionInfo).not.toHaveProperty("manualName");
   }, 30_000);
 });
 
-// ── set_session_label tool round-trip (best effort — stdio MCP client) ─────
+// ── rename_session tool round-trip (best effort — stdio MCP client) ─────────
 //
 // Uses the SDK's own Client + StdioClientTransport (rather than hand-rolling
 // the newline-delimited JSON-RPC framing) to drive `initialize` then
-// `tools/call`. The stub server here additionally answers the PUT .../label
+// `tools/call`. The stub server here additionally answers the PUT .../name
 // HTTP request the tool is expected to make.
 
-/** `stores`: answer like a server with #327 -- the label lives on the grant and `authenticated` reports it. */
-function startLabelStub(opts: { stores?: boolean; storedLabel?: string | null } = {}) {
-  let stored: string | null = opts.storedLabel ?? null;
+/** Answers like the einweave server (RFC-039 contract): the manual name lives on the grant; `authenticated` says it. */
+function startNameStub(opts: { storedName?: string | null } = {}) {
+  let stored: string | null = opts.storedName ?? null;
+  /** What `authenticated` and the route say: the manual name, else a derived one. */
+  const said = () => (stored ? { name: stored, nameSource: "manual" } : { name: "bridge · main", nameSource: "derived" });
   let putSeen: { path: string; body: any; contextHeader: string | null } | null = null;
   // Every auth frame received, in order — a reconnect sends a SECOND one, and
   // the regression test below is specifically about what that second frame
@@ -146,15 +150,15 @@ function startLabelStub(opts: { stores?: boolean; storedLabel?: string | null } 
       const auth = await agentAuth.handle(req);
       if (auth) return auth;
       const url = new URL(req.url);
-      if (req.method === "PUT" && /^\/api\/agents\/[^/]+\/contexts\/[^/]+\/label$/.test(url.pathname)) {
+      if (req.method === "PUT" && /^\/api\/agents\/[^/]+\/contexts\/[^/]+\/name$/.test(url.pathname)) {
         let body: any = {};
         try {
           body = await req.json();
         } catch {}
         putSeen = { path: url.pathname, body, contextHeader: req.headers.get("x-bridge-context") };
-        stored = String(body.label ?? "") || null;
-        // The real route's answer (RFC-039 D8): the composed label AND the resolved name.
-        return new Response(JSON.stringify({ label: "Reviewer · #ctx", name: "Reviewer" }), {
+        stored = typeof body.name === "string" ? body.name.trim() || null : null;
+        // The real route's answer: the resolved name and its source.
+        return new Response(JSON.stringify(said()), {
           status: 200,
           headers: { "content-type": "application/json" },
         });
@@ -174,7 +178,8 @@ function startLabelStub(opts: { stores?: boolean; storedLabel?: string | null } 
         if (frame.type === "session_details") detailFrames.push(frame);
         if (frame.type === "auth") {
           authFrames.push(frame);
-          if (opts.stores && frame.sessionInfo?.sessionLabel) stored = frame.sessionInfo.sessionLabel;
+          const m = frame.sessionInfo?.manualName;
+          if (m !== undefined) stored = typeof m === "string" ? m.trim() || null : null;
           ws.send(
             JSON.stringify({
               v: 2,
@@ -183,7 +188,7 @@ function startLabelStub(opts: { stores?: boolean; storedLabel?: string | null } 
                 agentId: "jorgen-mac",
                 agentName: "Jörgen (Mac)",
                 contextId: "ctx",
-                ...(opts.stores ? { label: stored } : {}),
+                ...said(),
               },
             })
           );
@@ -205,10 +210,10 @@ function startLabelStub(opts: { stores?: boolean; storedLabel?: string | null } 
   };
 }
 
-describe("set_session_label tool (best effort — stdio round trip)", () => {
-  test("PUTs the label endpoint and reports the stored name", async () => {
+describe("rename_session tool (best effort — stdio round trip)", () => {
+  test("PUTs the name route and reports the stored name", async () => {
     const dir = mkdtempSync(join(tmpdir(), "srt-tool-"));
-    const stub = startLabelStub();
+    const stub = startNameStub();
     const transport = new StdioClientTransport({
       command: "bun",
       args: [SERVER],
@@ -233,7 +238,7 @@ describe("set_session_label tool (best effort — stdio round trip)", () => {
       let lastErrText = "";
       let result: any = null;
       while (Date.now() < deadline) {
-        result = await client.callTool({ name: "set_session_label", arguments: { label: "Reviewer" } });
+        result = await client.callTool({ name: "rename_session", arguments: { name: "Reviewer" } });
         const text = Array.isArray(result?.content) ? (result.content[0]?.text ?? "") : "";
         if (!result?.isError) break;
         lastErrText = text;
@@ -243,12 +248,11 @@ describe("set_session_label tool (best effort — stdio round trip)", () => {
 
       expect(result?.isError, `expected success, got: ${lastErrText}`).not.toBe(true);
       const text = result.content[0].text as string;
-      // RFC-039 D8: the resolved name, never the composed label.
       expect(text).toBe('Session renamed to "Reviewer".');
 
       const seen = stub.putSeen();
-      expect(seen?.path).toBe("/api/agents/jorgen-mac/contexts/ctx/label");
-      expect(seen?.body).toEqual({ label: "Reviewer" });
+      expect(seen?.path).toBe("/api/agents/jorgen-mac/contexts/ctx/name");
+      expect(seen?.body).toEqual({ name: "Reviewer" });
       // RFC-027 D2: no session header — the access token names the grant; the path carries its id.
       expect(seen?.contextHeader).toBeNull();
     } finally {
@@ -259,84 +263,11 @@ describe("set_session_label tool (best effort — stdio round trip)", () => {
   }, 30_000);
 });
 
-// Regression: the bug the first round-trip test could not have caught, because
-// it never drove a SECOND auth frame. `set_session_label` used to stash the
-// server's SUFFIXED response ("Reviewer · #ctx") into the in-memory
-// `sessionLabel`, which `minimalSessionInfo()` feeds into the NEXT auth
-// frame's `sessionInfo.sessionLabel` verbatim — and the SERVER re-suffixes
-// whatever it receives. So a reconnect after a rename sent the already-
-// suffixed value back, and the server would have compounded it further
-// ("Reviewer · #ctx · #ctx") on every subsequent reconnect. `sessionLabel`
-// must hold the RAW label, exactly like the on-disk file already does.
-describe("an older server (no authenticated.label): the label rides every frame (regression: no double-suffix)", () => {
-  test("the second auth frame after a rename carries the RAW label, not the server's suffixed one", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "srt-reconnect-"));
-    const stub = startLabelStub();
-    const transport = new StdioClientTransport({
-      command: "bun",
-      args: [SERVER],
-      env: {
-        ...process.env,
-        CLAUDE_PLUGIN_DATA: dir,
-        EINWEAVE_STATE_DIR: dir,
-        EINWEAVE_API_URL: `http://127.0.0.1:${stub.port}`,
-        EINWEAVE_ENROLMENT_KEY: ENROLMENT_KEY, EINWEAVE_AUTOCONNECT: "1",
-        CLAUDE_CODE_SESSION_ID: SESSION_KEY,
-        CLAUDE_CODE_SSE_PORT: "",
-      } as Record<string, string>,
-    });
-    const client = new Client({ name: "test-client", version: "0.0.0" }, { capabilities: {} });
-    try {
-      await client.connect(transport);
-
-      // First auth frame — the initial connect, before any rename.
-      let deadline = Date.now() + 15_000;
-      while (Date.now() < deadline && stub.authFrames().length < 1) await Bun.sleep(50);
-      expect(stub.authFrames().length, "initial connect must auth").toBeGreaterThanOrEqual(1);
-
-      // Rename — same auth-settling retry as the round-trip test above.
-      deadline = Date.now() + 15_000;
-      let result: any = null;
-      let lastErrText = "";
-      while (Date.now() < deadline) {
-        result = await client.callTool({ name: "set_session_label", arguments: { label: "Reviewer" } });
-        const text = Array.isArray(result?.content) ? (result.content[0]?.text ?? "") : "";
-        if (!result?.isError) break;
-        lastErrText = text;
-        if (!/not yet authenticated/.test(text)) break;
-        await Bun.sleep(200);
-      }
-      expect(result?.isError, `expected rename success, got: ${lastErrText}`).not.toBe(true);
-
-      // Force a RECONNECT by closing the server-side socket out from under
-      // the plugin. Its `close` listener fires scheduleReconnect() (~1s
-      // backoff after a prior successful auth), which re-authenticates with
-      // freshly collected sessionInfo — sessionInfoPromise was reset by the
-      // tool call, so this is what actually exercises the in-memory
-      // `sessionLabel` value the tool just set, not a cached auth payload.
-      stub.closeLiveSocket();
-
-      deadline = Date.now() + 15_000;
-      while (Date.now() < deadline && stub.authFrames().length < 2) await Bun.sleep(50);
-      const frames = stub.authFrames();
-      expect(frames.length, "expected a second auth frame after forcing reconnect").toBeGreaterThanOrEqual(2);
-
-      const secondLabel = frames[1]?.sessionInfo?.sessionLabel;
-      expect(secondLabel).toBe("Reviewer");
-      expect(secondLabel).not.toBe("Reviewer · #ctx");
-    } finally {
-      await client.close().catch(() => {});
-      stub.stop();
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }, 40_000);
-});
-
-// RFC-028 D6 (server #327): the label lives on the grant. Two windows on one session key: B renames,
-// A takes the session back -- A's frame must not carry A's old label, or it undoes B's rename.
-describe("a server that stores the label: a window sends one only as a change", () => {
+// RFC-028 D6: the manual name lives on the grant. Two windows on one session key: B renames,
+// A takes the session back -- A's frame must not carry A's old name, or it undoes B's rename.
+describe("the server stores the manual name: a window sends one only as a change", () => {
   async function withPlugin(
-    stub: ReturnType<typeof startLabelStub>,
+    stub: ReturnType<typeof startNameStub>,
     env: Record<string, string>,
     body: (client: Client) => Promise<void>
   ): Promise<void> {
@@ -366,7 +297,7 @@ describe("a server that stores the label: a window sends one only as a change", 
     }
   }
 
-  async function frames(stub: ReturnType<typeof startLabelStub>, n: number): Promise<any[]> {
+  async function frames(stub: ReturnType<typeof startNameStub>, n: number): Promise<any[]> {
     const deadline = Date.now() + 15_000;
     while (Date.now() < deadline && stub.authFrames().length < n) await Bun.sleep(50);
     expect(stub.authFrames().length, `expected ${n} auth frame(s)`).toBeGreaterThanOrEqual(n);
@@ -377,69 +308,73 @@ describe("a server that stores the label: a window sends one only as a change", 
     const r: any = await client.callTool({ name: "status", arguments: { local: true } });
     return JSON.parse(r.content[0].text);
   }
-  const shownLabel = async (client: Client): Promise<string | null> => (await status(client)).label;
+  const shownManual = async (client: Client): Promise<string | null> => (await status(client)).manualName;
 
-  test("a window that did not rename adopts the stored label and never sends its own", async () => {
-    const stub = startLabelStub({ stores: true, storedLabel: "renamed-in-b" });
+  test("a window that did not rename adopts the stored manual name and never sends its own", async () => {
+    const stub = startNameStub({ storedName: "renamed-in-b" });
     await withPlugin(stub, {}, async (client) => {
       const [first] = await frames(stub, 1);
-      expect(first.sessionInfo?.sessionLabel).toBeUndefined();
+      expect(first.sessionInfo).not.toHaveProperty("manualName");
       const until = Date.now() + 10_000;
-      while (Date.now() < until && (await shownLabel(client)) !== "renamed-in-b") await Bun.sleep(50);
-      expect(await shownLabel(client)).toBe("renamed-in-b");
+      while (Date.now() < until && (await shownManual(client)) !== "renamed-in-b") await Bun.sleep(50);
+      expect(await shownManual(client)).toBe("renamed-in-b");
       stub.closeLiveSocket();
       const all = await frames(stub, 2);
-      expect(all[1].sessionInfo?.sessionLabel, "a reconnect must not undo a rename made in another window").toBeUndefined();
+      expect(all[1].sessionInfo, "a reconnect must not undo a rename made in another window").not.toHaveProperty("manualName");
     });
   }, 40_000);
 
-  test("the launch label rides the first frame only", async () => {
-    const stub = startLabelStub({ stores: true });
-    await withPlugin(stub, { EINWEAVE_SESSION_LABEL: "FromEnv" }, async (client) => {
+  test("the launch name rides the first frame only", async () => {
+    const stub = startNameStub();
+    await withPlugin(stub, { EINWEAVE_SESSION_NAME: "FromEnv" }, async (client) => {
       const [first] = await frames(stub, 1);
-      expect(first.sessionInfo?.sessionLabel).toBe("FromEnv");
+      expect(first.sessionInfo?.manualName).toBe("FromEnv");
       const until = Date.now() + 10_000;
       while (Date.now() < until && (await status(client)).websocket !== "connected") await Bun.sleep(50);
       stub.closeLiveSocket();
       const all = await frames(stub, 2);
-      expect(all[1].sessionInfo?.sessionLabel).toBeUndefined();
-      expect(await shownLabel(client)).toBe("FromEnv");
+      expect(all[1].sessionInfo).not.toHaveProperty("manualName");
+      expect(await shownManual(client)).toBe("FromEnv");
     });
   }, 40_000);
 
-  test("connect with a label on a connected window renames through the route: no later frame carries it", async () => {
-    const stub = startLabelStub({ stores: true, storedLabel: "old" });
+  test("connect with a name on a connected window renames through the route: no later frame carries it", async () => {
+    const stub = startNameStub({ storedName: "old" });
     await withPlugin(stub, {}, async (client) => {
       await frames(stub, 1);
       const deadline = Date.now() + 15_000;
-      while (Date.now() < deadline && (await shownLabel(client)) !== "old") await Bun.sleep(50);
-      const r: any = await client.callTool({ name: "connect", arguments: { label: "x" } });
+      while (Date.now() < deadline && (await shownManual(client)) !== "old") await Bun.sleep(50);
+      const r: any = await client.callTool({ name: "connect", arguments: { name: "x" } });
       expect(r?.isError, r?.content?.[0]?.text).not.toBe(true);
-      expect(stub.putSeen()?.body, "the server must have the name, not only this window").toEqual({ label: "x" });
+      expect(stub.putSeen()?.body, "the server must have the name, not only this window").toEqual({ name: "x" });
       stub.closeLiveSocket();
       const all = await frames(stub, 2);
-      expect(all[1].sessionInfo?.sessionLabel, "a pending label would undo another window's later rename").toBeUndefined();
-      expect(await shownLabel(client)).toBe("x");
+      expect(all[1].sessionInfo, "a pending name would undo another window's later rename").not.toHaveProperty("manualName");
+      expect(await shownManual(client)).toBe("x");
     });
   }, 40_000);
 
-  test("a rename here is stored by the route: no later frame carries it", async () => {
-    const stub = startLabelStub({ stores: true });
+  test("a rename here is stored by the route: no later frame carries it; a clear sends null", async () => {
+    const stub = startNameStub();
     await withPlugin(stub, {}, async (client) => {
       await frames(stub, 1);
       const deadline = Date.now() + 15_000;
       let result: any = null;
       while (Date.now() < deadline) {
-        result = await client.callTool({ name: "set_session_label", arguments: { label: "Reviewer" } });
+        result = await client.callTool({ name: "rename_session", arguments: { name: "Reviewer" } });
         if (!result?.isError || !/not yet authenticated/.test(result.content?.[0]?.text ?? "")) break;
         await Bun.sleep(200);
       }
       expect(result?.isError).not.toBe(true);
-      expect(await shownLabel(client)).toBe("Reviewer");
+      expect(await shownManual(client)).toBe("Reviewer");
       stub.closeLiveSocket();
       const all = await frames(stub, 2);
-      expect(all[1].sessionInfo?.sessionLabel).toBeUndefined();
-      expect(await shownLabel(client)).toBe("Reviewer");
+      expect(all[1].sessionInfo).not.toHaveProperty("manualName");
+      expect(await shownManual(client)).toBe("Reviewer");
+      const cleared: any = await client.callTool({ name: "rename_session", arguments: { name: "  " } });
+      expect(cleared.content[0].text).toBe('Session name cleared (now "bridge · main").');
+      expect(stub.putSeen()?.body).toEqual({ name: null });
+      expect(await shownManual(client)).toBeNull();
     });
   }, 40_000);
 });
@@ -456,7 +391,7 @@ describe("session details follow a checkout mid-session", () => {
     };
     g("init", "-q", "-b", "feat/one");
     g("commit", "-q", "--allow-empty", "-m", "one");
-    const stub = startLabelStub({ stores: true });
+    const stub = startNameStub();
     const transport = new StdioClientTransport({
       command: "bun",
       args: [SERVER],

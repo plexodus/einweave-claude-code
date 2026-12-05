@@ -3,7 +3,7 @@
  * agent's "Follow the window's name" setting stops it.
  *
  *  - The conversation's transcript names the window; the plugin (real server.ts, the real SessionStart hook) reads
- *    it and `setTitle`s it: `agent_contexts.runtime_title` and the sessions API's `sessionName` (`runtime`) follow.
+ *    it and `setTitle`s it: `agent_contexts.runtime_title` and the sessions API's `name` (`runtime`) follow.
  *  - A manager turns the setting off (PUT /api/agents/:id/session-naming): the stored title is NULLed, the window
  *    stops reading (`readsWindowName` false), and a later rename in the transcript never reaches the server.
  *
@@ -137,7 +137,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-039 D6: the window's name against
   }
   const sessionNamed = async (name: string) => {
     const r = await api("GET", `/api/agents/${seed.agentId}/sessions`);
-    return (r.json?.sessions ?? []).some((s: any) => s.sessionName === name && s.nameSource === "runtime");
+    return (r.json?.sessions ?? []).some((s: any) => s.name === name && s.nameSource === "runtime");
   };
 
   beforeAll(async () => {

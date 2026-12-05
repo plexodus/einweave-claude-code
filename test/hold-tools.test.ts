@@ -40,7 +40,7 @@ function holdApi(over: { holderOnline?: boolean; oldServer?: boolean; channelCou
       return Response.json({
         threads: [
           { thread: { id: T1, title: "Fix the build" }, channel: { id: CH_GENERAL, name: "general" }, hold: { state: "unheld", holder: null }, why: "addressed" },
-          { thread: { id: T2, title: "Review the PR" }, channel: { id: CH_OPS, name: "ops" }, hold: { state: "held", holder: { id: SIB, label: "Bellman · #cd34", name: "Bellman", online: true, parked: false } }, why: "participant" },
+          { thread: { id: T2, title: "Review the PR" }, channel: { id: CH_OPS, name: "ops" }, hold: { state: "held", holder: { id: SIB, name: "Bellman", online: true, parked: false } }, why: "participant" },
           ...(channelTier ? [{ thread: { id: T3, title: "Release notes" }, channel: { id: CH_OPS, name: "ops" }, hold: { state: "unheld", holder: null }, why: "channel", joinRequired: true }] : []),
         ],
         next: over.paged ? "p2" : null,
@@ -50,13 +50,13 @@ function holdApi(over: { holderOnline?: boolean; oldServer?: boolean; channelCou
     }
     if (req.method === "POST" && /^\/api\/threads\/[^/]+\/hold$/.test(url.pathname)) {
       if (body.action === "take" && url.pathname.includes(T2) && body.confirm !== true && over.holderOnline !== false) {
-        return Response.json({ error: "holder_online", holder: { id: SIB, label: "Bellman · #cd34", name: "Bellman", online: true } }, { status: 409 });
+        return Response.json({ error: "holder_online", holder: { id: SIB, name: "Bellman", online: true } }, { status: 409 });
       }
       return Response.json({ threadId: T1, agentId: "agent-1", hold: { state: "held" }, changed: true, moved: 2 });
     }
     if (req.method === "PUT" && url.pathname === "/api/sessions/me/scope") return Response.json({ scope: body });
     if (req.method === "GET" && url.pathname === "/api/agents/agent-1/sessions") {
-      return Response.json({ sessions: [{ id: SIB, label: "Bellman · #cd34", sessionName: "Bellman", kind: "gateway", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [T2] }] });
+      return Response.json({ sessions: [{ id: SIB, name: "Bellman", kind: "gateway", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [T2] }] });
     }
   };
   return { api, calls };
@@ -205,9 +205,9 @@ describe("hold_update is a status, not a turn", () => {
       const before = notices().length;
       const push = (payload: unknown) => { for (const ws of stub.sockets) ws.send(JSON.stringify({ v: 2, type: "hold_update", payload })); };
       const me = (await status(client)).context_id;
-      push({ threadId: T2, agentId: "agent-1", holder: { id: me, label: "me", online: true, parked: false }, via: "take", by: { principalId: "agent-1", sessionId: me } });
+      push({ threadId: T2, agentId: "agent-1", holder: { id: me, name: "me", online: true, parked: false }, via: "take", by: { principalId: "agent-1", sessionId: me } });
       expect(await until(async () => ((await status(client)).holds as string[]).includes(T2), 5_000)).toBe(true);
-      push({ threadId: T1, agentId: "agent-1", holder: { id: SIB, label: "Bellman #cd34", online: true, parked: false }, via: "handover", by: { principalId: "agent-1", sessionId: me } });
+      push({ threadId: T1, agentId: "agent-1", holder: { id: SIB, name: "Bellman", online: true, parked: false }, via: "handover", by: { principalId: "agent-1", sessionId: me } });
       expect(await until(async () => !((await status(client)).holds as string[]).includes(T1), 5_000)).toBe(true);
       expect((await status(client)).holds).toEqual([T2]);
       await Bun.sleep(300);

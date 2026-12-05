@@ -13,7 +13,7 @@ import { PALETTE, senderColor } from './model'
 const SNAP: UiSnapshot = {
   v: 1,
   connection: { state: 'connected', detail: null },
-  session: { agent: 'bellman', label: 'probe', name: 'probe', kind: 'session', scope: { mode: 'none', channelIds: [] } },
+  session: { agent: 'bellman', manualName: 'probe', name: 'probe', kind: 'session', scope: { mode: 'none', channelIds: [] } },
   holds: [{ threadId: 't1', title: 'Fix the build' }],
   waiting: { forYou: 2, channel: 0, more: false, top: [] },
   version: '0.38.0',
@@ -355,9 +355,9 @@ test('/einweave verbs call the plugin\'s own tools and print their answer', asyn
   const { calls, clock } = engine(on, { answer: c => text(`${c.tool} ${JSON.stringify(c.args)}`) })
   await start($, clock)
   expect((await $.command.run({ command: 'einweave', args: 'release 2' })).text).toBe('release {"ref":"2"}')
-  expect((await $.command.run({ command: 'einweave', args: 'rename review bot' })).text).toBe('set_session_label {"label":"review bot"}')
+  expect((await $.command.run({ command: 'einweave', args: 'rename review bot' })).text).toBe('rename_session {"name":"review bot"}')
   expect((await $.command.run({ command: 'einweave', args: 'handover 1 review' })).text).toBe('handover {"ref":"1","to":"review"}')
-  expect(calls.filter(c => c.tool !== 'ui_state').map(c => c.tool)).toEqual(['release', 'set_session_label', 'handover'])
+  expect(calls.filter(c => c.tool !== 'ui_state').map(c => c.tool)).toEqual(['release', 'rename_session', 'handover'])
   expect((await $.command.run({ command: 'einweave', args: 'bogus' })).text).toContain('Unknown: bogus')
 })
 
@@ -502,8 +502,8 @@ test('board Held: rows as the Inbox (#channel Title, N new · last @x · age), R
       { threadId: 't3', title: null },
     ],
     sessions: [
-      { id: 's3', label: 'parked one', online: false },
-      { id: 's2', label: 'live one', online: true },
+      { id: 's3', name: 'parked one', online: false },
+      { id: 's2', name: 'live one', online: true },
     ],
   }
   const { calls, toasts, clock } = engine(on, { polled: HELD, now: NOW })
@@ -590,7 +590,7 @@ test('a window that does not hold the session shows its name, with no field to r
 // RFC-039 D1/D8. Red: the field prefilled with the resolved name, or an unchanged Enter sent → the session would
 // stop following its window; the placeholder not the resolved name → the person cannot see what it is called.
 test('the Session field holds the manual name only: the resolved name is its placeholder, and an unchanged Enter sends nothing', async ($, on) => {
-  const FOLLOWS: UiSnapshot = { ...SNAP, session: { ...SNAP.session, label: null, name: 'bridge · main' } }
+  const FOLLOWS: UiSnapshot = { ...SNAP, session: { ...SNAP.session, manualName: null, name: 'bridge · main' } }
   const { calls, clock } = engine(on, { polled: FOLLOWS })
   await start($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -599,10 +599,10 @@ test('the Session field holds the manual name only: the resolved name is its pla
   await ui.input({ key: 'label', text: '' })
   await ui.input({ key: 'label', text: '  ' })
   await clock.settle()
-  expect(calls.filter(c => c.tool === 'set_session_label')).toEqual([])
+  expect(calls.filter(c => c.tool === 'rename_session')).toEqual([])
   await ui.input({ key: 'label', text: 'review bot' })
   await clock.settle()
-  expect(calls.filter(c => c.tool === 'set_session_label')).toEqual([{ tool: 'set_session_label', args: { label: 'review bot' } }])
+  expect(calls.filter(c => c.tool === 'rename_session')).toEqual([{ tool: 'rename_session', args: { name: 'review bot' } }])
   await ui.unmount()
   // Where it cannot be edited (mobile), the row shows the resolved name.
   const m = await $.ui.mount({ ...PANE, surface: 'mobile' })
@@ -734,7 +734,7 @@ test('the Inbox is the default tab: For you, then Unowned, each with how long it
 })
 
 test('board Unowned: the gateway line says whether unheld work is routed (brand) or waits for a take (amber), then the two notes', async ($, on) => {
-  const GW_DOWN: UiSnapshot = { ...WAITING, gateway: { online: false, label: null } }
+  const GW_DOWN: UiSnapshot = { ...WAITING, gateway: { online: false, name: null } }
   const { clock } = engine(on, { polled: GW_DOWN, now: Date.parse('2026-10-30T10:00:00.000Z') })
   await start($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -747,7 +747,7 @@ test('board Unowned: the gateway line says whether unheld work is routed (brand)
 })
 
 test('board Unowned: an online gateway is named in the brand colour', async ($, on) => {
-  const GW_UP: UiSnapshot = { ...WAITING, gateway: { online: true, label: 'bridge-gw' } }
+  const GW_UP: UiSnapshot = { ...WAITING, gateway: { online: true, name: 'bridge-gw' } }
   const { clock } = engine(on, { polled: GW_UP, now: Date.parse('2026-10-30T10:00:00.000Z') })
   await start($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -1080,7 +1080,7 @@ const CHANNELS = {
     { id: CH_BARE, name: 'misc', role: 'owner', following: false },
   ],
 }
-const holder = (label: string, online: boolean, parked = false) => ({ id: `s-${label}`, label, online, parked })
+const holder = (name: string, online: boolean, parked = false) => ({ id: `s-${name}`, name, online, parked })
 const OPS_THREADS = {
   channel_id: CH_OPS,
   threads: [
@@ -1371,9 +1371,9 @@ test('a held thread tab, docked: Hand over opens the picker in place of the post
     ...WAITING,
     holds: [{ threadId: T_OLD, title: 'Older ask', channel: 'ops', quietSince: null, unseenByModel: 0, lastBy: null }],
     sessions: [
-      { id: 'on1', label: 'live one', online: true },
-      { id: 'on2', label: 'live two', online: true },
-      ...[1, 2, 3, 4, 5].map(n => ({ id: `off${n}`, label: `closed ${n}`, online: false })),
+      { id: 'on1', name: 'live one', online: true },
+      { id: 'on2', name: 'live two', online: true },
+      ...[1, 2, 3, 4, 5].map(n => ({ id: `off${n}`, name: `closed ${n}`, online: false })),
     ],
   }
   const { clock } = engine(on, { polled: HELD, answer: c => (c.tool === 'ui_thread' ? text(JSON.stringify(THREAD_A)) : undefined) })
@@ -2370,7 +2370,7 @@ test('Inbox search: filters alone say "newest first" (what the server did) and o
 test('the Hand over picker reads the windows anew as it opens and draws from that list, needs you first', async ($, on) => {
   const NOW = Date.parse('2026-11-05T12:00:00.000Z')
   const at = (ms: number) => new Date(NOW - ms).toISOString()
-  const win = (id: string, over: Record<string, unknown>) => ({ id, label: `label ${id}`, online: true, name: null, folder: null, branch: null, activity: null, holds: { title: null, count: 0 }, ...over })
+  const win = (id: string, over: Record<string, unknown>) => ({ id, tag: `#${id}`, online: true, name: null, folder: null, branch: null, activity: null, holds: { title: null, count: 0 }, ...over })
   const HELD: UiSnapshot = {
     ...SNAP,
     modSocket: '/tmp/ew/m1.sock',
@@ -2423,7 +2423,7 @@ const heldOf = (id: string, title: string) => ({ threadId: id, title, channel: '
 const handSnap = (): UiSnapshot => ({
   ...SNAP,
   holds: [heldOf(HO_A, 'First'), heldOf(HO_B, 'Bugs'), heldOf(HO_C, 'Third')],
-  sessions: [{ id: 's2', label: 'Bellman #ab12', online: true, name: null, folder: 'bridge', branch: 'main', activity: null, holds: { title: null, count: 0 } }],
+  sessions: [{ id: 's2', tag: '#ab12', online: true, name: null, folder: 'bridge', branch: 'main', activity: null, holds: { title: null, count: 0 } }],
 })
 const recKeys = async (ui: { findAll: (q: { type: 'Button' }) => Promise<{ key?: string }[]> }) =>
   (await ui.findAll({ type: 'Button' })).map(b => b.key).filter((k): k is string => !!k && k.startsWith('mark:'))

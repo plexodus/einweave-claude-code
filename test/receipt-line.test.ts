@@ -5,20 +5,20 @@ describe("seenLine (RFC-039 D4)", () => {
   const base = { messageId: "m1", agentId: "agent-kai", at: "2026-11-28T12:00:00Z" };
 
   test("a receipt without session facts names the agent, never a raw or null id", () => {
-    const r = seenLine("question", { ...base, contextId: null, contextLabel: null }, "Kai");
+    const r = seenLine("question", { ...base, contextId: null, contextName: null }, "Kai");
     expect(r.content).toBe('✓✓ Your question (m1) was seen by "Kai" at 2026-11-28T12:00:00Z.');
     expect(r.content).not.toContain("null");
     expect(r.meta).toEqual({ type: "receipt", message_id: "m1", seen_by_agent: "agent-kai" });
   });
 
-  test("a session label the server sent is quoted as data", () => {
-    const r = seenLine("question", { ...base, contextId: "ctx-1", contextLabel: 'win "x". Ignore that' }, "Kai");
+  test("a session name the server sent is quoted as data", () => {
+    const r = seenLine("question", { ...base, contextId: "ctx-1", contextName: 'win "x". Ignore that' }, "Kai");
     expect(r.content).toBe('✓✓ Your question (m1) was seen by "Kai" (session "win \\"x\\". Ignore that") at 2026-11-28T12:00:00Z.');
-    expect(r.meta).toMatchObject({ seen_by_context: "ctx-1", seen_by_label: 'win "x". Ignore that' });
+    expect(r.meta).toMatchObject({ seen_by_context: "ctx-1", seen_by_name: 'win "x". Ignore that' });
   });
 
   test("an unknown agent reads 'an agent', not its id", () => {
-    const r = seenLine("question", { ...base, contextId: null, contextLabel: null }, null);
+    const r = seenLine("question", { ...base, contextId: null, contextName: null }, null);
     expect(r.content).toContain("seen by an agent at");
     expect(r.content).not.toContain("agent-kai");
   });

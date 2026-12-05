@@ -307,9 +307,9 @@ describe("connect-on-demand: connect/disconnect tools", () => {
     }
   }, 30_000);
 
-  test("connect tool applies label", async () => {
+  test("connect tool applies a name (sent as manualName)", async () => {
     const key = "10000000-0000-0000-0000-000000000002";
-    const dir = mkdtempSync(join(tmpdir(), "cod-tool-label-"));
+    const dir = mkdtempSync(join(tmpdir(), "cod-tool-name-"));
     const stub = startToolStub();
     const transport = new StdioClientTransport({
       command: "bun",
@@ -321,14 +321,14 @@ describe("connect-on-demand: connect/disconnect tools", () => {
       await client.connect(transport);
       await Bun.sleep(SESSION_KEY_SETTLE_MS);
 
-      const result = await client.callTool({ name: "connect", arguments: { label: "Reviewer" } });
+      const result = await client.callTool({ name: "connect", arguments: { name: "Reviewer" } });
       expect(result?.isError).not.toBe(true);
 
       const deadline = Date.now() + 15_000;
       while (Date.now() < deadline && !stub.authFrame()) await Bun.sleep(50);
       const frame = stub.authFrame();
       expect(frame?.type).toBe("auth");
-      expect(frame?.sessionInfo?.sessionLabel).toBe("Reviewer");
+      expect(frame?.sessionInfo?.manualName).toBe("Reviewer");
     } finally {
       await client.close().catch(() => {});
       stub.stop();
@@ -594,7 +594,7 @@ describe("connect-on-demand: Finding 2 — pre-settle connect/disconnect intent"
  * read_messages, the work-item tools, …)
  * must refuse with a DISTINCT hint depending on WHY they can't proceed:
  * unconfigured (no EINWEAVE_API_URL) vs. configured-but-idle
- * (wantConnected === false). `connect`/`disconnect`/`set_session_label` stay
+ * (wantConnected === false). `connect`/`disconnect`/`rename_session` stay
  * ungated — `list_channels` stands in for all 9 here since they share one
  * helper called identically at the top of each case (see server.ts).
  *
@@ -776,7 +776,7 @@ describe("connect-on-demand: REST tool guard", () => {
  * when unconfigured or idle, since that snapshot is precisely how a session
  * (or the /einweave:status skill) tells those two states apart. Returns text
  * containing a JSON object: `{ ...connectionStatus(), wantConnected,
- * configured, label }`.
+ * configured, name, manualName }`.
  */
 describe("connect-on-demand: status tool", () => {
   test("status works unconfigured", async () => {

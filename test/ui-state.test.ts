@@ -27,15 +27,15 @@ const INPUTS: UiInputs = {
   stateText: "connected",
   holder: null,
   agent: "bellman",
-  label: "probe",
+  manualName: "probe",
   name: "probe",
   kind: "session",
   scope: { mode: "none" },
   holds: ["t1"],
   held: new Map<string, HeldInfo>([["t1", { title: "Fix the build", channel: "dev", quietSince: "2026-11-03T10:00:00.000Z", unseenByModel: 2, lastBy: "@kevin" }]]),
-  sessions: [{ id: "s2", label: "other", online: true, name: null, folder: "bridge", branch: "main", activity: { state: "idle" as const, since: "2026-11-05T10:00:00.000Z" }, holds: { title: null, count: 0 } }],
+  sessions: [{ id: "s2", tag: "#e5f6", online: true, name: null, folder: "bridge", branch: "main", activity: { state: "idle" as const, since: "2026-11-05T10:00:00.000Z" }, holds: { title: null, count: 0 } }],
   waiting: { forYou: 2, channel: 0, more: false, top: [] },
-  gateway: { online: true, label: "bridge-gw" },
+  gateway: { online: true, name: "bridge-gw" },
   version: "0.38.0",
   staleSince: null,
 };
@@ -44,11 +44,11 @@ describe("buildUiState", () => {
   test("connected: everything the session knows", () => {
     const s = buildUiState(INPUTS);
     expect(s.connection).toEqual({ state: "connected", detail: null });
-    expect(s.session).toEqual({ agent: "bellman", label: "probe", name: "probe", kind: "session", scope: { mode: "none" } });
+    expect(s.session).toEqual({ agent: "bellman", manualName: "probe", name: "probe", kind: "session", scope: { mode: "none" } });
     expect(s.holds).toEqual([{ threadId: "t1", title: "Fix the build", channel: "dev", quietSince: "2026-11-03T10:00:00.000Z", unseenByModel: 2, lastBy: "@kevin" }]);
-    expect(s.sessions).toEqual([{ id: "s2", label: "other", online: true, name: null, folder: "bridge", branch: "main", activity: { state: "idle" as const, since: "2026-11-05T10:00:00.000Z" }, holds: { title: null, count: 0 } }]);
+    expect(s.sessions).toEqual([{ id: "s2", tag: "#e5f6", online: true, name: null, folder: "bridge", branch: "main", activity: { state: "idle" as const, since: "2026-11-05T10:00:00.000Z" }, holds: { title: null, count: 0 } }]);
     expect(s.waiting?.forYou).toBe(2);
-    expect(s.gateway).toEqual({ online: true, label: "bridge-gw" });
+    expect(s.gateway).toEqual({ online: true, name: "bridge-gw" });
   });
 
   test("modSocket: the mod server's socket path when open, null when not (the mod then reads over MCP)", () => {
@@ -187,7 +187,7 @@ describe("UiWatch", () => {
     const off = w.subscribe((rev) => seen.push(rev));
     w.set(buildUiState(INPUTS));
     off();
-    w.set(buildUiState({ ...INPUTS, label: "renamed" }));
+    w.set(buildUiState({ ...INPUTS, manualName: "renamed" }));
     expect(seen).toEqual([1]);
     expect(w.subscribers()).toBe(0);
   });
@@ -373,11 +373,11 @@ describe("ui/ctl-watch.ts (the relay the mod starts)", () => {
       }
     };
     await read(1);
-    w.set(buildUiState({ ...INPUTS, label: "renamed" }));
+    w.set(buildUiState({ ...INPUTS, manualName: "renamed" }));
     await read(2);
     const lines = out.split("\n").filter(Boolean).map((l) => JSON.parse(l));
     expect(lines.map((l) => l.rev)).toEqual([1, 2]);
-    expect(lines[1].state.session.label).toBe("renamed");
+    expect(lines[1].state.session.manualName).toBe("renamed");
     server.stop();
     expect(await proc.exited).toBe(0);
   });

@@ -129,9 +129,9 @@ declare const WIRE: {
         clientName?: string | undefined;
         hostName?: string | undefined;
         sessionLabel?: string | undefined;
+        manualName?: string | null | undefined;
         sessionKey?: string | undefined;
         softwareId?: string | undefined;
-        sessionTitle?: string | null | undefined;
         runtimeVersion?: string | undefined;
     };
     sessionDetails: {
@@ -177,9 +177,9 @@ declare const WIRE: {
             clientName?: string | undefined;
             hostName?: string | undefined;
             sessionLabel?: string | undefined;
+            manualName?: string | null | undefined;
             sessionKey?: string | undefined;
             softwareId?: string | undefined;
-            sessionTitle?: string | null | undefined;
             runtimeVersion?: string | undefined;
         } | undefined;
         dpop?: unknown;
@@ -214,7 +214,6 @@ declare const WIRE: {
             advice: string;
         } | undefined;
         label?: string | null | undefined;
-        name?: string | undefined;
         naming?: {
             nameFollowsRuntime: boolean;
             runtimeNameFollowsCheckout: boolean;
@@ -232,6 +231,7 @@ declare const WIRE: {
         notCarried?: string[] | undefined;
         kind: "gateway" | "session" | "observer";
         handle: string | null;
+        name: string;
         agentId: string;
         agentName: string;
         contextId: string;
@@ -239,6 +239,7 @@ declare const WIRE: {
             mode: "all" | "channels" | "none";
             channelIds: string[];
         };
+        nameSource: string;
         holds: string[];
         protocol: number;
         capabilities: string[];
@@ -252,10 +253,10 @@ declare const WIRE: {
         threadId: string;
         agentId: string;
         holder: {
-            name?: string | null | undefined;
-            label: string | null;
+            label?: string | null | undefined;
             parked: boolean;
             id: string | null;
+            name: string | null;
             online: boolean;
         } | null;
         via: "reply" | "start" | "take" | "handover" | "release" | "settled" | "access_lost" | "grant_end" | "unassigned" | "replaced" | "carry" | "lease";
@@ -415,14 +416,14 @@ declare const WIRE: {
         in_ms?: number | undefined;
     };
     receipt: {
-        contextName?: string | null | undefined;
+        contextLabel?: string | null | undefined;
         firstSeen?: boolean | undefined;
         at: string;
         state: "sent" | "seen";
         agentId: string;
         contextId: string | null;
         messageId: string;
-        contextLabel: string | null;
+        contextName: string | null;
     };
     session_naming: {
         naming: {

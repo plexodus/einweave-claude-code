@@ -49,7 +49,7 @@ export interface CloseOutcome {
      */
     remedy?: string;
     /**
-     * `gateway-in-use` (the holder's label), `gateway-taken-over` (the TAKER's label) and
+     * `gateway-in-use` (the holder's `name · #tag`), `gateway-taken-over` (the TAKER's) and
      * `kind-not-allowed` (the refused kind) and `protocol-unsupported` (`server speaks v2, client sent v9`): the text after the reason's first ": ", verbatim.
      */
     detail?: string;
