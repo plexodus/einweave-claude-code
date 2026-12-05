@@ -77,10 +77,10 @@ export type SessionStatus = {
     /** RFC-028: what the server stored for this connection, its scope, and the threads it holds. */
     connectionKind?: ConnectionKind;
     scope?: AuthenticatedPayload["scope"];
-    /** The label this session chose, as stored on its grant; null = derived. Absent from an older server. */
-    label?: string | null;
-    /** RFC-039 D1: this session's resolved name (manual, runtime title or derived), without the `#id`. Absent from an older server. */
+    /** RFC-039 D1: this session's resolved name (manual, runtime title or derived), without a tag (`sessionTag(contextId)`). */
     name?: string;
+    /** Where `name` came from: `manual` (a person named it: `name` IS the manual name; adopt it), `runtime` or `derived`. */
+    nameSource?: string;
     /** RFC-039 D2: the agent's naming settings, as this socket's server read them. Absent from an older server. */
     naming?: SessionNaming;
     holds?: string[];

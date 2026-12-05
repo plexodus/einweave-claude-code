@@ -350,9 +350,8 @@ export interface SendBody {
 /** A session as a hold shows it (RFC-028 D3/D4). `parked`: not online and past the 120 s grace — nobody is there. */
 export interface HoldHolder {
     id: string;
-    label: string | null;
-    /** RFC-039: the holding session's resolved name (no `#id`); show it, never parse `label`. Null/absent from an older server. */
-    name?: string | null;
+    /** RFC-039: the holding session's resolved name, without a tag; compose one with `sessionTag(id)`. Null = none to show. */
+    name: string | null;
     online: boolean;
     parked?: boolean;
 }
@@ -477,13 +476,18 @@ export interface AgentSessionDetails {
 /** One session of an agent (`GET /api/agents/:id/sessions`, RFC-028 D8). */
 export interface AgentSession {
     id: string;
-    label: string | null;
-    /** The session's NAME: a person sets it (a rename); null = none. Absent from an older server. */
-    name?: string | null;
+    /**
+     * RFC-039: the session's resolved name (its manual name, else its runtime's title, else derived from its details),
+     * without a tag: compose one with `sessionTag(id)`. Null = none to show.
+     */
+    name: string | null;
+    /** Where `name` came from: `manual` (a person named it: `name` IS the manual name), `runtime` or `derived`. */
+    nameSource: string | null;
+    /** RFC-039 D3: its runtime's window title (null = none, or the agent does not follow it). */
+    runtimeTitle?: string | null;
     /**
      * The session's DETAILS, reported by its client and kept current (`session.setDetails`). Lay a
-     * session out from `name` + `details`, never by splitting `label`. Null = not reported; absent
-     * from an older server.
+     * session out from `name` + `details`. Null = not reported; absent from an older server.
      */
     details?: AgentSessionDetails;
     /** null: it has not connected since kinds existed. */
@@ -614,7 +618,10 @@ export interface PresenceList {
 }
 export interface ContextSummary {
     id: string;
-    label?: string | null;
+    /** RFC-039: the session's resolved name, without a tag (`sessionTag(id)`). */
+    name: string | null;
+    /** `manual` | `runtime` | `derived`. */
+    nameSource: string | null;
     state: string;
     lastHeartbeatAt?: string;
     clientVersion?: string | null;
@@ -1309,8 +1316,14 @@ export declare function createApi(rt: Runtime, client: AgentClient): {
         sessions: (agentId: string) => Promise<{
             sessions: AgentSession[];
         }>;
-        setContextLabel: (agentId: string, contextId: string, label: string) => Promise<{
-            label?: string;
+        /**
+         * RFC-039: set this session's manual name (`/einweave:rename`); `null` (or a name with nothing usable in it)
+         * clears it and the name is resolved again (runtime title, else derived). Answers the resolved name and its
+         * source. Self only: the session's own token (403 for a sibling session).
+         */
+        setManualName: (agentId: string, contextId: string, name: string | null) => Promise<{
+            name: string;
+            nameSource: string;
         }>;
     };
     me: {
