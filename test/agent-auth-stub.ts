@@ -103,6 +103,8 @@ export interface StubOptions {
   naming?: { nameFollowsRuntime: boolean; runtimeNameFollowsCheckout: boolean };
   /** RFC-039 D8: the resolved name `authenticated` says (`name`); absent = an older server. */
   sessionName?: string;
+  /** Where `sessionName` came from (`nameSource`); default `derived`. */
+  sessionNameSource?: "manual" | "runtime" | "derived";
   /** The `error_description` `tooOldMints` answers with. Default: a `client_too_old:` one WITH a `>= x.y.z`; set to a `client_blocked:` one (which names none) to test the no-minimum fallback. */
   tooOldReason?: string;
 }
@@ -808,7 +810,7 @@ export function startAuthStub(opts: StubOptions = {}) {
           }
           ws.data.session = a.session;
           const s = core.sessions.get(a.session)!;
-          ws.send(JSON.stringify({ v: 2, type: "authenticated", payload: { agentId: "agent-1", agentName: "Agent", contextId: s.key, kind: f.kind, scope: f.scope ? { mode: f.scope.mode, channelIds: f.scope.channelIds ?? [] } : { mode: "all", channelIds: [] }, holds: opts.holds ?? [], ...(opts.sessionName !== undefined ? { name: opts.sessionName } : {}), ...(opts.naming ? { naming: opts.naming, capabilities: ["session_names"] } : {}) } }));
+          ws.send(JSON.stringify({ v: 2, type: "authenticated", payload: { agentId: "agent-1", agentName: "Agent", contextId: s.key, kind: f.kind, scope: f.scope ? { mode: f.scope.mode, channelIds: f.scope.channelIds ?? [] } : { mode: "all", channelIds: [] }, holds: opts.holds ?? [], ...(opts.sessionName !== undefined ? { name: opts.sessionName, nameSource: opts.sessionNameSource ?? "derived" } : {}), ...(opts.naming ? { naming: opts.naming, capabilities: ["session_names"] } : {}) } }));
         } else if (f.type === "session_title") {
           core.stats.titles.push({ title: f.title, source: f.source });
         } else if (f.type === "title_drift") {
@@ -841,7 +843,7 @@ export function startAuthStub(opts: StubOptions = {}) {
       for (const ws of core.sockets) {
         const s = core.sessions.get((ws as any).data.session);
         if (!s) continue;
-        const payload = { event: "updated", agentId: "agent-1", contextId: s.key, label: `Agent · #${s.key.slice(-4)}`, name, nameSource, timestamp: new Date().toISOString() };
+        const payload = { event: "updated", agentId: "agent-1", contextId: s.key, name, nameSource, timestamp: new Date().toISOString() };
         (ws as any).send(JSON.stringify({ v: 2, type: "agent_context", payload }));
       }
     },

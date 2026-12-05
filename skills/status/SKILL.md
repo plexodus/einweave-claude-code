@@ -22,7 +22,7 @@ Arguments passed: `$ARGUMENTS`
 configured-but-idle, or connected, which decides everything else below.
 
 It returns `{ configured, wantConnected, websocket, receiving_messages,
-agent, context_id, kind, scope, holds, threads_that_need_someone, delivery, auth, label }` (`auth` = the sign-in:
+agent, context_id, kind, scope, holds, threads_that_need_someone, delivery, auth, name, manualName }` (`auth` = the sign-in:
 profile, credential, installation, `key_storage`, `key_thumbprint`, `problem`).
 
 ### 1. Unconfigured (`configured: false`)
@@ -51,7 +51,7 @@ Report the snapshot itself:
   authenticated).
 - Agent identity (`agent`), this session's context id (`context_id`), and its
   name: `name` is what others see (a manual name, the window's name, or the derived one);
-  `label` is the manual name, null when none was set by hand.
+  `manualName` is the manual name, null when none was set by hand.
 - Session names (`naming`): `nameFollowsRuntime` — the session follows the window's name
   (`readsWindowName` says whether this window is reading it now); the setting lives in
   einweave (the agent's settings → Session names). Omit when `naming` is null (not connected yet, or an older server).

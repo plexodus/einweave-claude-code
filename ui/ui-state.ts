@@ -32,7 +32,7 @@ export interface UiWaiting {
 export interface UiGateway {
   online: boolean;
   /** The gateway session's name; null when none is online. */
-  label: string | null;
+  name: string | null;
 }
 
 export interface UiHeld {
@@ -51,11 +51,12 @@ export interface UiHeld {
 /** Another session of this agent, a Hand over target (observers excluded). */
 export interface UiSession {
   id: string;
-  label: string;
+  /** Its short tag (`sessionTag(id)`, composed here: the mod imports nothing). */
+  tag: string;
   online: boolean;
-  /** Its own name (a rename); null = derived. */
+  /** RFC-039: its resolved name (manual, window title or derived); null = none to show. */
   name: string | null;
-  /** Where it works and on what branch (the label's parts); null = not reported. */
+  /** Where it works and on what branch; null = not reported. */
   folder: string | null;
   branch: string | null;
   /** What its model is doing and since when; null while offline or when its client reports none. */
@@ -76,8 +77,8 @@ export interface HeldInfo {
 export interface UiState {
   v: 1;
   connection: { state: UiConnection; detail: string | null };
-  /** `label`: the manual name (what a rename typed; null = none). RFC-039 D8 `name`: the resolved one, shown. */
-  session: { agent: string | null; label: string | null; name: string | null; kind: string | null; scope: unknown };
+  /** RFC-039: `manualName` is what a person typed (null = none); `name` is the resolved one, shown. */
+  session: { agent: string | null; manualName: string | null; name: string | null; kind: string | null; scope: unknown };
   /** Threads this session holds, newest activity first; one the list has not caught up with last, its fields null. */
   holds: UiHeld[];
   /** This agent's other sessions, online first; null until read. */
@@ -106,7 +107,7 @@ export interface UiInputs {
   /** The process that has this session when superseded or standing by, as far as it is known. */
   holder: { pid: number; termProgram?: string; tty?: string } | null;
   agent: string | null;
-  label: string | null;
+  manualName: string | null;
   name: string | null;
   kind: string | null;
   scope: unknown;
@@ -142,7 +143,7 @@ export function buildUiState(i: UiInputs): UiState {
   return {
     v: 1,
     connection: { state, detail },
-    session: { agent: i.agent, label: i.label, name: i.name, kind: i.kind, scope: i.authenticated ? (i.scope ?? null) : null },
+    session: { agent: i.agent, manualName: i.manualName, name: i.name, kind: i.kind, scope: i.authenticated ? (i.scope ?? null) : null },
     holds: i.authenticated ? heldRows(i.holds, i.held) : [],
     sessions: i.authenticated ? i.sessions : null,
     waiting: i.authenticated ? i.waiting : null,

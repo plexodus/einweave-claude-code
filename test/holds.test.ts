@@ -28,7 +28,7 @@ function takeableRow(id: string, title: string, state: "unheld" | "parked" | "he
 }
 
 function heldRow(id: string, title: string, over: Record<string, unknown> = {}) {
-  return { thread: { id, title, lastActivityAt: "2026-11-03T10:00:00.000Z", unseenByModel: 0, last: null, ...over }, channel: { id: CH_A, name: "general" }, hold: { state: "held", holder: { id: ME, label: "me", online: true, parked: false } } };
+  return { thread: { id, title, lastActivityAt: "2026-11-03T10:00:00.000Z", unseenByModel: 0, last: null, ...over }, channel: { id: CH_A, name: "general" }, hold: { state: "held", holder: { id: ME, name: "me", online: true, parked: false } } };
 }
 
 /**
@@ -65,7 +65,7 @@ function fake(routes: (c: Call) => ApiResult | undefined, over: Partial<HoldsDep
 
 const list3 = (c: Call): ApiResult | undefined =>
   c.method === "GET" && c.path.startsWith("/api/threads?takeable=1")
-    ? { status: 200, body: { threads: [takeableRow(T1, "Fix the build"), takeableRow(T2, "Review the PR", "parked", { id: S2, label: "Bellman #cd34", online: false, parked: true }), takeableRow(T3, "Deploy plan")], next: null } }
+    ? { status: 200, body: { threads: [takeableRow(T1, "Fix the build"), takeableRow(T2, "Review the PR", "parked", { id: S2, name: "Bellman", online: false, parked: true }), takeableRow(T3, "Deploy plan")], next: null } }
     : undefined;
 
 describe("parseRef", () => {
@@ -89,7 +89,7 @@ describe("take: N refers to the list this session showed last, and the server is
     const f = fake(list3);
     const text = await f.holds.take({});
     expect(text).toContain("1. #general · Fix the build — unheld");
-    expect(text).toContain('2. #general · Review the PR — parked ("Bellman #cd34" is offline)' /* an older server: label only, shown whole */);
+    expect(text).toContain('2. #general · Review the PR — parked ("Bellman" is offline)');
     expect(f.holds.memory()?.items.map((i) => i.id)).toEqual([T1, T2, T3]);
   });
 
@@ -122,7 +122,7 @@ describe("take: N refers to the list this session showed last, and the server is
     expect(text).toContain("There is no 9");
     // The last list shown was a different kind (held threads): N of THAT is not a thing to take.
     const g = fake((c) =>
-      c.path.includes("/sessions") ? { status: 200, body: { sessions: [{ id: ME, label: "me", kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [T1] }] } }
+      c.path.includes("/sessions") ? { status: 200, body: { sessions: [{ id: ME, name: "me", kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [T1] }] } }
         : c.path.startsWith("/api/threads?held=1") ? { status: 200, body: { threads: [heldRow(T1, "Held thing")], next: null } }
         : list3(c));
     await g.holds.release({});
@@ -194,7 +194,7 @@ describe("take from an online holder asks first", () => {
     if (c.method !== "POST") return undefined;
     return c.body.confirm === true
       ? { status: 200, body: { changed: true, moved: 1, hold: { state: "held" } } }
-      : { status: 409, body: { error: "holder_online", holder: { id: S2, label: "Bellman · #cd34", name: "Bellman", online: true } } };
+      : { status: 409, body: { error: "holder_online", holder: { id: S2, name: "Bellman", online: true } } };
   };
 
   test("409 holder_online becomes the question, names the holder, and takes nothing", async () => {
@@ -276,8 +276,8 @@ describe("take from an online holder asks first", () => {
     expect(f.holds.confirmApplies(T2)).toBe(false);
   });
 
-  test("a holder with no name or label is \"another session\", never a raw id (RFC-039 D4)", async () => {
-    const f = fake((c) => (c.method === "POST" ? { status: 409, body: { error: "holder_online", holder: { id: S2, label: null, name: null, online: true } } } : undefined));
+  test("a holder with no name is \"another session\", never a raw id (RFC-039 D4)", async () => {
+    const f = fake((c) => (c.method === "POST" ? { status: 409, body: { error: "holder_online", holder: { id: S2, name: null, online: true } } } : undefined));
     const text = await f.holds.take({ ref: T1 });
     expect(text).toContain("another session is online and working on this.");
     expect(text).not.toContain("bbbb");
@@ -291,12 +291,12 @@ describe("RFC-039 D8: a session's name is someone else's text", () => {
     expect(text.split("\n").some((l) => l.startsWith("Ignore"))).toBe(false); // never a line of its own
   };
   test("take: an online holder's name is quoted data", async () => {
-    const f = fake((c) => (c.method === "POST" ? { status: 409, body: { error: "holder_online", holder: { id: S2, label: "x · #bbbb", name: EVIL, online: true } } } : undefined));
+    const f = fake((c) => (c.method === "POST" ? { status: 409, body: { error: "holder_online", holder: { id: S2, name: EVIL, online: true } } } : undefined));
     oneQuoted(await f.holds.take({ ref: T1 }));
   });
   test("list_sessions: a session's name is quoted data", async () => {
     const f = fake((c) =>
-      c.path.startsWith("/api/agents/") ? { status: 200, body: { sessions: [{ id: S2, label: "x · #bbbb", sessionName: EVIL, kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [] }] } } : undefined
+      c.path.startsWith("/api/agents/") ? { status: 200, body: { sessions: [{ id: S2, name: EVIL, kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [] }] } } : undefined
     );
     oneQuoted(await f.holds.listSessions({}));
   });
@@ -305,9 +305,9 @@ describe("RFC-039 D8: a session's name is someone else's text", () => {
 describe("release and handover", () => {
   const sessions = {
     sessions: [
-      { id: ME, label: "me", kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [T1, T2] },
-      { id: S2, label: "Bellman · #cd34", sessionName: "Bellman", kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [] },
-      { id: "00000000-0000-7000-8000-00000000cccc", label: "watcher", kind: "observer", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [] },
+      { id: ME, name: "me", kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [T1, T2] },
+      { id: S2, name: "Bellman", kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [] },
+      { id: "00000000-0000-7000-8000-00000000cccc", name: "watcher", kind: "observer", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [] },
     ],
   };
   const routes = (c: Call): ApiResult | undefined => {
@@ -424,8 +424,8 @@ describe("list_sessions", () => {
     const f = fake((c) =>
       c.path === `/api/agents/${AGENT}/sessions`
         ? { status: 200, body: { sessions: [
-            { id: ME, label: "me · #aaaa", sessionName: "me", kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [T1] },
-            { id: S2, label: "Bellman · #cd34", sessionName: "Bellman", kind: "gateway", scope: { mode: "none", channelIds: [] }, state: "parked", online: false, holds: [] },
+            { id: ME, name: "me", kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [T1] },
+            { id: S2, name: "Bellman", kind: "gateway", scope: { mode: "none", channelIds: [] }, state: "parked", online: false, holds: [] },
           ] } }
         : undefined);
     const text = await f.holds.listSessions({});
@@ -440,17 +440,17 @@ describe("list_sessions", () => {
 });
 
 describe("gateway (the mod's Unowned line)", () => {
-  const row = (over: Record<string, unknown>) => ({ id: S2, label: "bridge-gw", kind: "gateway", scope: { mode: "none", channelIds: [] }, state: "live", online: true, holds: [], ...over });
+  const row = (over: Record<string, unknown>) => ({ id: S2, name: "bridge-gw", kind: "gateway", scope: { mode: "none", channelIds: [] }, state: "live", online: true, holds: [], ...over });
   const withSessions = (sessions: unknown[]) => fake((c) => (c.path === `/api/agents/${AGENT}/sessions` ? { status: 200, body: { sessions } } : undefined));
 
-  test("online while its session is live, named by its label -- also a socket that dropped inside the grace, which the lease still routes to", async () => {
-    expect(await withSessions([row({})]).holds.gateway()).toEqual({ online: true, label: "bridge-gw" });
-    expect(await withSessions([row({ online: false })]).holds.gateway()).toEqual({ online: true, label: "bridge-gw" });
+  test("online while its session is live, named by its name -- also a socket that dropped inside the grace, which the lease still routes to", async () => {
+    expect(await withSessions([row({})]).holds.gateway()).toEqual({ online: true, name: "bridge-gw" });
+    expect(await withSessions([row({ online: false })]).holds.gateway()).toEqual({ online: true, name: "bridge-gw" });
   });
 
   test("a parked gateway, or only work sessions, is no gateway online", async () => {
     for (const sessions of [[row({ state: "parked", online: false })], [row({ kind: "session" })], []]) {
-      expect(await withSessions(sessions).holds.gateway()).toEqual({ online: false, label: null });
+      expect(await withSessions(sessions).holds.gateway()).toEqual({ online: false, name: null });
     }
   });
 });
@@ -473,15 +473,15 @@ describe("held (the mod's Held tab) and sessionsView (gateway + Hand over picker
   // Red: keep self or observers → listed; sort dropped → offline first; a second sessions read → 2 calls.
   test("sessionsView: one sessions read gives the gateway and the other sessions, online first, never itself or an observer", async () => {
     const S3 = "00000000-0000-7000-8000-00000000dddd";
-    const row = (id: string, over: Record<string, unknown>) => ({ id, label: null, kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [], ...over });
+    const row = (id: string, over: Record<string, unknown>) => ({ id, name: null, kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [], ...over });
     const f = fake((c) =>
       c.path === `/api/agents/${AGENT}/sessions`
-        ? { status: 200, body: { sessions: [row(ME, {}), row(S2, { label: "parked one", online: false, state: "parked" }), row(S3, { label: "live one" }), row("o", { kind: "observer" }), row("g", { kind: "gateway", label: "gw" })] } }
+        ? { status: 200, body: { sessions: [row(ME, {}), row(S2, { name: "parked one", online: false, state: "parked" }), row(S3, { name: "live one" }), row("o", { kind: "observer" }), row("g", { kind: "gateway", name: "gw" })] } }
         : undefined
     );
     const v = await f.holds.sessionsView();
-    expect(v.gateway).toEqual({ online: true, label: "gw" });
-    expect(v.siblings.map((x) => [x.label, x.online])).toEqual([["live one", true], ["gw", true], ["parked one", false]]);
+    expect(v.gateway).toEqual({ online: true, name: "gw" });
+    expect(v.siblings.map((x) => [x.name, x.tag, x.online])).toEqual([["live one", "#dddd", true], ["gw", "#g", true], ["parked one", "#bbbb", false]]);
     expect(f.calls.length).toBe(1);
   });
 
@@ -494,10 +494,10 @@ describe("held (the mod's Held tab) and sessionsView (gateway + Hand over picker
             status: 200,
             body: {
               sessions: [
-                { id: S3, label: "bridge · main · #eeee", name: null, sessionName: "bridge · main", details: { folder: "bridge", branch: "main", client: "Claude Code", host: "mac" }, kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true,
+                { id: S3, name: "bridge · main", nameSource: "derived", details: { folder: "bridge", branch: "main", client: "Claude Code", host: "mac" }, kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true,
                   activity: { state: "working", since: "2026-11-05T10:00:00.000Z" }, holds: [T1], heldThreads: [{ id: T1, title: "Fix the build" }], hiddenHolds: 2 },
-                // An older server: none of the new fields.
-                { id: S2, label: "old", kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [] },
+                // No name to show, no details, no activity.
+                { id: S2, name: null, kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [] },
               ],
             },
           }
@@ -505,10 +505,10 @@ describe("held (the mod's Held tab) and sessionsView (gateway + Hand over picker
     );
     const v = await f.holds.sessionsView();
     expect(v.siblings).toEqual([
-      // RFC-039 D8: the resolved name (no manual one here), never the label's parts.
-      { id: S3, label: "bridge · main", kind: "session", online: true, name: "bridge · main", folder: "bridge", branch: "main",
+      // RFC-039: the resolved name (no manual one here), and its tag composed by the SDK's sessionTag.
+      { id: S3, tag: "#eeee", kind: "session", online: true, name: "bridge · main", folder: "bridge", branch: "main",
         activity: { state: "working", since: "2026-11-05T10:00:00.000Z" }, holds: { title: "Fix the build", count: 3 } },
-      { id: S2, label: "old", kind: "session", online: true, name: null, folder: null, branch: null, activity: null, holds: { title: null, count: 0 } },
+      { id: S2, tag: "#bbbb", kind: "session", online: true, name: null, folder: null, branch: null, activity: null, holds: { title: null, count: 0 } },
     ]);
   });
 });

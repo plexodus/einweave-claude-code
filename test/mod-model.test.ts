@@ -16,7 +16,7 @@ import type { UiSnapshot, View } from "../types";
 const SNAP: UiSnapshot = {
   v: 1,
   connection: { state: "connected", detail: null },
-  session: { agent: "bellman", label: "probe", name: "probe", kind: "session", scope: { mode: "none", channelIds: [] } },
+  session: { agent: "bellman", manualName: "probe", name: "probe", kind: "session", scope: { mode: "none", channelIds: [] } },
   holds: [{ threadId: "t1", title: "Fix the build" }],
   waiting: { forYou: 2, channel: 14, more: false, top: [] },
   version: "0.38.0",
@@ -114,8 +114,8 @@ describe("parseCommand", () => {
     expect(parseCommand("status full")).toEqual({ kind: "status", full: true });
     expect(parseCommand("connect")).toEqual({ kind: "connect" });
     expect(parseCommand("Disconnect")).toEqual({ kind: "tool", tool: "disconnect", args: {} });
-    expect(parseCommand("rename  review bot ")).toEqual({ kind: "tool", tool: "set_session_label", args: { label: "review bot" } });
-    expect(parseCommand('rename ""')).toEqual({ kind: "tool", tool: "set_session_label", args: { label: "" } });
+    expect(parseCommand("rename  review bot ")).toEqual({ kind: "tool", tool: "rename_session", args: { name: "review bot" } });
+    expect(parseCommand('rename ""')).toEqual({ kind: "tool", tool: "rename_session", args: { name: "" } });
     expect(parseCommand("scope")).toEqual({ kind: "tool", tool: "scope", args: {} });
     expect(parseCommand("scope #a #b")).toEqual({ kind: "tool", tool: "scope", args: { channels: "#a #b" } });
     expect(parseCommand("held")).toEqual({ kind: "tool", tool: "release", args: {} });
@@ -192,7 +192,8 @@ describe("statusSummary", () => {
   const STATUS = {
     websocket: "connected",
     agent: "bellman",
-    label: "testar_igen",
+    manualName: "testar_igen",
+    name: "testar_igen",
     kind: "session",
     scope: { mode: "channels", channelIds: ["c1", "c2"] },
     holds: [],
@@ -235,7 +236,7 @@ describe("statusSummary", () => {
   test("not signed in, and text that is not JSON", () => {
     expect(statusSummary(JSON.stringify({ configured: false }))).toContain("/einweave:login");
     // RFC-039 D8: no manual name, so the resolved one is what the person reads.
-    expect(statusSummary(JSON.stringify({ ...STATUS, label: null, name: "bridge · main" })).split("\n")[0]).toBe("connected · agent bellman · name bridge · main");
+    expect(statusSummary(JSON.stringify({ ...STATUS, manualName: null, name: "bridge · main" })).split("\n")[0]).toBe("connected · agent bellman · name bridge · main");
     expect(statusSummary("status failed: boom")).toBe("status failed: boom");
   });
 });
@@ -388,20 +389,20 @@ describe("the Inbox and thread tabs", () => {
   });
 
   test("hold badge (board ChannelsTab): yours brand, nobody's amber, another session's dim; Take from an online holder asks", () => {
-    const holder = { id: "s", label: "Bellman · #cd34", name: "Bellman", online: true, parked: false };
+    const holder = { id: "s", name: "Bellman", online: true, parked: false };
     expect(holdBadge({ state: "held", holder }, true)).toEqual({ text: "held by you", tone: "brand", asks: false });
     expect(holdBadge(undefined, true)?.text).toBe("held by you");
     expect(holdBadge({ state: "held", holder }, false)).toEqual({ text: "held by Bellman · online", tone: "dim", asks: true });
     expect(holdBadge({ state: "held", holder: { ...holder, online: false } }, false)).toEqual({ text: "held by Bellman · offline", tone: "dim", asks: false });
     expect(holdBadge({ state: "parked", holder: { ...holder, online: false, parked: true } }, false)?.text).toBe("held by Bellman · offline");
-    // RFC-039 D8: an older server sends only the label: shown whole.
-    expect(holdBadge({ state: "held", holder: { id: "s", label: "Bellman · #cd34", online: true, parked: false } }, false)?.text).toBe("held by Bellman · #cd34 · online");
+    // RFC-039: no name to show → "another session", never an id or a composed label.
+    expect(holdBadge({ state: "held", holder: { id: "s", name: null, online: true, parked: false } }, false)?.text).toBe("held by another session · online");
     expect(holdBadge({ state: "unheld", holder: null }, false)).toEqual({ text: "unheld", tone: "amber", asks: false });
     expect(holdBadge(undefined, false)).toBeNull();
   });
 
   test("stateLine: the counts with what is aimed at you amber; red when messages are not arriving", () => {
-    const snap = (state: string, waiting: unknown = null) => ({ v: 1, connection: { state, detail: null }, session: { agent: null, label: null, kind: null, scope: null }, holds: [{ threadId: "t", title: null }], waiting, version: "x", staleSince: null }) as never;
+    const snap = (state: string, waiting: unknown = null) => ({ v: 1, connection: { state, detail: null }, session: { agent: null, name: null, kind: null, scope: null }, holds: [{ threadId: "t", title: null }], waiting, version: "x", staleSince: null }) as never;
     const at = (s: unknown, downSince: number | null = null) => stateLine({ ...EMPTY_VIEW, snap: s as never, downSince }, 100_000);
     expect(at(snap("connected", { forYou: 2, channel: 3, more: false, top: [] }))).toEqual([
       { text: "holds 1" }, { text: " · ", tone: "dim" }, { text: "2 for you", tone: "amber" }, { text: " · ", tone: "dim" }, { text: "3 unowned" },
@@ -709,7 +710,7 @@ describe("claudeCodeTooOld (the mod's minimum Claude Code)", () => {
 describe("pickerRows", () => {
   const NOW = Date.parse("2026-11-05T12:00:00.000Z");
   const ago = (ms: number) => new Date(NOW - ms).toISOString();
-  const w = (id: string, over: Partial<NonNullable<UiSnapshot["sessions"]>[number]> = {}) => ({ id, label: `label ${id}`, online: true, ...over });
+  const w = (id: string, over: Partial<NonNullable<UiSnapshot["sessions"]>[number]> = {}) => ({ id, online: true, ...over });
 
   test("online only, needs you → working → idle (shortest first) → no state; offline counted", () => {
     const r = pickerRows(
@@ -733,30 +734,32 @@ describe("pickerRows", () => {
     expect(pickerRows([w("x", { activity: { state: "idle", since: ago(20_000) } })], NOW).rows[0]!.state?.text).toBe("idle");
   });
 
-  test("place: its own name, else folder · branch (a branch equal to its folder dropped), else its label", () => {
+  test("place: its own name, else folder · branch (a branch equal to its folder dropped), else its tag", () => {
     const rows = pickerRows(
       [
         w("n1", { name: "the reviewer", folder: "bridge", branch: "main" }),
         w("n2", { name: null, folder: "bridge", branch: "workspace-onboarding-spec" }),
         w("n3", { folder: "4035-auto-update", branch: "4035-auto-update" }),
-        w("n4"),
+        w("n4", { tag: "#9cf3" }),
+        w("n5"), // a server before 0.56 sends no tag
       ],
       NOW
     ).rows;
-    expect(rows.map((x) => x.place)).toEqual(["the reviewer", "bridge · workspace-onboarding-spec", "4035-auto-update", "label n4"]);
+    expect(rows.map((x) => x.place)).toEqual(["the reviewer", "bridge · workspace-onboarding-spec", "4035-auto-update", "#9cf3", "another session"]);
   });
 
-  test("what it holds: the first title (+N more), a count for threads not readable, else its short id", () => {
+  test("what it holds: the first title (+N more), a count for threads not readable, else its tag (none from a server before 0.56)", () => {
     const rows = pickerRows(
       [
-        w("s-000000000aaaa", { holds: { title: "Fix the build", count: 3 } }),
-        w("s-000000000bbbb", { holds: { title: null, count: 1 } }),
-        w("s-000000000cccc", { holds: { title: null, count: 0 } }),
-        w("s-000000000dddd"),
+        w("s-000000000aaaa", { tag: "#aaaa", holds: { title: "Fix the build", count: 3 } }),
+        w("s-000000000bbbb", { tag: "#bbbb", holds: { title: null, count: 1 } }),
+        w("s-000000000cccc", { tag: "#cccc", holds: { title: null, count: 0 } }),
+        w("s-000000000dddd", { tag: "#dddd" }),
+        w("s-000000000eeee"),
       ],
       NOW
     ).rows;
-    expect(rows.map((x) => x.holds)).toEqual(["holds Fix the build +2", "#bbbb · holds 1 thread", "#cccc · holds nothing", "#dddd · holds nothing"]);
+    expect(rows.map((x) => x.holds)).toEqual(["holds Fix the build +2", "#bbbb · holds 1 thread", "#cccc · holds nothing", "#dddd · holds nothing", "holds nothing"]);
   });
 });
 

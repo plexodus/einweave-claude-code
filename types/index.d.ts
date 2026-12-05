@@ -32,13 +32,14 @@ export interface UiWaitingItem {
 
 /**
  * Another session of this agent, a Hand over target. The fields after `online` are absent from an older
- * plugin server: the picker then names it by `label` and shows no state.
+ * plugin server: the picker then names it by its tag and shows no state.
  */
 export interface UiSession {
   id: string
-  label: string
+  /** Its short tag, the SDK's `sessionTag(id)` (composed by the plugin server); absent from a server before 0.56. */
+  tag?: string
   online: boolean
-  /** Its own name (a rename); null = derived. */
+  /** RFC-039: its resolved name (manual, window title or derived); null = none to show. */
   name?: string | null
   /** Where it works and on what branch; null = not reported. */
   folder?: string | null
@@ -52,14 +53,14 @@ export interface UiSession {
 export interface UiSnapshot {
   v: 1
   connection: { state: UiConnection; detail: string | null }
-  /** `label`: the manual name (null = none); RFC-039 D8 `name`: the resolved one, shown. */
-  session: { agent: string | null; label: string | null; name: string | null; kind: string | null; scope: { mode: string; channelIds: string[]; channelNames?: (string | null)[] } | null }
+  /** RFC-039: `manualName` is what a person typed (null = none; absent before 0.56); `name` is the resolved one, shown. */
+  session: { agent: string | null; manualName?: string | null; name: string | null; kind: string | null; scope: { mode: string; channelIds: string[]; channelNames?: (string | null)[] } | null }
   holds: UiHeld[]
   /** This agent's other sessions (Hand over targets), online first; null until read, absent from an older plugin server. */
   sessions?: UiSession[] | null
   waiting: { forYou: number | null; channel: number | null; more: boolean; top: UiWaitingItem[] } | null
   /** The agent's gateway (RFC-028); absent from an older plugin server, null until read. */
-  gateway?: { online: boolean; label: string | null } | null
+  gateway?: { online: boolean; name?: string | null } | null
   version: string
   staleSince: string | null
   /** The mod server's socket (HTTP over a Unix socket); null or absent: read over MCP. */
@@ -197,8 +198,7 @@ export interface ChannelsView {
 /** A session holding a thread, as a hold shows it. */
 export interface HoldHolderView {
   id: string
-  label: string | null
-  /** RFC-039 D8: its resolved name; absent from an older server. */
+  /** RFC-039: its resolved name, without a tag; null = none to show. */
   name?: string | null
   online: boolean
   parked?: boolean

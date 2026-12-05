@@ -1848,7 +1848,7 @@ export const register: Register = on => {
                 one(
                   'gateway',
                   s.gateway.online ? (
-                    <Text key="gateway" color={PALETTE.brand} wrap="truncate-end">{`● gateway ${s.gateway.label ?? ''} online · routing, usually picked within a minute`}</Text>
+                    <Text key="gateway" color={PALETTE.brand} wrap="truncate-end">{`● gateway ${s.gateway.name ?? ''} online · routing, usually picked within a minute`}</Text>
                   ) : (
                     <Text key="gateway" color={PALETTE.amber} wrap="truncate-end">○ no gateway online · unheld work goes to sessions in scope, or waits for a take</Text>
                   ),
@@ -1948,8 +1948,8 @@ export const register: Register = on => {
         Input && connected
           ? row('label', 'Session', // RFC-039 D1/D8: the field holds the MANUAL name; the resolved one is its placeholder. Prefilled, an Enter
           // would make it manual and the session would stop following its window, so an unchanged Enter sends nothing.
-          <Input key="label" value={sess.label ?? ''} placeholder={sess.name || "this session's name"} submitLabel="Rename" onSubmit={(label: string) => { if (label.trim() !== (sess.label ?? '')) act('set_session_label', { label })() }} />)
-          : row('label', 'Session', <Text>{sess.name || sess.label || '-'}</Text>),
+          <Input key="label" value={sess.manualName ?? ''} placeholder={sess.name || "this session's name"} submitLabel="Rename" onSubmit={(name: string) => { if (name.trim() !== (sess.manualName ?? '')) act('rename_session', { name })() }} />)
+          : row('label', 'Session', <Text>{sess.name || '-'}</Text>),
         row('kind', 'Kind', <Text>{sess.kind ?? 'session'}</Text>),
         sess.scope && Select
           ? row(

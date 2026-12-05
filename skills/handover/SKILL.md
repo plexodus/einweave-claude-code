@@ -21,7 +21,7 @@ Call the `handover` MCP tool.
    **thread id**, or **words** from the title (one match acts; several are listed).
 2. **Pick the session.** Given only the thread, the tool lists the agent's **other** sessions (kind,
    online or parked, how many threads each holds). Ask the user which, then call `handover` again with
-   `to`: a **number** from that list, a **session id**, or part of its **label** (for example `#cd34`).
+   `to`: a **number** from that list, a **session id**, or part of its **name** or its **tag** (for example `#cd34`).
    If the thread was just picked, `to` alone is enough.
 
 If the user gave both in one go (`/einweave:handover 1 cd34`), pass `ref` and `to` together.

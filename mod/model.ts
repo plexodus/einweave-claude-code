@@ -363,7 +363,7 @@ export function parseCommand(args: string): Action {
       return { kind: 'tool', tool: 'disconnect', args: {} }
     case 'rename':
       if (!rest) return { kind: 'usage', text: 'Usage: /einweave rename <name>  ("" clears it)' }
-      return { kind: 'tool', tool: 'set_session_label', args: { label: rest === '""' ? '' : rest } }
+      return { kind: 'tool', tool: 'rename_session', args: { name: rest === '""' ? '' : rest } }
     case 'scope':
       return { kind: 'tool', tool: 'scope', args: rest ? { channels: rest } : {} }
     case 'held':
@@ -400,7 +400,6 @@ export function scopeText(scope: NonNullable<UiSnapshot['session']['scope']>): s
 interface StatusFields {
   websocket?: string
   agent?: string | null
-  label?: string | null
   /** RFC-039 D8: the resolved name. */
   name?: string | null
   kind?: string
@@ -434,7 +433,7 @@ export function statusSummary(text: string, waiting: UiSnapshot['waiting'] = nul
   if (!s || typeof s !== 'object') return text
   if (s.configured === false) return 'not signed in on this machine: /einweave:login'
   const lines: string[] = []
-  const who = [s.agent ? `agent ${s.agent}` : null, s.name || s.label ? `name ${s.name || s.label}` : null, s.kind && s.kind !== 'session' ? s.kind : null].filter(Boolean)
+  const who = [s.agent ? `agent ${s.agent}` : null, s.name ? `name ${s.name}` : null, s.kind && s.kind !== 'session' ? s.kind : null].filter(Boolean)
   lines.push([s.websocket ?? 'unknown', ...who].join(' · '))
   if (s.scope) lines.push(`scope ${s.scope.mode === 'channels' ? `${s.scope.channelIds?.length ?? 0} channels` : s.scope.mode}`)
   if (Array.isArray(s.holds)) {
@@ -550,7 +549,7 @@ export function heldRow(h: UiHeld, now: number): HeldRowView {
 /** One window in the Hand over picker (option B, Jörgen 2026-11-05): where it works, what it is doing, what it holds. */
 export interface PickerRow {
   id: string
-  /** Its own name, else `folder · branch` (a branch equal to its folder dropped), else its label. */
+  /** Its own name, else `folder · branch` (a branch equal to its folder dropped), else its tag. */
   place: string
   /** What its model is doing (`needs you`, `working`, `idle 12 min`); null when its client reports none. */
   state: Seg | null
@@ -587,7 +586,7 @@ export function pickerRows(sessions: UiSnapshot['sessions'], now: number): { row
 }
 
 function pickerRow(s: PickerSession, now: number): PickerRow {
-  const place = s.name || (s.folder ? (s.branch && s.branch !== s.folder ? `${s.folder} · ${s.branch}` : s.folder) : s.label)
+  const place = s.name || (s.folder ? (s.branch && s.branch !== s.folder ? `${s.folder} · ${s.branch}` : s.folder) : s.tag ?? 'another session')
   const a = s.activity
   const t = a ? Date.parse(a.since) : NaN
   const state: Seg | null = !a
@@ -598,12 +597,13 @@ function pickerRow(s: PickerSession, now: number): PickerRow {
         ? { text: 'working', tone: 'brand' }
         : { text: Number.isFinite(t) && now - t >= IDLE_BARE_MS ? `idle ${ago(now - t)}` : 'idle', tone: 'dim' }
   const h = s.holds ?? { title: null, count: 0 }
-  const short = `#${s.id.slice(-4)}`
+  // RFC-039: the tag is the server-side `sessionTag(id)`; a server before 0.56 sends none, and none is shown.
+  const short = s.tag ? `${s.tag} · ` : ''
   const holds = h.title
     ? `holds ${h.title}${h.count > 1 ? ` +${h.count - 1}` : ''}`
     : h.count > 0
-      ? `${short} · holds ${h.count} thread${h.count === 1 ? '' : 's'}`
-      : `${short} · holds nothing`
+      ? `${short}holds ${h.count} thread${h.count === 1 ? '' : 's'}`
+      : `${short}holds nothing`
   return { id: s.id, place, state, holds }
 }
 
@@ -1012,7 +1012,7 @@ export function holdBadge(hold: ChannelThread['hold'], heldHere: boolean): { tex
   // Board ChannelsTab: brand for yours, amber for nobody's, dim for another session's.
   if (heldHere) return { text: 'held by you', tone: 'brand', asks: false }
   if (!hold) return null
-  const who = hold.holder?.name || hold.holder?.label || 'another session'
+  const who = hold.holder?.name || 'another session'
   if (hold.state === 'unheld') return { text: 'unheld', tone: 'amber', asks: false }
   if (hold.state === 'parked' || !hold.holder?.online) return { text: `held by ${who} · offline`, tone: 'dim', asks: false }
   // From an online holder, Take asks the person first: the button says so.

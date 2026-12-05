@@ -32,6 +32,12 @@ describe("legacyEnvProblem", () => {
     expect(other).toContain("BRIDGE_CHANNELS → EINWEAVE_CHANNELS");
     expect(other).toContain("BRIDGE_AUTOCONNECT → EINWEAVE_AUTOCONNECT");
   });
+  test("0.56.0: a session has a name, never a label -- both label variables are refused, naming the new one", () => {
+    const p = legacyEnvProblem({ EINWEAVE_SESSION_LABEL: "x", BRIDGE_SESSION_LABEL: "y" })!;
+    expect(p).toContain("EINWEAVE_SESSION_LABEL → EINWEAVE_SESSION_NAME");
+    expect(p).toContain("BRIDGE_SESSION_LABEL → EINWEAVE_SESSION_NAME");
+    expect(legacyEnvProblem({ EINWEAVE_SESSION_NAME: "x" })).toBeNull();
+  });
   test("nothing set (or only EINWEAVE_ / BRIDGE_TEST_ knobs) → no problem; an empty value still counts as set", () => {
     expect(legacyEnvProblem({ EINWEAVE_PROFILE: "a", BRIDGE_TEST_LIVENESS_MS: "5", PATH: "/bin" })).toBeNull();
     expect(legacyEnvProblem({ BRIDGE_PROFILE: "" })).toContain("BRIDGE_PROFILE");

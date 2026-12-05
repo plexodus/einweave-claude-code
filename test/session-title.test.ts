@@ -58,22 +58,28 @@ async function run(stubOpts: StubOptions, env: Record<string, string>, fn: (stub
 const sent = (stub: ReturnType<typeof startAuthStub>) => stub.stats.titles.map((t) => `${t.source}:${t.title}`);
 
 describe("the window's name reaches einweave (RFC-039 D6)", () => {
-  test("RFC-039 D8: status and the pane show the resolved name beside the manual label, and the live naming settings", async () => {
+  test("RFC-039 D8: status and the pane show the resolved name beside the manual name, and the live naming settings", async () => {
     await run({ naming: ON, sessionName: "bridge · main" }, {}, async (stub, client) => {
       expect(await until(async () => (await status(client)).websocket === "connected", 20_000)).toBe(true);
       const st = await status(client);
-      expect(st.label).toBeNull(); // no manual name: the field a rename fills stays empty
+      expect(st.manualName).toBeNull(); // no manual name: the field a rename fills stays empty
       expect(st.name).toBe("bridge · main");
       expect(st.naming).toEqual(ON);
       const ui = JSON.parse(((await client.callTool({ name: "ui_state", arguments: {} })) as any).content[0].text);
-      expect(ui.session).toMatchObject({ label: null, name: "bridge · main" });
+      expect(ui.session).toMatchObject({ manualName: null, name: "bridge · main" });
       stub.pushNaming(OFF);
       expect(await until(async () => JSON.stringify((await status(client)).naming) === JSON.stringify(OFF), 5_000)).toBe(true);
       // SDK 0.44: a rename while connected (the server's own `agent_context` `updated`) reaches status and the pane.
-      stub.pushOwnName("fix login");
+      // The window's title is not a manual name: the rename field stays empty.
+      stub.pushOwnName("fix login", "runtime");
       expect(await until(async () => (await status(client)).name === "fix login", 5_000)).toBe(true);
       const after = JSON.parse(((await client.callTool({ name: "ui_state", arguments: {} })) as any).content[0].text);
-      expect(after.session).toMatchObject({ label: null, name: "fix login" });
+      expect(after.session).toMatchObject({ manualName: null, name: "fix login" });
+      // A rename from another window or the web IS one: the field holds it (the setting adopts it).
+      stub.pushOwnName("Reviewer");
+      expect(await until(async () => (await status(client)).manualName === "Reviewer", 5_000)).toBe(true);
+      const renamed = JSON.parse(((await client.callTool({ name: "ui_state", arguments: {} })) as any).content[0].text);
+      expect(renamed.session).toMatchObject({ manualName: "Reviewer", name: "Reviewer" });
     });
   }, 40_000);
 
