@@ -3,6 +3,7 @@ import {
   Clock,
   MAX_ACK_IDS,
   PROTOCOL_VERSION,
+  SENDER_HUE_COUNT,
   SESSION_DETAIL_KEYS,
   TURN_STATES,
   TURN_THREADS_KEPT,
@@ -25,12 +26,13 @@ import {
   principalLabel,
   randomB64url,
   reconnectDelay,
+  senderHueIndex,
   sessionTag,
   softwareSigner,
   supportsKeyCredentials,
   userAgent,
   wsHtu
-} from "./index-t05wc7cr.js";
+} from "./index-98hwf5dz.js";
 
 // src/runtime/runtime.ts
 function unref(handle) {
@@ -1165,7 +1167,7 @@ function withDetails(base, details) {
 }
 
 // src/runtime/sdk-version.generated.ts
-var SDK_VERSION = "0.45.0";
+var SDK_VERSION = "0.47.0";
 
 // src/runtime/api.ts
 var HTTP_TIMEOUT_MS = 20000;
@@ -2271,6 +2273,7 @@ export {
   AgentClientError,
   ApiRequestError,
   Pending,
+  SENDER_HUE_COUNT,
   Session,
   WS_READY_STATE,
   createRuntime,
@@ -2283,5 +2286,6 @@ export {
   memorySessionLock,
   principalLabel,
   queueAdapter,
+  senderHueIndex,
   sessionTag
 };

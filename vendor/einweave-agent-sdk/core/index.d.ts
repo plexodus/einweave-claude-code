@@ -21,6 +21,7 @@ export * from "./principal-label";
 export * from "./links";
 export * from "./item-key";
 export * from "./session-tag";
+export * from "./sender-hue";
 export * from "./search";
 /**
  * auth/core's public surface — the future `@einweave/agent-sdk` entry point. Encoding

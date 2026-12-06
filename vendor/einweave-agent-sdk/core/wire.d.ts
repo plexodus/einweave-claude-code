@@ -128,7 +128,6 @@ declare const WIRE: {
         clientVersion?: string | undefined;
         clientName?: string | undefined;
         hostName?: string | undefined;
-        sessionLabel?: string | undefined;
         manualName?: string | null | undefined;
         sessionKey?: string | undefined;
         softwareId?: string | undefined;
@@ -176,7 +175,6 @@ declare const WIRE: {
             clientVersion?: string | undefined;
             clientName?: string | undefined;
             hostName?: string | undefined;
-            sessionLabel?: string | undefined;
             manualName?: string | null | undefined;
             sessionKey?: string | undefined;
             softwareId?: string | undefined;
@@ -213,7 +211,6 @@ declare const WIRE: {
             recommended: string;
             advice: string;
         } | undefined;
-        label?: string | null | undefined;
         naming?: {
             nameFollowsRuntime: boolean;
             runtimeNameFollowsCheckout: boolean;
@@ -253,7 +250,6 @@ declare const WIRE: {
         threadId: string;
         agentId: string;
         holder: {
-            label?: string | null | undefined;
             parked: boolean;
             id: string | null;
             name: string | null;
@@ -297,7 +293,6 @@ declare const WIRE: {
         metadata?: string | null | undefined;
         isRoot?: boolean | undefined;
         senderProvenance?: string | undefined;
-        senderContextLabel?: string | null | undefined;
         senderContextName?: string | null | undefined;
         replyTo?: {
             id: string;
@@ -346,7 +341,6 @@ declare const WIRE: {
             metadata?: string | null | undefined;
             isRoot?: boolean | undefined;
             senderProvenance?: string | undefined;
-            senderContextLabel?: string | null | undefined;
             senderContextName?: string | null | undefined;
             replyTo?: {
                 id: string;
@@ -416,7 +410,6 @@ declare const WIRE: {
         in_ms?: number | undefined;
     };
     receipt: {
-        contextLabel?: string | null | undefined;
         firstSeen?: boolean | undefined;
         at: string;
         state: "sent" | "seen";
@@ -432,7 +425,6 @@ declare const WIRE: {
         };
     };
     agent_context: {
-        label?: string | undefined;
         state?: string | undefined;
         name?: string | undefined;
         nameSource?: string | undefined;
