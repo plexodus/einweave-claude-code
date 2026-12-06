@@ -31,6 +31,7 @@ import {
   PROTOCOL_VERSION,
   SEARCH_MARK_END,
   SEARCH_MARK_START,
+  SENDER_HUE_COUNT,
   SESSION_DETAIL_KEYS,
   SESSION_NAMING_UNSUPPORTED,
   SUPERSEDE_ASSERTION_TYP,
@@ -79,6 +80,7 @@ import {
   parseThreadRef,
   principalLabel,
   reconnectDelay,
+  senderHueIndex,
   sessionTag,
   snippetParts,
   softwareSigner,
@@ -89,7 +91,7 @@ import {
   userAgent,
   validateItemPrefix,
   wsHtu
-} from "../index-t05wc7cr.js";
+} from "../index-98hwf5dz.js";
 export {
   ADDRESSED_REASONS,
   AGENT_SERVER_CAPABILITIES,
@@ -123,6 +125,7 @@ export {
   PROTOCOL_VERSION,
   SEARCH_MARK_END,
   SEARCH_MARK_START,
+  SENDER_HUE_COUNT,
   SESSION_DETAIL_KEYS,
   SESSION_NAMING_UNSUPPORTED,
   SUPERSEDE_ASSERTION_TYP,
@@ -171,6 +174,7 @@ export {
   parseThreadRef,
   principalLabel,
   reconnectDelay,
+  senderHueIndex,
   sessionTag,
   snippetParts,
   softwareSigner,

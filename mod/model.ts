@@ -5,6 +5,7 @@
  */
 import type { ChannelCounts, ChannelsView, ChannelThread, ChannelView, OpenTab, PaneTabs, SearchHit, SearchRefused, SearchSort, SearchState, ThreadMessage, PaneScroll, ThreadView, ThreadWork, UiHeld, UiSnapshot, UiWaitingItem, View } from '../types'
 import { cellWidth, docLines, plainLines, type Line } from './text'
+import { senderHueIndex } from '../vendor/einweave-agent-sdk/core/index.js'
 
 /**
  * The design canvas's colours (https://claude.ai/artifact/4JomhfdVJR8goTtoaaqHNR, every board).
@@ -13,19 +14,21 @@ import { cellWidth, docLines, plainLines, type Line } from './text'
 export const PALETTE = { brand: '#4cc3ad', amber: '#e8b04a', blue: '#7ab4ff', red: '#f07a7a', pillBg: '#e4e4e4', pillFg: '#121212' } as const
 
 /**
- * Other senders' name colours: none of PALETTE's, which already mean you, new/held, status or error.
- * A shared colour costs only distinction: the name is right there (Jörgen 2026-11-01).
- * Light cyan, not violet: any violet collapses into PALETTE.blue (you) for one red-weak type; cyan stays
- * apart for all three (bridge plan 2026-11-01-mentions.md D2, CVD-simulated).
+ * Other senders' name colours, in the SDK's hue order (0 cyan, 1 pink, 2 lime, 3 peach): none of PALETTE's,
+ * which already mean you, new/held, status or error. A shared colour costs only distinction: the name is
+ * right there (Jörgen 2026-11-01). Light cyan, not violet: any violet collapses into PALETTE.blue (you) for
+ * one red-weak type; cyan stays apart for all three (bridge plan 2026-11-01-mentions.md D2, CVD-simulated).
+ * The web draws the same four hues (its dark theme these exact shades).
  */
 export const SENDER_HUES = ['#9ce0e8', '#f29ac6', '#a8d672', '#f5a97f'] as const
 
-/** A sender's colour, stable per id (FNV-1a, as the web's agentColor); no id, no colour. */
+/**
+ * A sender's colour: the SDK's `senderHueIndex`, the function the web colours senders by, so a sender is one
+ * colour here and on the web. No id, no colour.
+ */
 export function senderColor(id: string | null | undefined): string | undefined {
-  if (!id) return undefined
-  let h = 0x811c9dc5
-  for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 0x01000193) >>> 0
-  return SENDER_HUES[h % SENDER_HUES.length]
+  const i = senderHueIndex(id)
+  return i === undefined ? undefined : SENDER_HUES[i]
 }
 
 /**

@@ -9,6 +9,7 @@ import {
   pickerRows,
   landOff, olderCursor, POST_CAP, postKey, refreshed, scrollBy, windowOff, stack, revealOff, leadOf, hidden, cueText, SENDER_HUES, senderColor, tabRows, tabWidth, threadLayout, withOlder,
 } from "../mod/model";
+import { senderHueIndex, SENDER_HUE_COUNT } from "../vendor/einweave-agent-sdk/core/index.js";
 import type { ThreadMessage, ThreadView } from "../types";
 import type { ChannelThread } from "../types";
 import type { UiSnapshot, View } from "../types";
@@ -672,6 +673,13 @@ describe("senderColor", () => {
     expect(SENDER_HUES).toEqual(["#9ce0e8", "#f29ac6", "#a8d672", "#f5a97f"]);
     expect(senderColor(null)).toBeUndefined();
     expect(senderColor("")).toBeUndefined();
+  });
+
+  test("the web's hue: the SDK's senderHueIndex picks from SENDER_HUES, one hue per SDK index", () => {
+    expect(SENDER_HUES.length).toBe(SENDER_HUE_COUNT);
+    for (const id of ["jorgen", "Homie", "名前", "𝐀lice", "0196f2a4-7c1e-7b3a-9d2e-5f6a7b8c9d0e"]) {
+      expect([id, senderColor(id)]).toEqual([id, SENDER_HUES[senderHueIndex(id)!]]);
+    }
   });
 });
 
