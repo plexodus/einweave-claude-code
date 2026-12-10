@@ -57,7 +57,7 @@ import { readOrphanedAt, decideStaleNotice, staleNoticeText, findInstalledVersio
 import { resolveProfile, profileLabel } from "./auth/profile";
 import { SignIn, describeCredential, waitFor } from "./auth/login";
 import { PLUGIN_CLIENT_ID } from "./auth/client-id";
-import { Session, createRuntime, isApiRequestError, type Api, type MyWorkspace, type SearchRefusal, type SearchResponse, type SearchThreadRow, type SearchMessageRow, type ReadOutcome, type DeliveryAdapter, type Entry, type PendingEntry, type SessionStatus, type SessionStop, type MessageRefPreview } from "./vendor/einweave-agent-sdk/index.js";
+import { Session, createRuntime, isApiRequestError, lossNote, tellsLoss, type Api, type MyWorkspace, type SearchRefusal, type SearchResponse, type SearchThreadRow, type SearchMessageRow, type ReadOutcome, type DeliveryAdapter, type Entry, type PendingEntry, type SessionStatus, type SessionStop, type MessageRefPreview } from "./vendor/einweave-agent-sdk/index.js";
 import { deadline, snippetParts, type SnippetPart, type ReleasedThread } from "./vendor/einweave-agent-sdk/core/index.js";
 import { sessionLock, fileSeqStore, type SessionLockHandle, type LockRecord } from "./vendor/einweave-agent-sdk/node.js";
 import { createHolds } from "./holds";
@@ -95,7 +95,7 @@ import { TurnList } from "./turn/list";
 import { parseTurnPost } from "./turn/post";
 import { TOOL_TURN } from "./turn/tools";
 import { agentNames, seenLine } from "./receipt-line";
-import { changeMoves, lossNote, tellsLoss, Reloader, takesStatus, type Change } from "./access-sync";
+import { changeMoves, Reloader, takesStatus, type Change } from "./access-sync";
 import { quoteName, sessionNameOf } from "./session-name";
 import { CheckoutSource, checkoutDetails } from "./checkout";
 import { currentInstallationId, deleteNamingCache, readNamingCache, writeNamingCache, type Naming } from "./naming-cache";
@@ -2100,8 +2100,8 @@ function onChange(c: Change): void {
   if (notedLosses.size > NOTED_LOSSES_MAX) notedLosses.delete(notedLosses.values().next().value!);
   const name = known;
   void stillReadable(c.entityId).then((readable) => {
-    const note = lossNote(c, { agentId, name, readable });
-    if (note) notifyModel(note, "status");
+    const note = lossNote(c, { agentId, name, readable, readWith: "read_messages" });
+    if (note) notifyModel(`einweave: ${note}`, "status");
     process.stderr.write(`einweave channel: lost access: ${c.entity} ${c.entityId} (${c.reason})\n`);
   });
 }

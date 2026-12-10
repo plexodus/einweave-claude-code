@@ -22,6 +22,7 @@ import {
   isKeyAlreadyEnrolled,
   isOAuthError,
   joinStateSeq,
+  lossNote,
   parseThreadRef,
   principalLabel,
   randomB64url,
@@ -30,9 +31,10 @@ import {
   sessionTag,
   softwareSigner,
   supportsKeyCredentials,
+  tellsLoss,
   userAgent,
   wsHtu
-} from "./index-jy0rnth6.js";
+} from "./index-7jx474xy.js";
 
 // src/runtime/runtime.ts
 function unref(handle) {
@@ -658,8 +660,8 @@ class Session {
         clientVersion: this.client.softwareVersion()
       };
       delete sessionInfo.sessionTitle;
-      const capabilities = [...new Set([...this.opts.clientCapabilities === undefined ? [] : readCapabilities(this.opts.clientCapabilities), "change"])];
-      this.declaredTitle = capabilities.includes("session_title");
+      const capabilities = this.opts.clientCapabilities === undefined ? undefined : [...new Set(readCapabilities(this.opts.clientCapabilities))];
+      this.declaredTitle = capabilities?.includes("session_title") ?? false;
       const supersede = lockHeld || this.opts.supersede === true;
       try {
         sock.send(JSON.stringify({
@@ -673,7 +675,7 @@ class Session {
           ...!this.declaredOnce && this.opts.takeover ? { takeover: this.opts.takeover } : {},
           ...!this.declaredOnce && this.opts.replaces ? { replaces: this.opts.replaces } : {},
           sessionInfo,
-          clientCapabilities: capabilities,
+          ...capabilities ? { clientCapabilities: capabilities } : {},
           changeCursor: this.change.cursor ?? "",
           ...supersede ? { supersede: true } : {},
           ...this.opts.interactive !== undefined ? { interactive: this.opts.interactive === true } : {}
@@ -1274,7 +1276,7 @@ function withDetails(base, details) {
 }
 
 // src/runtime/sdk-version.generated.ts
-var SDK_VERSION = "0.49.0";
+var SDK_VERSION = "0.51.0";
 
 // src/runtime/api.ts
 var HTTP_TIMEOUT_MS = 20000;
@@ -2395,11 +2397,13 @@ export {
   isApiRequestError,
   isTerminalCredentialError,
   isTurnTrigger,
+  lossNote,
   memoryCredentialStore,
   memorySeqStore,
   memorySessionLock,
   principalLabel,
   queueAdapter,
   senderHueIndex,
-  sessionTag
+  sessionTag,
+  tellsLoss
 };

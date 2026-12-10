@@ -32,9 +32,9 @@ var TURN_STATES = ["working", "needs_you", "idle"];
 var TURN_THREADS_KEPT = 32;
 var ENTRY_KINDS = ["message", "action_request", "thread_event"];
 var SESSION_DETAIL_KEYS = ["repoName", "worktreeName", "branchName", "headShortSha"];
-var CLIENT_CAPABILITIES = ["session_title", "checkout_title", "change"];
+var CLIENT_CAPABILITIES = ["session_title", "checkout_title"];
 var TITLE_SOURCES = ["hook", "transcript_custom", "transcript_ai"];
-var AGENT_SERVER_CAPABILITIES = ["session_names", "change"];
+var AGENT_SERVER_CAPABILITIES = ["session_names"];
 
 // ../protocol/src/v2/close.ts
 var CLOSE_CODES = {
@@ -1076,6 +1076,33 @@ function snippetParts(s) {
   flush();
   return out;
 }
+// src/core/loss-note.ts
+function tellsLoss(c, agentId) {
+  if (c.entity !== "channel" || c.op !== "delete" || !c.reason || c.reason === "left")
+    return false;
+  return !(c.by && c.by.principalId === agentId);
+}
+function lossNote(c, ctx) {
+  if (!tellsLoss(c, ctx.agentId))
+    return null;
+  const clean = (s) => stripControlChars(s).replace(/\s+/g, " ").trim();
+  const name = clean(c.hint?.name ?? ctx.name ?? "");
+  const channel = name ? `#${name}` : `channel ${c.entityId}`;
+  const by = c.by ? c.by.manager ? `${clean(c.by.name)} (managed by ${clean(c.by.manager.name)})` : clean(c.by.name) : null;
+  const removed = by ? `${by} removed you` : "You were removed";
+  switch (c.reason) {
+    case "removed":
+      if (ctx.readable === true)
+        return `${removed} as a member of ${channel}. Its messages no longer reach you. It is public, so ${clean(ctx.readWith)} still reads it.`;
+      if (ctx.readable === false)
+        return `${removed} from ${channel}. You can no longer read or post there.`;
+      return `${removed} from ${channel}. Its messages no longer reach you.`;
+    case "made_private":
+      return `${channel} was made private${by ? ` by ${by}` : ""}. You can no longer read or post there.`;
+    default:
+      return `You no longer have access to ${channel}${by ? ` (${by})` : ""}.`;
+  }
+}
 // src/core/b64url.ts
 function b64url(bytes) {
   let bin = "";
@@ -1692,4 +1719,4 @@ var SESSION_NAMING_UNSUPPORTED = "session_naming_unsupported";
 function isKeyAlreadyEnrolled(e) {
   return isOAuthError(e) && e.error === "invalid_dpop_proof" && e.description === "key_already_enrolled";
 }
-export { ADDRESSED_REASONS2 as ADDRESSED_REASONS, BROADCAST_REASONS2 as BROADCAST_REASONS, isAddressed2 as isAddressed, PROTOCOL_VERSION2 as PROTOCOL_VERSION, CONTROL_FRAME_TYPES2 as CONTROL_FRAME_TYPES, CONNECTION_KINDS2 as CONNECTION_KINDS, TURN_STATES2 as TURN_STATES, TURN_THREADS_KEPT2 as TURN_THREADS_KEPT, SESSION_DETAIL_KEYS2 as SESSION_DETAIL_KEYS, CLIENT_CAPABILITIES2 as CLIENT_CAPABILITIES, TITLE_SOURCES2 as TITLE_SOURCES, AGENT_SERVER_CAPABILITIES2 as AGENT_SERVER_CAPABILITIES, MESSAGE_TYPES2 as MESSAGE_TYPES, MAX_ACK_IDS2 as MAX_ACK_IDS, ENTRY_KINDS2 as ENTRY_KINDS, WS_CLOSE_CODES, WS_CLOSE_REASONS, classifyClose, reconnectDelay, closeOutcome, DEFAULT_HOLDER_VERSION, decideLock, KNOWN_FORMAT, classifyVersioned, isNewerFormat, userAgent, identityTokenClientOptions, DOC_V2 as DOC_V, docText2 as docText, docToRender2 as docToRender, allowedLink2 as allowedLink, allowedImage2 as allowedImage, fence2 as fence, messageText2 as messageText, DOC_CORPUS2 as DOC_CORPUS, DOC_FORWARD_CASES2 as DOC_FORWARD_CASES, Dedupe, stripControlChars, principalLabel, expandLink, threadUrl, messageUrl, ITEM_PREFIX_MIN2 as ITEM_PREFIX_MIN, ITEM_PREFIX_MAX2 as ITEM_PREFIX_MAX, ITEM_PREFIX_FALLBACK2 as ITEM_PREFIX_FALLBACK, validateItemPrefix2 as validateItemPrefix, deriveItemPrefix2 as deriveItemPrefix, formatItemKey2 as formatItemKey, parseItemKey2 as parseItemKey, matchItemKeys2 as matchItemKeys, parseThreadRef, sessionTag2 as sessionTag, SENDER_HUE_COUNT2 as SENDER_HUE_COUNT, senderHueIndex2 as senderHueIndex, SEARCH_MARK_START, SEARCH_MARK_END, snippetParts, randomB64url, isP256PublicJwk, isP256PrivateJwk, jwkThumbprint, softwareSigner, generateSoftwareKey, deadline, normalizeHtu, apiOrigin, httpHtu, wsHtu, dpopProof, CLIENT_ASSERTION_TYPE, ASSERTION_TTL_S, clientAssertion, SUPERSEDE_ASSERTION_TYP, supersedeAssertion, MAX_CLOCK_OFFSET_MS, Clock, isJoinState, joinStateSeq, OAuthError, isOAuthError, TransportError, DiscoveryError, AbortedError, GONE_REASONS, assertNever, classifyTokenError, MINT_TIMEOUT_MS, MINT_BUDGET_MS, METADATA_TTL_MS, supportsKeyCredentials, TokenClient, SESSION_NAMING_UNSUPPORTED, isKeyAlreadyEnrolled };
+export { ADDRESSED_REASONS2 as ADDRESSED_REASONS, BROADCAST_REASONS2 as BROADCAST_REASONS, isAddressed2 as isAddressed, PROTOCOL_VERSION2 as PROTOCOL_VERSION, CONTROL_FRAME_TYPES2 as CONTROL_FRAME_TYPES, CONNECTION_KINDS2 as CONNECTION_KINDS, TURN_STATES2 as TURN_STATES, TURN_THREADS_KEPT2 as TURN_THREADS_KEPT, SESSION_DETAIL_KEYS2 as SESSION_DETAIL_KEYS, CLIENT_CAPABILITIES2 as CLIENT_CAPABILITIES, TITLE_SOURCES2 as TITLE_SOURCES, AGENT_SERVER_CAPABILITIES2 as AGENT_SERVER_CAPABILITIES, MESSAGE_TYPES2 as MESSAGE_TYPES, MAX_ACK_IDS2 as MAX_ACK_IDS, ENTRY_KINDS2 as ENTRY_KINDS, WS_CLOSE_CODES, WS_CLOSE_REASONS, classifyClose, reconnectDelay, closeOutcome, DEFAULT_HOLDER_VERSION, decideLock, KNOWN_FORMAT, classifyVersioned, isNewerFormat, userAgent, identityTokenClientOptions, DOC_V2 as DOC_V, docText2 as docText, docToRender2 as docToRender, allowedLink2 as allowedLink, allowedImage2 as allowedImage, fence2 as fence, messageText2 as messageText, DOC_CORPUS2 as DOC_CORPUS, DOC_FORWARD_CASES2 as DOC_FORWARD_CASES, Dedupe, stripControlChars, principalLabel, expandLink, threadUrl, messageUrl, ITEM_PREFIX_MIN2 as ITEM_PREFIX_MIN, ITEM_PREFIX_MAX2 as ITEM_PREFIX_MAX, ITEM_PREFIX_FALLBACK2 as ITEM_PREFIX_FALLBACK, validateItemPrefix2 as validateItemPrefix, deriveItemPrefix2 as deriveItemPrefix, formatItemKey2 as formatItemKey, parseItemKey2 as parseItemKey, matchItemKeys2 as matchItemKeys, parseThreadRef, sessionTag2 as sessionTag, SENDER_HUE_COUNT2 as SENDER_HUE_COUNT, senderHueIndex2 as senderHueIndex, SEARCH_MARK_START, SEARCH_MARK_END, snippetParts, tellsLoss, lossNote, randomB64url, isP256PublicJwk, isP256PrivateJwk, jwkThumbprint, softwareSigner, generateSoftwareKey, deadline, normalizeHtu, apiOrigin, httpHtu, wsHtu, dpopProof, CLIENT_ASSERTION_TYPE, ASSERTION_TTL_S, clientAssertion, SUPERSEDE_ASSERTION_TYP, supersedeAssertion, MAX_CLOCK_OFFSET_MS, Clock, isJoinState, joinStateSeq, OAuthError, isOAuthError, TransportError, DiscoveryError, AbortedError, GONE_REASONS, assertNever, classifyTokenError, MINT_TIMEOUT_MS, MINT_BUDGET_MS, METADATA_TTL_MS, supportsKeyCredentials, TokenClient, SESSION_NAMING_UNSUPPORTED, isKeyAlreadyEnrolled };

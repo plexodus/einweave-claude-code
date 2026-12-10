@@ -72,6 +72,7 @@ import {
   isP256PublicJwk,
   joinStateSeq,
   jwkThumbprint,
+  lossNote,
   matchItemKeys,
   messageText,
   messageUrl,
@@ -87,11 +88,12 @@ import {
   stripControlChars,
   supersedeAssertion,
   supportsKeyCredentials,
+  tellsLoss,
   threadUrl,
   userAgent,
   validateItemPrefix,
   wsHtu
-} from "../index-jy0rnth6.js";
+} from "../index-7jx474xy.js";
 export {
   ADDRESSED_REASONS,
   AGENT_SERVER_CAPABILITIES,
@@ -166,6 +168,7 @@ export {
   isP256PublicJwk,
   joinStateSeq,
   jwkThumbprint,
+  lossNote,
   matchItemKeys,
   messageText,
   messageUrl,
@@ -181,6 +184,7 @@ export {
   stripControlChars,
   supersedeAssertion,
   supportsKeyCredentials,
+  tellsLoss,
   threadUrl,
   userAgent,
   validateItemPrefix,

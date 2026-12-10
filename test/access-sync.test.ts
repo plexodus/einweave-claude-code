@@ -3,7 +3,7 @@
  * (review M3: a mark is cleared only by a load that STARTED after it and succeeded).
  */
 import { describe, test, expect } from "bun:test";
-import { changeMoves, lossNote, tellsLoss, Reloader, takesStatus, type Change } from "../access-sync";
+import { changeMoves, Reloader, takesStatus, type Change } from "../access-sync";
 import { agentNames } from "../receipt-line";
 
 const C = "01a11c21-175f-7000-9449-f0a071183001";
@@ -30,51 +30,6 @@ describe("takesStatus", () => {
     expect(takesStatus("change", { current: false, sameAgent: false })).toBe(false);
     expect(takesStatus("authenticated", { current: false, sameAgent: true })).toBe(false);
     expect(takesStatus("closed", { current: false, sameAgent: true })).toBe(false);
-  });
-});
-
-describe("lossNote", () => {
-  test("tellsLoss: a channel delete with a reason, not `left`, not the agent's own", () => {
-    expect(tellsLoss(change({ op: "delete", reason: "removed", by: z }), "agent-1")).toBe(true);
-    expect(tellsLoss(change({ op: "delete", reason: "removed", by: { principalId: "agent-1", name: "@me" } }), "agent-1")).toBe(false);
-    expect(tellsLoss(change({ op: "delete", reason: "left", by: z }), "agent-1")).toBe(false);
-    expect(tellsLoss(change({ op: "delete" }), "agent-1")).toBe(false);
-    expect(tellsLoss(change({ reason: "removed" }), "agent-1")).toBe(false);
-  });
-
-  const ctx = { agentId: "agent-1" };
-  test("a removal names who; the hint's name first, then the window's; readable (public) or not, as the server says", () => {
-    expect(lossNote(change({ op: "delete", reason: "removed", by: z, hint: { name: "dev" } }), { ...ctx, name: "old", readable: false })).toBe(
-      "einweave: @z removed you from #dev. You can no longer read or post there."
-    );
-    expect(lossNote(change({ op: "delete", reason: "removed", by: z }), { ...ctx, name: "lobby", readable: true })).toBe(
-      "einweave: @z removed you as a member of #lobby. Its messages no longer reach you. It is public, so read_messages still reads it."
-    );
-    expect(lossNote(change({ op: "delete", reason: "removed" }), { ...ctx, readable: false })).toBe(`einweave: You were removed from channel ${C}. You can no longer read or post there.`);
-    // The server could not be asked: nothing is claimed about reading.
-    expect(lossNote(change({ op: "delete", reason: "removed", by: z, hint: { name: "dev" } }), ctx)).toBe("einweave: @z removed you from #dev. Its messages no longer reach you.");
-  });
-
-  test("an agent actor names its manager; made private; an unknown reason still tells", () => {
-    const bot = { principalId: "a-bot", name: "@bot", manager: { principalId: "p-z", name: "@z" } };
-    expect(lossNote(change({ op: "delete", reason: "made_private", by: bot, hint: { name: "ops" } }), ctx)).toBe(
-      "einweave: #ops was made private by @bot (managed by @z). You can no longer read or post there."
-    );
-    expect(lossNote(change({ op: "delete", reason: "manager_removed", hint: { name: "ops" } }), ctx)).toBe("einweave: you no longer have access to #ops.");
-  });
-
-  test("nothing for: an upsert, no reason, `left`, the agent's own act, another entity", () => {
-    expect(lossNote(change({ reason: "removed", by: z }), ctx)).toBeNull();
-    expect(lossNote(change({ op: "delete" }), ctx)).toBeNull();
-    expect(lossNote(change({ op: "delete", reason: "left", by: z }), ctx)).toBeNull();
-    expect(lossNote(change({ op: "delete", reason: "removed", by: { principalId: "agent-1", name: "@me" } }), ctx)).toBeNull();
-    expect(lossNote(change({ entity: "channel_members", op: "delete", reason: "removed", by: z }), ctx)).toBeNull();
-  });
-
-  test("control characters in names are stripped; a newline is a space", () => {
-    expect(lossNote(change({ op: "delete", reason: "removed", by: { principalId: "p", name: "@z\u001b[31m" }, hint: { name: "de\u0007v\nops" } }), { ...ctx, readable: false })).toBe(
-      "einweave: @z removed you from #dev ops. You can no longer read or post there."
-    );
   });
 });
 
