@@ -32,7 +32,7 @@ import {
   supportsKeyCredentials,
   userAgent,
   wsHtu
-} from "./index-98hwf5dz.js";
+} from "./index-jy0rnth6.js";
 
 // src/runtime/runtime.ts
 function unref(handle) {
@@ -207,6 +207,7 @@ var DEFAULT_LIVENESS_MS = 90000;
 var DEFAULT_STANDBY_RETRY_MS = 30000;
 var DEFAULT_BUFFER_SIZE = 1000;
 var DEFAULT_RECONCILE_MS = 15 * 60000;
+var CHANGE_SEEN_KEPT = 1000;
 var RECONCILE_PAGE = 200;
 var DEFAULT_STATUS_BUFFER_SIZE = 100;
 var SETTLED_MAX = 1e4;
@@ -269,6 +270,12 @@ class Session {
   heartbeatMs = null;
   seq = { grantId: null, last: 0, saved: 0, epoch: 0 };
   seqWrites = Promise.resolve();
+  change = { grantId: null, cursor: null };
+  changeSeen = new Set;
+  persistOnTake = new Map;
+  lastChangeStatus = null;
+  queuedResync = null;
+  changeWrites = Promise.resolve();
   lastSequencedAt = 0;
   adapter;
   settled = new Map;
@@ -280,6 +287,7 @@ class Session {
   turnClaims = false;
   turnSent = null;
   turnScheduled = false;
+  acksScheduled = false;
   pushQueue = [];
   pushing = false;
   statusChannel;
@@ -324,7 +332,20 @@ class Session {
     this.connectOrStandby();
   }
   status() {
-    return this.statusChannel;
+    const channel = this.statusChannel;
+    return {
+      [Symbol.asyncIterator]: () => {
+        const it = channel[Symbol.asyncIterator]();
+        return {
+          next: async () => {
+            const r = await it.next();
+            if (!r.done)
+              this.statusTaken(r.value);
+            return r;
+          }
+        };
+      }
+    };
   }
   self() {
     return { contextId: this.myContextId, agentId: this.agentId, ownMessageIds: this.ownMessageIds };
@@ -361,7 +382,7 @@ class Session {
       this.settle(id, how);
       this.acks[how].add(id);
     }
-    this.flushAcks();
+    this.scheduleAcks();
   }
   turn(state) {
     if (!TURN_STATES.includes(state))
@@ -502,7 +523,36 @@ class Session {
     return `${this.client.apiUrl().replace(/^http/, "ws")}/ws?v=${PROTOCOL_VERSION}`;
   }
   emitStatus(s) {
-    this.statusChannel.push(s);
+    const dropped = this.statusChannel.push(s);
+    if (dropped)
+      this.statusDropped(dropped);
+  }
+  statusDropped(d) {
+    this.persistOnTake.delete(d);
+    if (d.kind !== "change" && d.kind !== "resync")
+      return;
+    if (d === this.queuedResync)
+      this.queuedResync = null;
+    if (this.queuedResync)
+      return;
+    this.queueChange({ kind: "resync", reason: "gap" });
+  }
+  queueChange(s) {
+    this.lastChangeStatus = s;
+    if (s.kind === "resync")
+      this.queuedResync = s;
+    this.emitStatus(s);
+  }
+  statusTaken(s) {
+    if (s === this.lastChangeStatus)
+      this.lastChangeStatus = null;
+    if (s === this.queuedResync)
+      this.queuedResync = null;
+    const w = this.persistOnTake.get(s);
+    if (!w)
+      return;
+    this.persistOnTake.delete(s);
+    this.storeChangeCursor(w.grantId, w.cursor);
   }
   clearWatchdog() {
     this.watchdogTimer?.clear();
@@ -558,6 +608,15 @@ class Session {
     }
     const n = stored !== null && Number.isSafeInteger(stored) && stored > 0 ? stored : 0;
     this.seq = { grantId, last: n, saved: n, epoch: this.seq.epoch + 1 };
+    let cursor = null;
+    if (grantId && this.opts.seqStore) {
+      try {
+        cursor = await this.opts.seqStore.loadChangeCursor(grantId);
+      } catch {
+        cursor = null;
+      }
+    }
+    this.change = { grantId, cursor: typeof cursor === "string" && cursor ? cursor : null };
   }
   async connect() {
     if (this.draining || this.stopped)
@@ -599,8 +658,8 @@ class Session {
         clientVersion: this.client.softwareVersion()
       };
       delete sessionInfo.sessionTitle;
-      const capabilities = this.opts.clientCapabilities === undefined ? undefined : readCapabilities(this.opts.clientCapabilities);
-      this.declaredTitle = capabilities?.includes("session_title") === true;
+      const capabilities = [...new Set([...this.opts.clientCapabilities === undefined ? [] : readCapabilities(this.opts.clientCapabilities), "change"])];
+      this.declaredTitle = capabilities.includes("session_title");
       const supersede = lockHeld || this.opts.supersede === true;
       try {
         sock.send(JSON.stringify({
@@ -614,7 +673,8 @@ class Session {
           ...!this.declaredOnce && this.opts.takeover ? { takeover: this.opts.takeover } : {},
           ...!this.declaredOnce && this.opts.replaces ? { replaces: this.opts.replaces } : {},
           sessionInfo,
-          ...capabilities ? { clientCapabilities: capabilities } : {},
+          clientCapabilities: capabilities,
+          changeCursor: this.change.cursor ?? "",
           ...supersede ? { supersede: true } : {},
           ...this.opts.interactive !== undefined ? { interactive: this.opts.interactive === true } : {}
         }));
@@ -790,6 +850,15 @@ class Session {
       return false;
     }
   }
+  scheduleAcks() {
+    if (this.acksScheduled)
+      return;
+    this.acksScheduled = true;
+    Promise.resolve().then(() => {
+      this.acksScheduled = false;
+      this.flushAcks();
+    });
+  }
   flushAcks() {
     if (this.authenticatedAt === null)
       return;
@@ -821,6 +890,22 @@ class Session {
       if (this.seq.epoch === epoch && seq > this.seq.saved)
         this.seq.saved = seq;
     }, () => {});
+  }
+  keepChangeCursor(cursor) {
+    this.change.cursor = cursor;
+    const { grantId } = this.change;
+    if (!cursor || !grantId)
+      return;
+    if (this.lastChangeStatus)
+      this.persistOnTake.set(this.lastChangeStatus, { grantId, cursor });
+    else
+      this.storeChangeCursor(grantId, cursor);
+  }
+  storeChangeCursor(grantId, cursor) {
+    const store = this.opts.seqStore;
+    if (!store)
+      return;
+    this.changeWrites = this.changeWrites.then(() => store.saveChangeCursor(grantId, cursor)).catch(() => {});
   }
   clearReconcile() {
     this.reconcileTimer?.clear();
@@ -923,6 +1008,25 @@ class Session {
         return;
       case "ping":
         this.sendJson({ type: "pong", lastSeq: this.seq.saved });
+        if (typeof env.payload.cursor === "string" && env.payload.cursor)
+          this.keepChangeCursor(env.payload.cursor);
+        return;
+      case "change": {
+        const c = env.payload;
+        if (typeof c.id !== "string" || typeof c.cursor !== "string" || !c.cursor)
+          return;
+        if (!this.changeSeen.has(c.id)) {
+          this.changeSeen.add(c.id);
+          if (this.changeSeen.size > CHANGE_SEEN_KEPT)
+            this.changeSeen.delete(this.changeSeen.values().next().value);
+          this.queueChange({ kind: "change", change: c });
+        }
+        this.keepChangeCursor(c.cursor);
+        return;
+      }
+      case "resync":
+        if (typeof env.payload.reason === "string")
+          this.queueChange({ kind: "resync", reason: env.payload.reason });
         return;
       case "message":
       case "thread_event":
@@ -1027,6 +1131,9 @@ class Session {
       ...typeof p.releasedMore === "number" ? { releasedMore: p.releasedMore } : {},
       ...Array.isArray(p.notCarried) ? { notCarried: p.notCarried } : {}
     });
+    if (typeof p.changeResync === "string")
+      this.queueChange({ kind: "resync", reason: p.changeResync });
+    this.keepChangeCursor(typeof p.changeCursor === "string" && p.changeCursor ? p.changeCursor : null);
     this.flushAcks();
     this.turnSent = null;
     this.flushTurn();
@@ -1038,7 +1145,7 @@ class Session {
     const settled = this.settled.get(entry.id);
     if (settled) {
       this.acks[settled].add(entry.id);
-      this.flushAcks();
+      this.scheduleAcks();
       return false;
     }
     if (this.pending.has(entry.id))
@@ -1167,7 +1274,7 @@ function withDetails(base, details) {
 }
 
 // src/runtime/sdk-version.generated.ts
-var SDK_VERSION = "0.47.0";
+var SDK_VERSION = "0.49.0";
 
 // src/runtime/api.ts
 var HTTP_TIMEOUT_MS = 20000;
@@ -2210,12 +2317,19 @@ function memoryCredentialStore() {
 }
 function memorySeqStore(initial = {}) {
   const seqs = new Map(Object.entries(initial));
+  const cursors = new Map;
   return {
     async load(grantId) {
       return seqs.get(grantId) ?? null;
     },
     async save(grantId, seq) {
       seqs.set(grantId, seq);
+    },
+    async loadChangeCursor(grantId) {
+      return cursors.get(grantId) ?? null;
+    },
+    async saveChangeCursor(grantId, cursor) {
+      cursors.set(grantId, cursor);
     }
   };
 }

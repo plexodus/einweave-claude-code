@@ -7,7 +7,7 @@ import {
   isP256PrivateJwk,
   joinStateSeq,
   randomB64url
-} from "./index-98hwf5dz.js";
+} from "./index-jy0rnth6.js";
 
 // src/node/store.ts
 import { mkdirSync as mkdirSync3, readFileSync as readFileSync3, readdirSync as readdirSync2, statSync as statSync2, unlinkSync as unlinkSync2 } from "node:fs";
@@ -454,9 +454,22 @@ function fileSeqStore(dir) {
         return;
       writeAtomic(join2(dir, grantId), `${seq}
 `);
+    },
+    async loadChangeCursor(grantId) {
+      if (!GRANT_ID.test(grantId))
+        return null;
+      const c = (readText(join2(dir, `${grantId}.change`)) ?? "").trim();
+      return CHANGE_CURSOR.test(c) ? c : null;
+    },
+    async saveChangeCursor(grantId, cursor) {
+      if (!GRANT_ID.test(grantId) || !CHANGE_CURSOR.test(cursor))
+        return;
+      writeAtomic(join2(dir, `${grantId}.change`), `${cursor}
+`);
     }
   };
 }
+var CHANGE_CURSOR = /^[A-Za-z0-9_-]{1,256}$/;
 function sweepOrphanTemps(dir, minAgeMs = 60000) {
   const OWN_TMP = /^(key\.json|state|installation\.json|attempt)\.\d+\.\d+\.[A-Za-z0-9_-]+\.tmp$/;
   let n = 0;
