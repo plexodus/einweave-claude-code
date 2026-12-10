@@ -364,7 +364,7 @@ describe("the window follows its checkout (RFC-039 D7)", () => {
       await client.callTool({ name: "disconnect", arguments: {} });
       await client.callTool({ name: "connect", arguments: {} });
       expect(await until(() => stub.stats.authCapabilities.length >= 2, 10_000)).toBe(true);
-      expect(stub.stats.authCapabilities.at(-1)).toEqual(["session_title"]);
+      expect(stub.stats.authCapabilities.at(-1)).toEqual(["session_title", "change"]) // SDK 0.49 declares `change` itself;
     });
   }, 60_000);
 

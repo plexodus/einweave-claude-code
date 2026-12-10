@@ -95,6 +95,7 @@ import { TurnList } from "./turn/list";
 import { parseTurnPost } from "./turn/post";
 import { TOOL_TURN } from "./turn/tools";
 import { agentNames, seenLine } from "./receipt-line";
+import { changeMoves, lossNote, tellsLoss, Reloader, takesStatus, type Change } from "./access-sync";
 import { quoteName, sessionNameOf } from "./session-name";
 import { CheckoutSource, checkoutDetails } from "./checkout";
 import { currentInstallationId, deleteNamingCache, readNamingCache, writeNamingCache, type Naming } from "./naming-cache";
@@ -821,59 +822,72 @@ function rememberSentMessage(id: string, type: string): void {
   }
 }
 
-// Channel name→id map. Loaded lazily: when a message names a channel not in it
-// (`warmChannelName`), for a starting scope, and by the pane and tools that name channels.
-let channelNameToId: Map<string, string> | null = null;
+// Channel id → name (and whether it is public), for DISPLAY only: a channel the model TYPES resolves on the server
+// (`?name=`, RFC-032 D8). Loaded lazily: when a message names a channel not in it (`warmChannelName`), and by the pane
+// and tools that show channels. Kept current by the change stream (RFC-032, 0.57.0): a `channel` / `channel_members`
+// change or a `resync` marks it, and `channelReload` loads it again, at least once after the mark.
+let channelsById: Map<string, string> | null = null;
+/** Each load's number, and the newest applied: a load that started earlier and answers later never puts back an older list. */
+let channelLoadSeq = 0;
+let channelLoadApplied = 0;
 let channelMapPromise: Promise<boolean> | null = null;
 let channelMapAttemptedAt = 0;
 // Refresh floor: a channel id the map can never resolve (e.g. not visible to
-// this token) must not trigger one request per inbound message. Kept short —
-// messages from a channel created after the last load are dropped until the
-// map can be refreshed.
+// this token) must not trigger one request per inbound message.
 const CHANNEL_MAP_MIN_REFRESH_MS = 5000;
+/** How long a reader waits for a reload a change asked for before it shows what it has (display only). */
+const CHANNEL_FRESH_WAIT_MS = 3000;
 
-/** True when the server ANSWERED with a channel list (even an empty one); false for any failure to ask or be answered. */
-async function loadChannelMap(): Promise<boolean> {
-  channelMapAttemptedAt = Date.now();
+/** `GET /api/channels` as answered: every channel this agent can see, or null when the server did not ANSWER with a list. */
+async function fetchChannelList(): Promise<{ id: string; name: string }[] | null> {
   try {
     const res = await apiFetch("/api/channels");
-    if (!res.ok) return false;
+    if (!res.ok) return null;
     const data = (await res.json()) as any;
     // A 200 that is not a channel list (a proxy page, `{}`) is not an ANSWER: it must never read as "no channels".
-    if (!Array.isArray(data?.channels)) return false;
-    const next = new Map<string, string>();
-    for (const ch of data.channels) {
-      if (ch?.name && ch?.id) next.set(String(ch.name), String(ch.id));
-    }
-    // An empty answer is still an answer (RFC-028: "no name resolves" must be told apart from "the map never
-    // loaded"), but it never REPLACES a map we already hold -- that would forget every name until the next refresh.
-    if (next.size === 0 && channelNameToId) {
-      process.stderr.write(`einweave channel: channel map response had no channels — keeping previous map\n`);
-      return true;
-    }
-    channelNameToId = next;
-    return true;
+    if (!Array.isArray(data?.channels)) return null;
+    return (data.channels as any[]).filter((ch) => ch?.id && ch?.name).map((ch) => ({ id: String(ch.id), name: String(ch.name) }));
   } catch (err) {
     process.stderr.write(`einweave channel: failed to load channel map: ${err}\n`);
-    return false;
+    return null;
   }
 }
 
-/** A channel NAME or id (as typed) to its id via the loaded map; null when neither is known. */
-function channelIdOf(ref: string): string | null {
-  const r = ref.replace(/^#/, "");
-  if (UUID_ID_RE.test(r)) return r.toLowerCase();
-  // Any case: names are one per workspace regardless of case (server migration 0018).
-  const want = r.toLowerCase();
-  for (const [name, id] of channelNameToId ?? []) if (name.toLowerCase() === want) return id;
-  return null;
+/**
+ * True when the server ANSWERED with a channel list (even an empty one); false for any failure to ask or be answered.
+ * `acceptEmpty`: a reload a change asked for takes an empty list as it is (the agent may have lost its last channel);
+ * a lazy load never lets an empty answer REPLACE a map it holds -- that would forget every name until the next one.
+ */
+async function loadChannelMap(opts: { acceptEmpty?: boolean } = {}): Promise<boolean> {
+  channelMapAttemptedAt = Date.now();
+  const seq = ++channelLoadSeq;
+  const list = await fetchChannelList();
+  if (!list) return false;
+  if (seq < channelLoadApplied) return true; // a newer list is already in: this one read the state before it
+  if (list.length === 0 && channelsById && !opts.acceptEmpty) {
+    process.stderr.write(`einweave channel: channel map response had no channels — keeping previous map\n`);
+    return true;
+  }
+  channelLoadApplied = seq;
+  channelsById = new Map(list.map((ch) => [ch.id, ch.name]));
+  return true;
 }
+
+/** RFC-032 M3: a change marks the map; a load STARTED after the mark clears it (retried while authenticated). */
+const channelReload = new Reloader(() => loadChannelMap({ acceptEmpty: true }), { canTry: () => authenticated });
+
+/**
+ * A change moved the channel map: reload it -- if it is loaded or loading (a first load in flight read the state
+ * before the change). Neither: the first load will be fresh.
+ */
+function channelMapMoved(): void {
+  if (channelsById || channelMapPromise) channelReload.mark();
+}
+
 const UUID_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function channelNameOf(channelId: string): string {
-  if (!channelNameToId) return "";
-  for (const [name, id] of channelNameToId) if (id === channelId) return name;
-  return "";
+  return channelsById?.get(channelId) ?? "";
 }
 
 /**
@@ -889,8 +903,10 @@ function warmChannelName(channelId: string | null | undefined): void {
 }
 
 // Single in-flight load, rate-limited. Resolves once the map is as fresh as
-// it is going to get.
+// it is going to get: a reload a change asked for, while it is loading, is waited for (bounded) -- never one that is
+// backing off or cannot run (signed out), which would stall every reader for nothing.
 function ensureChannelMap(): Promise<unknown> {
+  if (channelReload.loading) return channelReload.fresh(CHANNEL_FRESH_WAIT_MS);
   if (channelMapPromise) return channelMapPromise;
   if (Date.now() - channelMapAttemptedAt < CHANNEL_MAP_MIN_REFRESH_MS) {
     return Promise.resolve();
@@ -1792,34 +1808,48 @@ let scopeSetHere = false;
 type StartScope = { mode: "channels"; channelIds: string[] } | { mode: "none" };
 const MAX_SCOPE_CHANNELS = 200; // the server's limit; refuse locally with a clear message instead of a 4008
 
-/** Load the channel list for scope resolution: a few tries in a row (the 5 s floor is for message-driven refreshes). */
-async function loadMapForScope(): Promise<boolean> {
-  for (let i = 0; i < 3; i++) {
-    if (await loadChannelMap()) return true;
-    await Bun.sleep(400 * (i + 1));
-  }
-  return false;
-}
-
-/** EINWEAVE_CHANNELS against the LOADED channel list: the scope, and the entries that name no channel this agent sees. */
-function resolveEnvScope(): { scope: StartScope; missing: string[] } {
-  const known = new Set(channelNameToId?.values() ?? []);
+/**
+ * EINWEAVE_CHANNELS as the server resolves it NOW (RFC-032 D8: a typed channel never resolves from a local list): a
+ * name by `?name=` (folded in SQL, the one place names are), an id against the list as answered. The scope, and the
+ * entries that name no channel this agent sees. Null when the server could not be asked.
+ */
+async function resolveEnvScope(): Promise<{ scope: StartScope; missing: string[] } | null> {
+  const refs = STARTING_SCOPE_CHANNELS.map((ref) => ref.replace(/^#/, ""));
+  // Each request is retried on its own (a server mid-restart): one failure must not cost every other name's answer.
+  const retried = async <T>(ask: () => Promise<T | undefined>): Promise<T | undefined> => {
+    for (let i = 0; i < 3; i++) {
+      const r = await ask();
+      if (r !== undefined) return r;
+      if (i < 2) await Bun.sleep(400 * (i + 1));
+    }
+    return undefined;
+  };
+  const visible = refs.some((r) => UUID_ID_RE.test(r)) ? await retried(async () => (await fetchChannelList()) ?? undefined) : [];
+  if (!visible) return null;
+  const known = new Set(visible.map((ch) => ch.id));
+  const found = await Promise.all(
+    refs.map(async (r): Promise<string | null | undefined> => {
+      if (UUID_ID_RE.test(r)) return known.has(r.toLowerCase()) ? r.toLowerCase() : null;
+      return retried(async () => {
+        try {
+          const res = await apiFetch(`/api/channels?name=${encodeURIComponent(r)}`);
+          if (!res.ok) return undefined;
+          const list = ((await res.json()) as any)?.channels;
+          if (!Array.isArray(list)) return undefined;
+          // More than one: a server that ignored `name` (older than this plugin) listed everything -- not an answer.
+          if (list.length > 1) return undefined;
+          return list[0]?.id ? String(list[0].id) : null;
+        } catch {
+          return undefined;
+        }
+      });
+    })
+  );
+  if (found.some((id) => id === undefined)) return null;
   const ids: string[] = [];
   const missing: string[] = [];
-  for (const ref of STARTING_SCOPE_CHANNELS) {
-    const id = channelIdOf(ref);
-    if (id && known.has(id)) ids.push(id);
-    else missing.push(ref);
-  }
+  found.forEach((id, i) => (id ? ids.push(id) : missing.push(STARTING_SCOPE_CHANNELS[i]!)));
   return { scope: ids.length > 0 ? { mode: "channels", channelIds: [...new Set(ids)] } : { mode: "none" }, missing };
-}
-
-/** Resolve, and if a name is missing refresh the list ONCE first: a channel created after the list was read. */
-async function resolveEnvScopeFresh(): Promise<{ scope: StartScope; missing: string[] }> {
-  const first = resolveEnvScope();
-  if (first.missing.length === 0) return first;
-  await loadChannelMap();
-  return resolveEnvScope();
 }
 
 function announceMissingScopeEntries(r: { scope: StartScope; missing: string[] }): void {
@@ -1846,8 +1876,8 @@ function applyStartingScopeWhenMapLoads(): void {
       for (let i = 0; i < 40 && !shuttingDown && !scopeSetHere; i++) {
         await Bun.sleep(Math.min(30_000, 2_000 * 2 ** i));
         if (scopeSetHere || shuttingDown || !authenticated || connectionKind !== "session") continue;
-        if (!(await loadChannelMap())) continue;
-        const r = await resolveEnvScopeFresh();
+        const r = await resolveEnvScope();
+        if (!r) continue;
         if (scopeSetHere) return; // a person set one while the list was loading: theirs stands
         const res = await apiFetch("/api/sessions/me/scope", { method: "PUT", body: JSON.stringify(r.scope) });
         if (!res.ok) continue;
@@ -1870,8 +1900,8 @@ function applyStartingScopeWhenMapLoads(): void {
  * EINWEAVE_CHANNELS (names or ids) as the starting scope for the FIRST auth frame, or null (nothing to send). The
  * server stores it on the grant (RFC-028 D6). Unset -> `none`: a Claude Code window takes only the threads it holds
  * and is told how much unheld work waits (the server default stays `all`; this is the client's choice, 2026-10-25).
- * After a SUCCESSFUL list load: some resolve -> those (the rest named to the model); none -> `none`, loudly. If the
- * list cannot be loaded -> null now, and the scope is set when it loads.
+ * Resolved on the server (`resolveEnvScope`): some resolve -> those (the rest named to the model); none -> `none`,
+ * loudly. If the server cannot be asked -> null now, and the scope is set once it can.
  */
 async function startingScopeFromEnv(): Promise<StartScope | null> {
   if (STARTING_SCOPE_CHANNELS.length === 0) return { mode: "none" };
@@ -1879,14 +1909,14 @@ async function startingScopeFromEnv(): Promise<StartScope | null> {
     notifyModel(`⚠️ EINWEAVE_CHANNELS lists ${STARTING_SCOPE_CHANNELS.length} channels; a scope holds at most ${MAX_SCOPE_CHANNELS}. No starting scope was set (the session keeps the scope it had) -- shorten the list or use /einweave:scope.`, "status");
     return null;
   }
-  if (!channelNameToId && !(await loadMapForScope())) {
+  const r = await resolveEnvScope();
+  if (!r) {
     process.stderr.write("einweave channel: channel list unavailable -- connecting without a starting scope; it is set when the list loads\n");
     // Missing work is worse than extra unheld work, so it connects -- but the model is told it is NOT narrowed yet.
     notifyModel("⚠️ EINWEAVE_CHANNELS is set but the channel list could not be read. Until it loads this session receives unheld work from ALL channels; the scope is applied automatically once the list loads.", "status");
     applyStartingScopeWhenMapLoads();
     return null;
   }
-  const r = await resolveEnvScopeFresh();
   announceMissingScopeEntries(r);
   return r.scope;
 }
@@ -1993,10 +2023,16 @@ async function openSession(opts: { takeover?: boolean; gatewayTakeover?: boolean
   standbyHolder = null;
   updateProcState(STATE_DIR, process.pid, "disconnected");
   void (async () => {
+    let prev: SessionStatus["kind"] | null = null;
     for await (const st of s.status()) {
-      if (session !== s) continue;
+      const after = prev;
+      prev = st.kind;
+      if (st.kind === "authenticated") sessionAgents.set(s, st.agentId ?? "");
+      if (!takesStatus(st.kind, { current: session === s, sameAgent: !!agentId && sessionAgents.get(s) === agentId })) continue;
       try {
-        onStatus(st);
+        // An auth's resync verdict comes right after its `authenticated`, which named the agent as it is now.
+        if (st.kind === "resync") onResync(st.reason, { nameIsFresh: after === "authenticated" && session === s });
+        else onStatus(st);
       } catch (err) {
         process.stderr.write(`einweave channel: status handling failed (${st.kind}): ${err}\n`);
       }
@@ -2021,8 +2057,85 @@ function closeSession(): void {
   else l?.release();
 }
 
+/** The agent each Session authenticated as: a replaced Session's change counts only for the same agent. */
+const sessionAgents = new WeakMap<Session, string>();
+
+/** RFC-032 D8: this agent's own `agent` row changed (a rename, a handle): read its name again, at least once. */
+const ownNameReload = new Reloader(
+  async () => {
+    const id = agentId;
+    if (!id) return true;
+    const { agents } = await sdkApi((api) => api.agents.list());
+    const me = agents.find((a) => a.id === id);
+    if (me && agentId === id) {
+      agentName = me.name;
+      agentHandle = me.handle ?? "";
+      if (uiWatch.subscribers() > 0) refreshUi();
+    }
+    return true;
+  },
+  { canTry: () => authenticated }
+);
+
+/** Changes whose loss note was said: a replaced Session and its successor can both take the same one. */
+const notedLosses = new Set<string>();
+const NOTED_LOSSES_MAX = 200;
+
+/**
+ * RFC-032 D8 (0.57.0): something this agent can see changed. Drop what it moves (the channel names, the workspace,
+ * an agent's name), and tell the model once of a channel it lost.
+ */
+function onChange(c: Change): void {
+  const moves = changeMoves(c);
+  // The name as this window knew it BEFORE the change (the reload below replaces it).
+  const known = channelsById?.get(c.entityId);
+  if (moves.channels) channelMapMoved();
+  if (moves.workspace) dropWorkspace();
+  if (moves.agent) {
+    agentNameOf.forget(moves.agent);
+    if (moves.agent === agentId) ownNameReload.mark();
+  }
+  if (!tellsLoss(c, agentId) || notedLosses.has(c.id)) return;
+  notedLosses.add(c.id);
+  if (notedLosses.size > NOTED_LOSSES_MAX) notedLosses.delete(notedLosses.values().next().value!);
+  const name = known;
+  void stillReadable(c.entityId).then((readable) => {
+    const note = lossNote(c, { agentId, name, readable });
+    if (note) notifyModel(note, "status");
+    process.stderr.write(`einweave channel: lost access: ${c.entity} ${c.entityId} (${c.reason})\n`);
+  });
+}
+
+/**
+ * Whether the server still lets this agent read a channel it lost (a public one), asked NOW: what the window knew
+ * before may be nothing (the map is lazy) or older than the change. Undefined when it could not be asked.
+ */
+async function stillReadable(channelId: string): Promise<boolean | undefined> {
+  try {
+    const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}`);
+    if (res.status === 404) return false; // every refusal answers as a missing channel
+    if (!res.ok) return undefined;
+    const body = (await res.json().catch(() => null)) as any;
+    return body?.channel?.id === channelId ? true : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** RFC-032 D5: the change stream could not resume -- refetch everything a change could have moved. */
+function onResync(reason: string, opts: { nameIsFresh: boolean }): void {
+  channelMapMoved();
+  dropWorkspace();
+  agentNameOf.forget();
+  if (!opts.nameIsFresh) ownNameReload.mark();
+  process.stderr.write(`einweave channel: change stream resync (${reason}) -- cached channels, workspace and names reloaded\n`);
+}
+
 function onStatus(st: SessionStatus): void {
   switch (st.kind) {
+    case "change":
+      onChange(st.change);
+      return;
     case "authenticated": {
       agentId = st.agentId ?? "";
       agentName = st.agentName ?? "";
@@ -2063,6 +2176,9 @@ function onStatus(st: SessionStatus): void {
       // Authenticated means this copy holds the session lock — also when it got it from the
       // SDK's standby retry rather than openSession. The socket follows the lock.
       void ctlMgr?.ensure();
+      // RFC-032: a reload a change asked for while signed out (or the socket was down) runs now.
+      channelReload.resume();
+      ownNameReload.resume();
       process.stderr.write(`einweave channel: authenticated as ${agentName} (${agentId})${myContextId ? ` context ${myContextId}` : ""}\n`);
       return;
     }
@@ -2812,13 +2928,22 @@ function apiErrorText(e: unknown): string {
  * parses a typed thread reference against (PR K), so a key costs one request, not two.
  */
 let workspaceCache: { agent: string; ws: MyWorkspace } | null = null;
+/** Bumped by `dropWorkspace`: a fetch that started before the drop read the settings from before it, and is not kept. */
+let workspaceGen = 0;
 async function myWorkspace(): Promise<MyWorkspace> {
   if (workspaceCache && workspaceCache.agent === agentId) return workspaceCache.ws;
   const agent = agentId;
+  const gen = workspaceGen;
   const ws = await sdkApi((api) => api.me.workspace());
   // No workspace id (a server that cannot say yet): every key would read "no work item" for good. Ask again next time.
-  if (ws.workspaceId) workspaceCache = { agent, ws };
+  if (ws.workspaceId && gen === workspaceGen) workspaceCache = { agent, ws };
   return ws;
+}
+
+/** RFC-032 D8: the workspace's settings changed (`workspace_settings`: its item prefix), or a `resync`. */
+function dropWorkspace(): void {
+  workspaceGen++;
+  workspaceCache = null;
 }
 
 /** RFC-035 D1: the link templates. Null (no web app, or an older server) = rows carry no url; never fails the read it decorates. */
