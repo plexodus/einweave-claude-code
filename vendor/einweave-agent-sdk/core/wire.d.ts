@@ -53,13 +53,13 @@ export declare const SESSION_DETAIL_KEYS: readonly ["repoName", "worktreeName", 
  * RFC-039 D5: what a client declares it supports (`Session` option `clientCapabilities`): `session_title` = it reports
  * its runtime's window title (`session.setTitle`); `checkout_title` = it names its own window after its checkout.
  */
-export declare const CLIENT_CAPABILITIES: readonly ["session_title", "checkout_title", "change"];
+export declare const CLIENT_CAPABILITIES: readonly ["session_title", "checkout_title"];
 export type ClientCapability = (typeof CLIENT_CAPABILITIES)[number];
 /** RFC-039 D3: where a runtime's title was read (`session.setTitle`'s `source`). */
 export declare const TITLE_SOURCES: readonly ["hook", "transcript_custom", "transcript_ai"];
 export type TitleSource = (typeof TITLE_SOURCES)[number];
 /** What the server offers an agent connection beyond the version's grammar (`authenticated.capabilities`). */
-export declare const AGENT_SERVER_CAPABILITIES: readonly ["session_names", "change"];
+export declare const AGENT_SERVER_CAPABILITIES: readonly ["session_names"];
 /** What a message is, as a sender names it. Code is not a type: a Markdown fence (`fence`) is. */
 export declare const MESSAGE_TYPES: readonly ["text", "question", "status", "response"];
 export type MessageType = (typeof MESSAGE_TYPES)[number];
