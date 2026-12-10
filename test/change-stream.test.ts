@@ -123,10 +123,10 @@ const shownNames = async (c: any) => (await ui(c))?.session?.scope?.channelNames
 const namesAre = (c: any, want: string[]) => until(async () => JSON.stringify(await shownNames(c)) === JSON.stringify(want), 8000);
 
 describe("RFC-032 change stream (0.57.0)", () => {
-  test("declares `change`, sends an empty cursor first; a channel change reloads the shown names; a resync reloads them all", async () => {
+  test("declares nothing for it (SDK 0.51), sends an empty cursor first; a channel change reloads the shown names; a resync reloads them all", async () => {
     await run(async (c, _n, ctx) => {
       expect(await namesAre(c, ["dev", "lobby"])).toBe(true);
-      expect(ctx.stub.stats.authCapabilities[0]).toContain("change");
+      expect(ctx.stub.stats.authCapabilities[0]).not.toContain("change");
       expect(ctx.stub.stats.authChangeCursors[0]).toBe("");
 
       // Renamed on the server: nothing tells the window but the change (the map holds the name; no miss reloads it).

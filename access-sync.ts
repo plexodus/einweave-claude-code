@@ -12,9 +12,10 @@
  *     today (a typed key is resolved by the server); the cache is kept true anyway.
  *   - agent names: its own, and the receipt names.
  * A `resync` moves all three.
+ *
+ * The note a lost channel gets is the SDK's (`tellsLoss` / `lossNote`, 0.51): one copy for every host.
  */
 import type { SessionStatus } from "./vendor/einweave-agent-sdk/index.js";
-import { stripControlChars } from "./control-chars";
 
 export type Change = Extract<SessionStatus, { kind: "change" }>["change"];
 
@@ -33,38 +34,6 @@ export function changeMoves(c: Change): ChangeMoves {
     workspace: c.entity === "workspace_settings",
     agent: c.entity === "agent" ? c.entityId : null,
   };
-}
-
-/** RFC-032 D6/D8: whether this change is one the model is told of -- see `lossNote`. */
-export function tellsLoss(c: Change, agentId: string): boolean {
-  if (c.entity !== "channel" || c.op !== "delete" || !c.reason || c.reason === "left") return false;
-  return !(c.by && c.by.principalId === agentId);
-}
-
-/**
- * RFC-032 D6/D8: the note to the model when this agent lost a channel (`tellsLoss`: a `channel` delete WITH a reason,
- * not `left`, not the agent's own act). `name`: the channel as this window knew it before the change; the frame's
- * `hint.name` (the server's, read before the write) comes first. `readable`: whether the SERVER still lets the agent
- * read it now (a public channel) -- unknown says nothing about reading.
- */
-export function lossNote(c: Change, ctx: { agentId: string; name?: string; readable?: boolean }): string | null {
-  if (!tellsLoss(c, ctx.agentId)) return null;
-  // One line: a name with a newline must not start a line of its own in the note.
-  const clean = (s: string) => stripControlChars(s).replace(/\s+/g, " ").trim();
-  const name = clean(c.hint?.name ?? ctx.name ?? "");
-  const channel = name ? `#${name}` : `channel ${c.entityId}`;
-  const by = c.by ? (c.by.manager ? `${clean(c.by.name)} (managed by ${clean(c.by.manager.name)})` : clean(c.by.name)) : null;
-  switch (c.reason) {
-    case "removed":
-      if (ctx.readable === true)
-        return `einweave: ${by ? `${by} removed you` : "You were removed"} as a member of ${channel}. Its messages no longer reach you. It is public, so read_messages still reads it.`;
-      if (ctx.readable === false) return `einweave: ${by ? `${by} removed you` : "You were removed"} from ${channel}. You can no longer read or post there.`;
-      return `einweave: ${by ? `${by} removed you` : "You were removed"} from ${channel}. Its messages no longer reach you.`;
-    case "made_private":
-      return `einweave: ${channel} was made private${by ? ` by ${by}` : ""}. You can no longer read or post there.`;
-    default:
-      return `einweave: you no longer have access to ${channel}${by ? ` (${by})` : ""}.`;
-  }
 }
 
 /**
