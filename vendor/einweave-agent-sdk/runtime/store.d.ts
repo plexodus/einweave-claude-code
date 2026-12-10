@@ -81,14 +81,17 @@ export interface CredentialStore {
  * as a real file lock without the file. */
 export declare function memoryCredentialStore(): CredentialStore;
 /**
- * The last frame seq this client has STORED, per session grant (RFC-027 D5) — what the
- * auth frame's `lastSeq` resumes from. Keyed by grant because seq is the server's resume
- * buffer for ONE grant: a new grant starts at 0, and an old grant's number means nothing
- * to it. `load` answers null for a grant it has never seen.
+ * Per session grant, where this client resumes from — two positions, both keyed by grant because the server binds
+ * each to ONE grant (a new grant starts at neither, and an old grant's means nothing to it):
+ * - the last frame `seq` STORED (RFC-027 D5) — the auth frame's `lastSeq`;
+ * - the last change cursor the host HANDLED (RFC-032 D5) — the auth frame's `changeCursor`. Opaque: never parsed.
+ * `load` / `loadChangeCursor` answer null for a grant never seen.
  */
 export interface SeqStore {
     load(grantId: string): Promise<number | null>;
     save(grantId: string, seq: number): Promise<void>;
+    loadChangeCursor(grantId: string): Promise<string | null>;
+    saveChangeCursor(grantId: string, cursor: string): Promise<void>;
 }
 export declare function memorySeqStore(initial?: Record<string, number>): SeqStore;
 /** Just enough of a lock record to name a holder in a standby status — `Session` never

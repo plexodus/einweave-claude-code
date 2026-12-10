@@ -93,8 +93,13 @@ export interface StubOptions {
    * repo's own manager.ts tests need.
    */
   tooOldMints?: number;
-  /** What GET /api/channels answers (`{channels}`); unset = the generic empty answer. */
-  channels?: Array<{ id: string; name: string }>;
+  /** What GET /api/channels answers (`{channels}`); unset = the generic empty answer. Read per request: mutate it in place. */
+  channels?: Array<{ id: string; name: string; visibility?: string }>;
+  /**
+   * RFC-032 D5, as the server: `authenticated` carries a `changeCursor`, and a `changeResync: "invalid"` when the auth
+   * presented none it issued (`""` included). Absent = a server without the change stream.
+   */
+  changeStream?: boolean;
   /** Answers `/api/*` requests the stub does not know (after the credential check): return a Response to take it over. */
   api?: (req: Request, url: URL) => Response | Promise<Response | undefined> | undefined;
   /** The thread ids the `authenticated` frame reports as held (RFC-028). */
@@ -189,6 +194,8 @@ export function createAuthCore(opts: StubOptions = {}) {
     /** RFC-039 D3/D5: each auth frame's `sessionInfo` and `clientCapabilities`, in order (absent → undefined). */
     authSessionInfo: [] as Array<Record<string, unknown> | undefined>,
     authCapabilities: [] as unknown[],
+    /** RFC-032 D5: each auth frame's `changeCursor`, in order (absent → undefined). */
+    authChangeCursors: [] as unknown[],
     /** RFC-039 D3/D6: `session_title` frames as received, and `title_drift` frames. */
     titles: [] as Array<{ title: unknown; source: unknown }>,
     drifts: 0,
@@ -741,6 +748,7 @@ export type AuthCore = ReturnType<typeof createAuthCore>;
 
 export function startAuthStub(opts: StubOptions = {}) {
   const core = createAuthCore(opts);
+  let changeSeq = 0;
   const server = Bun.serve<{ session: string }>({
     // 127.0.0.1, never the wildcard default — see stub-loopback-bind.test.ts.
     hostname: "127.0.0.1",
@@ -796,6 +804,7 @@ export function startAuthStub(opts: StubOptions = {}) {
           core.stats.authInteractive.push(f.interactive);
           core.stats.authSessionInfo.push(f.sessionInfo);
           core.stats.authCapabilities.push(f.clientCapabilities);
+          core.stats.authChangeCursors.push(f.changeCursor);
           const forced = core.takeForcedAuthClose();
           if (forced) {
             core.stats.refusals.push(`ws:forced ${forced.code}`);
@@ -810,7 +819,7 @@ export function startAuthStub(opts: StubOptions = {}) {
           }
           ws.data.session = a.session;
           const s = core.sessions.get(a.session)!;
-          ws.send(JSON.stringify({ v: 2, type: "authenticated", payload: { agentId: "agent-1", agentName: "Agent", contextId: s.key, kind: f.kind, scope: f.scope ? { mode: f.scope.mode, channelIds: f.scope.channelIds ?? [] } : { mode: "all", channelIds: [] }, holds: opts.holds ?? [], ...(opts.sessionName !== undefined ? { name: opts.sessionName, nameSource: opts.sessionNameSource ?? "derived" } : {}), ...(opts.naming ? { naming: opts.naming, capabilities: ["session_names"] } : {}) } }));
+          ws.send(JSON.stringify({ v: 2, type: "authenticated", payload: { agentId: "agent-1", agentName: "Agent", contextId: s.key, kind: f.kind, scope: f.scope ? { mode: f.scope.mode, channelIds: f.scope.channelIds ?? [] } : { mode: "all", channelIds: [] }, holds: opts.holds ?? [], ...(opts.changeStream ? { changeCursor: `c${changeSeq}`, ...(/^c\d+$/.test(String(f.changeCursor)) ? {} : { changeResync: "invalid" }) } : {}), ...(opts.sessionName !== undefined ? { name: opts.sessionName, nameSource: opts.sessionNameSource ?? "derived" } : {}), ...(opts.naming ? { naming: opts.naming, capabilities: ["session_names"] } : {}) } }));
         } else if (f.type === "session_title") {
           core.stats.titles.push({ title: f.title, source: f.source });
         } else if (f.type === "title_drift") {
@@ -846,6 +855,16 @@ export function startAuthStub(opts: StubOptions = {}) {
         const payload = { event: "updated", agentId: "agent-1", contextId: s.key, name, nameSource, timestamp: new Date().toISOString() };
         (ws as any).send(JSON.stringify({ v: 2, type: "agent_context", payload }));
       }
+    },
+    /** RFC-032 D2: a `change` frame to every socket (a cursor and an id of its own unless given). */
+    pushChange(c: { entity: string; entityId: string; op: "upsert" | "delete"; id?: string; hint?: Record<string, unknown>; reason?: string; by?: Record<string, unknown> }) {
+      changeSeq++;
+      const payload = { id: c.id ?? String(changeSeq).padStart(22, "A"), cursor: `c${changeSeq}`, ...c };
+      for (const ws of core.sockets) (ws as any).send(JSON.stringify({ v: 2, type: "change", payload }));
+    },
+    /** RFC-032 D5: a `resync` frame to every socket. */
+    pushResync(reason = "gap") {
+      for (const ws of core.sockets) (ws as any).send(JSON.stringify({ v: 2, type: "resync", payload: { reason } }));
     },
     stop: () => server.stop(true),
   };

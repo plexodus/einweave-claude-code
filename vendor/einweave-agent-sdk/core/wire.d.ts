@@ -25,7 +25,7 @@ export interface Envelope<T = unknown> {
     payload: T;
 }
 /** Never sequenced, never buffered, never replayed. */
-export declare const CONTROL_FRAME_TYPES: readonly ["authenticated", "reauthenticated", "error", "auth_required", "ping", "pong", "invalid_session", "drain", "session_naming"];
+export declare const CONTROL_FRAME_TYPES: readonly ["authenticated", "reauthenticated", "error", "auth_required", "ping", "pong", "invalid_session", "drain", "session_naming", "change", "resync"];
 /**
  * What a connection declares it is. REQUIRED on the auth frame — the server never infers
  * one, and a frame without it is refused 4008 "client too old". `gateway`: the agent's one
@@ -53,13 +53,13 @@ export declare const SESSION_DETAIL_KEYS: readonly ["repoName", "worktreeName", 
  * RFC-039 D5: what a client declares it supports (`Session` option `clientCapabilities`): `session_title` = it reports
  * its runtime's window title (`session.setTitle`); `checkout_title` = it names its own window after its checkout.
  */
-export declare const CLIENT_CAPABILITIES: readonly ["session_title", "checkout_title"];
+export declare const CLIENT_CAPABILITIES: readonly ["session_title", "checkout_title", "change"];
 export type ClientCapability = (typeof CLIENT_CAPABILITIES)[number];
 /** RFC-039 D3: where a runtime's title was read (`session.setTitle`'s `source`). */
 export declare const TITLE_SOURCES: readonly ["hook", "transcript_custom", "transcript_ai"];
 export type TitleSource = (typeof TITLE_SOURCES)[number];
 /** What the server offers an agent connection beyond the version's grammar (`authenticated.capabilities`). */
-export declare const AGENT_SERVER_CAPABILITIES: readonly ["session_names"];
+export declare const AGENT_SERVER_CAPABILITIES: readonly ["session_names", "change"];
 /** What a message is, as a sender names it. Code is not a type: a Markdown fence (`fence`) is. */
 export declare const MESSAGE_TYPES: readonly ["text", "question", "status", "response"];
 export type MessageType = (typeof MESSAGE_TYPES)[number];
@@ -84,6 +84,7 @@ export declare const WS_CLOSE_CODES: {
     readonly unavailable: 1013;
     readonly membershipRevoked: 4004;
     readonly tenantSwitched: 4005;
+    readonly workspaceArchived: 4010;
     readonly goingAway: 1001;
     readonly policyViolation: 1008;
 };
@@ -115,9 +116,11 @@ export declare const WS_CLOSE_REASONS: {
     readonly clientBlocked: "client version withdrawn";
     readonly protocolUnsupported: "protocol unsupported";
     readonly membershipRevoked: "membership revoked";
+    readonly actingWorkspaceArchived: "acting workspace archived";
     readonly tenantSwitched: "tenant switched";
     readonly serverShuttingDown: "server shutting down";
     readonly slowConsumer: "slow consumer";
+    readonly inboundFlood: "too many frames in flight";
 };
 declare const WIRE: {
     sessionInfo: {
@@ -161,6 +164,7 @@ declare const WIRE: {
             channelIds?: string[] | undefined;
             mode: "all" | "channels" | "none";
         } | undefined;
+        changeCursor?: unknown;
         takeover?: "gateway" | undefined;
         replaces?: {
             carry?: "all" | string[] | undefined;
@@ -226,6 +230,8 @@ declare const WIRE: {
         releasedFrom?: string | undefined;
         releasedMore?: number | undefined;
         notCarried?: string[] | undefined;
+        changeCursor?: string | undefined;
+        changeResync?: "error" | "floor" | "ahead" | "invalid" | "foreign" | "gap" | undefined;
         kind: "gateway" | "session" | "observer";
         handle: string | null;
         name: string;
@@ -249,6 +255,10 @@ declare const WIRE: {
     hold_update: {
         threadId: string;
         agentId: string;
+        by: {
+            principalId: string;
+            sessionId: string | null;
+        };
         holder: {
             parked: boolean;
             id: string | null;
@@ -256,10 +266,6 @@ declare const WIRE: {
             online: boolean;
         } | null;
         via: "reply" | "start" | "take" | "handover" | "release" | "settled" | "access_lost" | "grant_end" | "unassigned" | "replaced" | "carry" | "lease";
-        by: {
-            principalId: string;
-            sessionId: string | null;
-        };
     };
     for_you: {
         title: string | null;
@@ -436,6 +442,35 @@ declare const WIRE: {
         event: "registered" | "updated" | "state_change" | "deregistered" | "expired";
         timestamp: string;
     };
+    change: {
+        hint?: {
+            name?: string | undefined;
+            channelId?: string | undefined;
+            readReceipts?: "hidden" | "shown" | undefined;
+            readReceiptsPolicy?: "user_controlled" | "on" | "off" | undefined;
+            threadIds?: string[] | undefined;
+        } | undefined;
+        reason?: "removed" | "made_private" | "manager_removed" | "left" | undefined;
+        by?: {
+            manager?: {
+                name: string;
+                principalId: string;
+            } | undefined;
+            name: string;
+            principalId: string;
+        } | undefined;
+        id: string;
+        entity: "thread" | "channel" | "channel_members" | "workspace_member" | "read_receipts" | "workspace" | "workspace_settings" | "workspace_invitations" | "agent" | "agent_settings" | "agent_managers" | "label" | "me";
+        entityId: string;
+        op: "upsert" | "delete";
+        cursor: string;
+    };
+    resync: {
+        reason: "error" | "floor" | "ahead" | "invalid" | "foreign" | "gap";
+    };
+    ping: {
+        cursor?: string | undefined;
+    };
 };
 type _SessionInfo = typeof WIRE.sessionInfo;
 /**
@@ -598,11 +633,32 @@ type _AgentContextPayload = typeof WIRE.agent_context;
  */
 export interface AgentContextPayload extends _AgentContextPayload {
 }
+type _ChangePayload = typeof WIRE.change;
+/**
+ * RFC-032 D2/D8: something this agent sees (`upsert`) or saw and no longer does (`delete`, with D6's `reason` / `by`)
+ * changed — refetch what shows it. Idempotent (a resume resends the rows at its cursor: dedupe by `id`).
+ */
+export interface ChangePayload extends _ChangePayload {
+}
+type _ResyncPayload = typeof WIRE.resync;
+/** RFC-032 D5: the change cursor could not resume (`reason`): refetch everything cached. */
+export interface ResyncPayload extends _ResyncPayload {
+}
+type _PingPayload = typeof WIRE.ping;
+/** The heartbeat; `cursor` (RFC-032 D5) = where this socket has been served to in the change log. */
+export interface PingPayload extends _PingPayload {
+}
+/** RFC-032 D5: why a change cursor could not resume. */
+export type ResyncReason = ResyncPayload["reason"];
 /** The server frames this SDK acts on, discriminated on `type` (any other type is ignored). */
 export type AgentFrame = (Envelope<AuthenticatedPayload> & {
     type: "authenticated";
-}) | (Envelope<Record<string, never>> & {
+}) | (Envelope<PingPayload> & {
     type: "ping";
+}) | (Envelope<ChangePayload> & {
+    type: "change";
+}) | (Envelope<ResyncPayload> & {
+    type: "resync";
 }) | (Envelope<MessagePayload> & {
     type: "message";
 }) | (Envelope<ThreadEventPayload> & {

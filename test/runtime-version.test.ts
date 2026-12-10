@@ -20,7 +20,7 @@ describe("the auth frame carries the host runtime", () => {
       stub.rejectNextWsAuths(1, 1011, "restart"); // a transient close: the Session reconnects and authenticates again
       expect(await until(() => stub.stats.authSessionInfo.length >= 2, 20_000)).toBe(true);
       for (const info of stub.stats.authSessionInfo.slice(0, 2)) expect(info?.runtimeVersion).toBe("0.0.0-test");
-      for (const caps of stub.stats.authCapabilities.slice(0, 2)) expect(caps).toEqual(["session_title"]);
+      for (const caps of stub.stats.authCapabilities.slice(0, 2)) expect(caps).toEqual(["session_title", "change"]) // SDK 0.49 declares `change` itself;
     });
   }, 40_000);
 

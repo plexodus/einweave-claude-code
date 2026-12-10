@@ -1,7 +1,19 @@
 // ../protocol/src/v2/vocab.ts
 var PROTOCOL_VERSION = 2;
 var MAX_ACK_IDS = 500;
-var CONTROL_FRAME_TYPES = ["authenticated", "reauthenticated", "error", "auth_required", "ping", "pong", "invalid_session", "drain", "session_naming"];
+var CONTROL_FRAME_TYPES = [
+  "authenticated",
+  "reauthenticated",
+  "error",
+  "auth_required",
+  "ping",
+  "pong",
+  "invalid_session",
+  "drain",
+  "session_naming",
+  "change",
+  "resync"
+];
 var ADDRESSED_REASONS = ["target", "assignee", "mention", "thread", "reply"];
 var BROADCAST_REASONS = ["channel", "member", "type", "tag"];
 var DELIVERY_REASONS = [...ADDRESSED_REASONS, ...BROADCAST_REASONS];
@@ -20,9 +32,9 @@ var TURN_STATES = ["working", "needs_you", "idle"];
 var TURN_THREADS_KEPT = 32;
 var ENTRY_KINDS = ["message", "action_request", "thread_event"];
 var SESSION_DETAIL_KEYS = ["repoName", "worktreeName", "branchName", "headShortSha"];
-var CLIENT_CAPABILITIES = ["session_title", "checkout_title"];
+var CLIENT_CAPABILITIES = ["session_title", "checkout_title", "change"];
 var TITLE_SOURCES = ["hook", "transcript_custom", "transcript_ai"];
-var AGENT_SERVER_CAPABILITIES = ["session_names"];
+var AGENT_SERVER_CAPABILITIES = ["session_names", "change"];
 
 // ../protocol/src/v2/close.ts
 var CLOSE_CODES = {
@@ -35,6 +47,7 @@ var CLOSE_CODES = {
   unavailable: 1013,
   membershipRevoked: 4004,
   tenantSwitched: 4005,
+  workspaceArchived: 4010,
   goingAway: 1001,
   policyViolation: 1008
 };
@@ -65,9 +78,11 @@ var CLOSE_REASONS = {
   clientBlocked: "client version withdrawn",
   protocolUnsupported: "protocol unsupported",
   membershipRevoked: "membership revoked",
+  actingWorkspaceArchived: "acting workspace archived",
   tenantSwitched: "tenant switched",
   serverShuttingDown: "server shutting down",
-  slowConsumer: "slow consumer"
+  slowConsumer: "slow consumer",
+  inboundFlood: "too many frames in flight"
 };
 var CLOSE_CODE_OF = {
   tooManySessions: CLOSE_CODES.tooManySessions,
@@ -96,9 +111,11 @@ var CLOSE_CODE_OF = {
   clientBlocked: CLOSE_CODES.policy,
   protocolUnsupported: CLOSE_CODES.policy,
   membershipRevoked: CLOSE_CODES.membershipRevoked,
+  actingWorkspaceArchived: CLOSE_CODES.workspaceArchived,
   tenantSwitched: CLOSE_CODES.tenantSwitched,
   serverShuttingDown: CLOSE_CODES.goingAway,
-  slowConsumer: CLOSE_CODES.policyViolation
+  slowConsumer: CLOSE_CODES.policyViolation,
+  inboundFlood: CLOSE_CODES.policyViolation
 };
 
 // src/core/wire.ts

@@ -30,7 +30,7 @@
  * (`api.sessions.setScope`) is not reverted and a takeover is never repeated by a transient close.
  * `supersede` is unchanged — this GRANT from another window — and NEVER implies a takeover.
  */
-import { type AckHow, type AuthenticatedPayload, type CatchupPayload, type ClientCapability, type CloseClass, type CloseOutcome, type ConnectionKind, type ForYouPayload, type HoldUpdatePayload, type InvalidSessionPayload, type ReceiptPayload, type ReleasedThread, type ReplacesDeclaration, type Scope, type SessionDetails, type SessionInfo, type SessionNaming, type TitleSource, type TurnState } from "../core";
+import { type AckHow, type AuthenticatedPayload, type CatchupPayload, type ChangePayload, type ClientCapability, type CloseClass, type CloseOutcome, type ConnectionKind, type ForYouPayload, type HoldUpdatePayload, type InvalidSessionPayload, type ReceiptPayload, type ReleasedThread, type ReplacesDeclaration, type ResyncReason, type Scope, type SessionDetails, type SessionInfo, type SessionNaming, type TitleSource, type TurnState } from "../core";
 import type { Runtime } from "./ports";
 import type { AgentClient } from "./client";
 import type { LockHolderInfo, SeqStore, SessionLock } from "./store";
@@ -167,6 +167,24 @@ export type SessionStatus = {
     name: string;
     nameSource?: string;
 }
+/**
+ * RFC-032 D8: something this agent sees changed — its own access (`channel_members`, and the `channel` rows of channels
+ * it is in or follows), its own `agent` / `agent_settings` / `agent_managers` / `me` rows (and those of agents it
+ * manages: check `entityId`), the workspace and its settings. Refetch what shows it. A `delete` carries D6's
+ * `reason` / `by`. Each change is said once per Session (a resume's resends are dropped here).
+ */
+ | {
+    kind: "change";
+    change: ChangePayload;
+}
+/**
+ * RFC-032 D5: the change stream could not resume (`reason`) — a new grant, a restart without a stored cursor, a cursor
+ * older than the log: refetch EVERYTHING cached. Said before any change that follows it.
+ */
+ | {
+    kind: "resync";
+    reason: ResyncReason;
+}
 /** A server `error` frame. Most precede a close (`closed` follows); the rest are only said here. */
  | {
     kind: "server_error";
@@ -212,7 +230,7 @@ export interface SessionOptions {
     adapter?: DeliveryAdapter;
     /** Narrows the BROADCAST tier only (RFC-018 D8) — never the addressed tier (`isAddressed`). */
     filter?: (msg: Inbound) => boolean;
-    /** Where `lastSeq` survives a restart. Default: memory only (a restart starts fresh). */
+    /** Where `lastSeq` and the change cursor survive a restart. Default: memory only (a restart starts fresh, and resyncs). */
     seqStore?: SeqStore;
     /** RFC-017 D3: gates every connect attempt on actually holding it (`acquire()`). */
     lock?: SessionLock;
@@ -304,6 +322,24 @@ export declare class Session {
      * on every reset, so a store write still in flight from before cannot restore the old base. */
     private seq;
     private seqWrites;
+    /**
+     * RFC-032 D5: the change cursor for ONE grant, two of it:
+     * - IN MEMORY, the newest received — sent on every auth (`""` when none: the server answers `invalid`, so the host is
+     *   told to resync, never started silently). A change this process got but the host has not yet taken is still in
+     *   `status()`, so resuming past it loses nothing here.
+     * - STORED, only what the host has TAKEN from `status()` (`persistOnTake`): a restart resumes AT the first change the
+     *   host never took, and a verdict is applied before the cursor after it is stored (protocol `changeResync`).
+     */
+    private change;
+    /** Change ids said by this Session (bounded), so a resume's inclusive resend is not said twice. */
+    private readonly changeSeen;
+    /** A queued `change` / `resync` status → the cursor stored once the host takes it. */
+    private readonly persistOnTake;
+    /** The newest queued `change` / `resync` not yet taken: a later cursor is stored only once it is. */
+    private lastChangeStatus;
+    /** The newest queued `resync` not yet taken: it covers every change the buffer drops before it. */
+    private queuedResync;
+    private changeWrites;
     private lastSequencedAt;
     private readonly adapter;
     private readonly settled;
@@ -320,6 +356,7 @@ export declare class Session {
     /** The last turn frame sent on THIS socket (state, start, wire threads); null after every auth. */
     private turnSent;
     private turnScheduled;
+    private acksScheduled;
     private readonly pushQueue;
     private pushing;
     private readonly statusChannel;
@@ -426,6 +463,17 @@ export declare class Session {
     /** Protocol PR D: the version is declared at connect; the server echoes it in `authenticated.protocol`. */
     private wsUrl;
     private emitStatus;
+    /**
+     * RFC-032: the status buffer is full and dropped its OLDEST entry. A `change` or `resync` the host never took is a
+     * loss it must hear of: a `resync` queued after it covers it (every queued entry is newer than the dropped one);
+     * with none queued, one is owed now (`gap`: the host fell behind). The dropped entry's cursor is not stored: the next
+     * one taken stores a newer one, and until then an older one only replays (idempotent).
+     */
+    private statusDropped;
+    /** A `change` / `resync` status: the newest one a later cursor waits on. */
+    private queueChange;
+    /** The host took `s` from `status()`: the cursor that waited on it is stored now. */
+    private statusTaken;
     private clearWatchdog;
     private clearReconnectTimer;
     private clearStandbyRetry;
@@ -446,9 +494,24 @@ export declare class Session {
     private finish;
     private sendReauth;
     private sendJson;
+    /**
+     * One flush per tick, whatever this tick acked: a resume's redelivered settled entries (one socket read
+     * dispatches its frames in one task — measured on Bun 1.4 and Node 24) or a page of `reconcile`, and every
+     * `ack()` the host made in it, go as one frame per `how` (chunked at MAX_ACK_IDS), not one each. The
+     * authentication and `drain()` still flush at once: a new socket owes its queue, a closing one must not
+     * strand it.
+     */
+    private scheduleAcks;
     /** Send every queued ack — only on an authenticated socket; otherwise they wait for the next one. */
     private flushAcks;
     private noteSeq;
+    /**
+     * RFC-032 D5: hold `cursor` for this grant (null: hold none). Stored once the host has taken every `change` /
+     * `resync` queued before it — at once when none waits.
+     */
+    private keepChangeCursor;
+    /** Serialised, in take order, so an older cursor never lands after a newer one. */
+    private storeChangeCursor;
     private clearReconcile;
     private armReconcile;
     /**

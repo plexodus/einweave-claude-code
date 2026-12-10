@@ -37,23 +37,41 @@ export function seenLine(
 /**
  * Agent id → name, from the directory (`GET /api/agents`). One fetch fills every name; a miss
  * refetches at most once per `missTtlMs` (a new agent appears; a failed fetch is not cached).
+ * `forget(id)` (RFC-032: that agent's row changed) or `forget()` (`resync`): the name is asked
+ * again, and a fetch already running when it was forgotten is not kept -- it read the name before.
  */
 export function agentNames(fetchAgents: () => Promise<{ id: string; name: string }[] | null>, missTtlMs = 60_000) {
   const names = new Map<string, string>();
   let inflight: Promise<void> | null = null;
   let lastFetch = 0;
-  return async function nameOf(id: string): Promise<string | null> {
-    const hit = names.get(id);
-    if (hit) return hit;
-    if (!inflight && Date.now() - lastFetch >= missTtlMs) {
-      inflight = (async () => {
-        const list = await fetchAgents().catch(() => null);
-        if (!list) return;
-        lastFetch = Date.now();
-        for (const a of list) if (a?.id && a?.name) names.set(a.id, a.name);
-      })().finally(() => (inflight = null));
+  let gen = 0;
+  const nameOf = async (id: string): Promise<string | null> => {
+    // Twice at most: a fetch forgotten while this caller waited on it is followed by one that is not.
+    for (let i = 0; i < 2; i++) {
+      const hit = names.get(id);
+      if (hit) return hit;
+      if (!inflight && Date.now() - lastFetch >= missTtlMs) {
+        const started = gen;
+        inflight = (async () => {
+          const list = await fetchAgents().catch(() => null);
+          if (!list || started !== gen) return;
+          lastFetch = Date.now();
+          for (const a of list) if (a?.id && a?.name) names.set(a.id, a.name);
+        })().finally(() => (inflight = null));
+      }
+      if (!inflight) break;
+      const waitedGen = gen;
+      await inflight;
+      if (gen === waitedGen) break;
     }
-    if (inflight) await inflight;
     return names.get(id) ?? null;
   };
+  return Object.assign(nameOf, {
+    forget(id?: string): void {
+      gen++;
+      lastFetch = 0;
+      if (id === undefined) names.clear();
+      else names.delete(id);
+    },
+  });
 }
