@@ -560,3 +560,48 @@ describe("PR K: item keys", () => {
     expect(f.calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual([`/api/threads/${T2}/hold`]);
   });
 });
+
+describe("take with the brief (design 2026-12-10, step 2b)", () => {
+  const answer = (body: any) => (c: Call): ApiResult | undefined => (c.method === "POST" ? { status: 200, body } : undefined);
+  function hooks() {
+    const seen: string[] = [];
+    return {
+      seen,
+      brief: {
+        begin: (id: string) => void seen.push(`begin ${id}`),
+        render: async (b: unknown, id: string, taken: boolean) => (seen.push(`render ${id} ${JSON.stringify(b)} taken=${taken}`), "BRIEF"),
+        lost: () => void seen.push("lost"),
+      },
+    };
+  }
+
+  test("asks for it, begins before the POST, and the brief becomes the result", async () => {
+    const f = fake(answer({ changed: true, moved: 0, brief: { x: 1 } }));
+    const h = hooks();
+    expect(await f.holds.take({ ref: T1, brief: h.brief })).toBe("BRIEF");
+    expect(f.calls[0]!.body).toEqual({ action: "take", brief: true });
+    expect(h.seen).toEqual([`begin ${T1}`, `render ${T1} {"x":1} taken=true`]);
+  });
+
+  test("a thread this session already held: the brief is told so (changed: false)", async () => {
+    const f = fake(answer({ changed: false, moved: 0, brief: { x: 2 } }));
+    const h = hooks();
+    await f.holds.take({ ref: T1, brief: h.brief });
+    expect(h.seen).toEqual([`begin ${T1}`, `render ${T1} {"x":2} taken=false`]);
+  });
+
+  test("briefError: the take stood and the server pushed as usual -- a note, nothing lost", async () => {
+    const f = fake(answer({ changed: true, moved: 0, briefError: "build_failed" }));
+    const h = hooks();
+    const text = await f.holds.take({ ref: T1, brief: h.brief });
+    expect(text).toContain("Its brief could not be built");
+    expect(h.seen).toEqual([`begin ${T1}`]);
+  });
+
+  test("a success with neither (a body that did not parse) is lost: the caller reconciles", async () => {
+    const f = fake(answer(null));
+    const h = hooks();
+    await f.holds.take({ ref: T1, brief: h.brief });
+    expect(h.seen).toEqual([`begin ${T1}`, "lost"]);
+  });
+});

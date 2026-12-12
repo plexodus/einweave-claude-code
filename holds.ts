@@ -396,7 +396,24 @@ export function createHolds(deps: HoldsDeps) {
       };
     },
 
-    async take(p: { ref?: unknown; confirm?: unknown; channel?: string; cursor?: string; took?: (threadId: string) => void }): Promise<string> {
+    async take(p: {
+      ref?: unknown;
+      confirm?: unknown;
+      channel?: string;
+      cursor?: string;
+      took?: (threadId: string) => void;
+      /**
+       * Ask for the thread brief (design 2026-12-10). `begin` runs just before the POST (the caller's push gate and
+       * failure handling key on it); `render` turns the answer's brief into the result, and does the acks and marks.
+       */
+      brief?: {
+        begin(threadId: string): void;
+        render(brief: unknown, threadId: string, taken: boolean): Promise<string>;
+        /** A success that carries neither `brief` nor `briefError` (a body that did not parse): the server may have
+         * marked the thread's open messages sent for a brief this process never saw. */
+        lost(): void;
+      };
+    }): Promise<string> {
       const ref = parseRef(p.ref);
       if (ref.kind === "none" || ref.kind === "all") {
         return await showTakeable({ ...(p.channel ? { channel: p.channel } : {}), ...(p.cursor ? { cursor: p.cursor } : {}) });
@@ -424,7 +441,12 @@ export function createHolds(deps: HoldsDeps) {
       } else {
         return await showTakeable({}); // unreachable: `named` answers every id and link
       }
-      const res = await deps.api("POST", `/api/threads/${encodeURIComponent(target.id)}/hold`, { action: "take", ...(p.confirm === true ? { confirm: true } : {}) });
+      p.brief?.begin(target.id);
+      const res = await deps.api("POST", `/api/threads/${encodeURIComponent(target.id)}/hold`, {
+        action: "take",
+        ...(p.confirm === true ? { confirm: true } : {}),
+        ...(p.brief ? { brief: true } : {}),
+      });
       if (res.status === 409 && res.body?.error === "holder_online") {
         const h = res.body?.holder ?? {};
         const who = quoteName(sessionNameOf(h.name));
@@ -441,9 +463,13 @@ export function createHolds(deps: HoldsDeps) {
       p.took?.(target.id);
       pendingConfirm = null;
       const moved = res.body?.moved ? ` ${res.body.moved} open entr${res.body.moved === 1 ? "y" : "ies"} moved to this session.` : "";
+      if (p.brief && res.body?.brief) return await p.brief.render(res.body.brief, target.id, res.body.changed !== false);
+      if (p.brief && !res.body?.briefError) p.brief.lost();
+      // The build failed and the take stood: the server pushed the thread's open messages as usual.
+      const briefNote = p.brief && res.body?.briefError ? " Its brief could not be built: its open messages follow as usual; read_thread for the history." : "";
       return res.body?.changed === false
-        ? `This session already held ${target.label}.`
-        : `This session now holds ${target.label}.${moved} Reply with thread_id "${target.id}".`;
+        ? `This session already held ${target.label}.${briefNote}`
+        : `This session now holds ${target.label}.${moved} Reply with thread_id "${target.id}".${briefNote}`;
     },
 
     async release(p: { ref?: unknown }): Promise<string> {

@@ -30,7 +30,7 @@
  * (`api.sessions.setScope`) is not reverted and a takeover is never repeated by a transient close.
  * `supersede` is unchanged — this GRANT from another window — and NEVER implies a takeover.
  */
-import { type AckHow, type AuthenticatedPayload, type CatchupPayload, type ChangePayload, type ClientCapability, type CloseClass, type CloseOutcome, type ConnectionKind, type ForYouPayload, type HoldUpdatePayload, type InvalidSessionPayload, type ReceiptPayload, type ReleasedThread, type ReplacesDeclaration, type ResyncReason, type Scope, type SessionDetails, type SessionInfo, type SessionNaming, type TitleSource, type TurnState } from "../core";
+import { type AckHow, type AuthenticatedPayload, type CatchupPayload, type ChangePayload, type ClientCapability, type CloseClass, type CloseOutcome, type ConnectionKind, type ForYouPayload, type HoldUpdatePayload, type InvalidSessionPayload, type ReceiptPayload, type ReleasedThread, type ReceivedThread, type ReplacesDeclaration, type ResyncReason, type Scope, type SessionDetails, type SessionInfo, type SessionNaming, type TitleSource, type TurnState } from "../core";
 import type { Runtime } from "./ports";
 import type { AgentClient } from "./client";
 import type { LockHolderInfo, SeqStore, SessionLock } from "./store";
@@ -96,6 +96,13 @@ export type SessionStatus = {
     releasedFrom?: string;
     /** Released threads beyond the listed ones (the server caps the list). */
     releasedMore?: number;
+    /**
+     * Threads HANDED to this session (thread brief D3): a handover, or the gateway seat moving here. Sent on every
+     * auth while the hold still stands: tell the model once per `eventId`.
+     */
+    received?: ReceivedThread[];
+    /** Received threads beyond the listed ones (the server caps the list). */
+    receivedMore?: number;
     notCarried?: string[];
 } | {
     kind: "closed";

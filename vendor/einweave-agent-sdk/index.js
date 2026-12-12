@@ -34,7 +34,7 @@ import {
   tellsLoss,
   userAgent,
   wsHtu
-} from "./index-7jx474xy.js";
+} from "./index-rk04hf9a.js";
 
 // src/runtime/runtime.ts
 function unref(handle) {
@@ -1131,6 +1131,8 @@ class Session {
       ...Array.isArray(p.released) ? { released: p.released } : {},
       ...typeof p.releasedFrom === "string" ? { releasedFrom: p.releasedFrom } : {},
       ...typeof p.releasedMore === "number" ? { releasedMore: p.releasedMore } : {},
+      ...Array.isArray(p.received) ? { received: p.received } : {},
+      ...typeof p.receivedMore === "number" ? { receivedMore: p.receivedMore } : {},
       ...Array.isArray(p.notCarried) ? { notCarried: p.notCarried } : {}
     });
     if (typeof p.changeResync === "string")
@@ -1276,7 +1278,7 @@ function withDetails(base, details) {
 }
 
 // src/runtime/sdk-version.generated.ts
-var SDK_VERSION = "0.51.0";
+var SDK_VERSION = "0.52.0";
 
 // src/runtime/api.ts
 var HTTP_TIMEOUT_MS = 20000;
@@ -1392,6 +1394,13 @@ function createApi(rt, client) {
       return { readError };
     }
   };
+  const readThreadPage = (threadId, p = {}) => req("GET", `/api/threads/${encodeURIComponent(threadId)}/messages${qs(p)}`);
+  const markThreadReturned = (threadId, sinceSeq, page) => {
+    const last = page.replies[page.replies.length - 1]?.seq ?? (!sinceSeq ? page.parent?.seq : undefined);
+    if (last === undefined)
+      return Promise.resolve({});
+    return markRun(`/api/threads/${encodeURIComponent(threadId)}/read`, sinceSeq ?? 0, last);
+  };
   return {
     channels: {
       list: (p = {}) => req("GET", `/api/channels${p.includeArchived ? "?includeArchived=true" : ""}`),
@@ -1441,16 +1450,16 @@ function createApi(rt, client) {
       held: (p = {}) => req("GET", `/api/threads${qs({ held: 1, channel: p.channel, limit: p.limit, cursor: p.cursor })}`),
       hold: (threadId, body) => req("POST", `/api/threads/${encodeURIComponent(threadId)}/hold`, { body }),
       messages: (threadId, p = {}) => req("GET", `/api/threads/${encodeURIComponent(threadId)}/messages${qs(p)}`),
+      readPage: readThreadPage,
+      markReturned: markThreadReturned,
       read: async (threadId, p = {}) => {
-        const id = encodeURIComponent(threadId);
-        const page = await req("GET", `/api/threads/${id}/messages${qs({ sinceSeq: p.sinceSeq, beforeSeq: p.beforeSeq, aroundSeq: p.aroundSeq, around: p.around, limit: p.limit, include: p.include })}`);
-        if (p.markRead === false || p.beforeSeq !== undefined || p.aroundSeq !== undefined || p.around !== undefined)
+        const { markRead, ...query } = p;
+        const page = await readThreadPage(threadId, query);
+        if (markRead === false || p.beforeSeq !== undefined || p.aroundSeq !== undefined || p.around !== undefined)
           return page;
-        const last = page.replies[page.replies.length - 1]?.seq ?? (!p.sinceSeq ? page.parent?.seq : undefined);
-        if (last === undefined)
-          return page;
-        return { ...page, ...await markRun(`/api/threads/${id}/read`, p.sinceSeq ?? 0, last) };
+        return { ...page, ...await markThreadReturned(threadId, p.sinceSeq, page) };
       },
+      brief: (threadId, p = {}) => req("GET", `/api/threads/${encodeURIComponent(threadId)}/brief${qs(p)}`),
       events: (threadId) => req("GET", `/api/threads/${encodeURIComponent(threadId)}/events`),
       reply: (threadId, body) => req("POST", `/api/threads/${encodeURIComponent(threadId)}/messages`, { body: withClientMsgId(body) }),
       markRead: (threadId, body) => req("POST", `/api/threads/${encodeURIComponent(threadId)}/read`, { body: body ?? {} }),

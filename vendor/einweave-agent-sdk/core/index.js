@@ -93,7 +93,7 @@ import {
   userAgent,
   validateItemPrefix,
   wsHtu
-} from "../index-7jx474xy.js";
+} from "../index-rk04hf9a.js";
 export {
   ADDRESSED_REASONS,
   AGENT_SERVER_CAPABILITIES,
