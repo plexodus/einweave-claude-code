@@ -104,6 +104,22 @@ describe("patchProc", () => {
     const rec = JSON.parse(readFileSync(join(procsDir(dir), "555.json"), "utf8"));
     expect(rec).toMatchObject({ state: "connected", claudePid: 4242, tty: "ttys009", sessionKey: "sess-a" });
   });
+
+  test("[B2] the grant id patches in with the state, and a later connection without one drops the old one", () => {
+    // Authenticated patches { state, grantId } in one write: a reader never pairs "connected" with a previous
+    // connection's grant, and a server that sends no context id leaves no grant at all (undefined drops the key).
+    const dir = tmp();
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    writeProc(dir, info({ pid: 556 }));
+    const file = join(procsDir(dir), "556.json");
+    expect("grantId" in JSON.parse(readFileSync(file, "utf8"))).toBe(false);
+    patchProc(dir, 556, { state: "connected", grantId: "grant-1" });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ state: "connected", grantId: "grant-1", format: PROC_FORMAT });
+    patchProc(dir, 556, { state: "connected", grantId: undefined });
+    const rec = JSON.parse(readFileSync(file, "utf8"));
+    expect(rec.state).toBe("connected");
+    expect("grantId" in rec).toBe(false);
+  });
 });
 
 describe("updateProcState", () => {

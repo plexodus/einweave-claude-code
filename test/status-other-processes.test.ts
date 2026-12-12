@@ -145,12 +145,15 @@ describe("finding 11b: proc state says \"connected\" only once authenticated, ne
       expect(releaseAuth, "the stub must be holding the reply — the window this test needs").not.toBeNull();
       const midRec = JSON.parse(readFileSync(procFile, "utf8"));
       expect(midRec.state, "lock won, but NOT yet authenticated — must not say connected").toBe("disconnected");
+      expect("grantId" in midRec, "no grant before the authenticated frame").toBe(false);
       releaseAuth!();
       const authDeadline = Date.now() + 5_000;
       while (Date.now() < authDeadline && !/authenticated as A/.test(err)) await Bun.sleep(30);
       expect(/authenticated as A/.test(err)).toBe(true);
       const afterRec = JSON.parse(readFileSync(procFile, "utf8"));
       expect(afterRec.state, "now authenticated — must say connected").toBe("connected");
+      // Plan 2026-12-12 [B2]: the authenticated frame's contextId (the grant) joins this window to its /sessions row.
+      expect(afterRec.grantId, "the grant id rides in with connected").toBe("session-hold");
     } finally {
       p.kill();
       server.stop(true);

@@ -2201,8 +2201,9 @@ function onStatus(st: SessionStatus): void {
       sessionEverAuthenticated = true;
       authenticatedAt = Date.now();
       if (uiWatch.subscribers() > 0) void refreshWaiting();
-      // "connected" means an authenticated socket, not merely having won the local lock.
-      updateProcState(STATE_DIR, process.pid, "connected");
+      // "connected" means an authenticated socket, not merely having won the local lock. One patch with the
+      // grant: a reader never sees a connected record carrying the previous connection's grant (none: the key goes).
+      patchProc(STATE_DIR, process.pid, { state: "connected", grantId: myContextId || undefined });
       lastServerError = "";
       reconnectAttempt = 0;
       nextReconnectAt = null;
