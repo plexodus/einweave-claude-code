@@ -1099,6 +1099,28 @@ const OPS_THREADS = {
 }
 const PERSON_ONLY = ['ui_state', 'ui_channels', 'ui_channel', 'ui_thread', 'take']
 
+// The one fold (shared with the Sessions tab's sections): a thread quiet over a week waits under "Older (n)", which
+// opens in place and stays open. Red: a toggle that writes nothing → it never opens.
+test('a channel tab: threads quiet over a week wait under "▸ Older (n)"; it opens in place and stays open', async ($, on) => {
+  const now = Date.parse('2026-10-30T10:00:00.000Z')
+  const OLD = { ...OPS_THREADS, threads: [{ ...OPS_THREADS.threads[1], lastActivityAt: '2026-10-30T09:00:00.000Z' }, { ...OPS_THREADS.threads[2], lastActivityAt: '2026-10-01T09:00:00.000Z' }] }
+  const { clock } = engine(on, { now, answer: c => (c.tool === 'ui_channels' ? text(JSON.stringify(CHANNELS)) : c.tool === 'ui_channel' ? text(JSON.stringify(OLD)) : undefined) })
+  await start($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'tab:channels' })
+  await clock.settle()
+  await ui.press({ key: `open:ch:${CH_OPS}` })
+  await clock.settle()
+  const views = async () => (await ui.findAll({ type: 'Button' })).map(b => String(b.key)).filter(k => k === 'open:t1' || k === 'open:u1')
+  expect(await views()).toEqual(['open:t1'])
+  expect(await ui.find({ key: `fold:ch:${CH_OPS}` })).toMatchObject({ props: { label: '▸ Older (1)' } })
+  await ui.press({ key: `fold:ch:${CH_OPS}` })
+  await clock.settle()
+  expect(await views()).toEqual(['open:t1', 'open:u1'])
+  expect(await ui.find({ key: `fold:ch:${CH_OPS}` })).toMatchObject({ props: { label: '▾ Older (1)' } })
+  await ui.unmount()
+})
+
 for (const surface of ['terminal', 'desktop', 'vscode'] as const) {
   test(`${surface}: the Channels tab reads ui_channels on show: rows with counts, follow-only marked, unknown counts said; its tab counts channels with waiting`, async ($, on) => {
     const { calls, clock } = engine(on, { answer: c => (c.tool === 'ui_channels' ? text(JSON.stringify(CHANNELS)) : undefined) })
@@ -1617,6 +1639,7 @@ const machineBody = (hiddenBy: string | null) => ({
     { key: 'c1', title: 'coordinator', folder: 'bridge', path: '/w/bridge', branch: null, kind: 'interactive', status: 'busy', einweave: 'session', sessionId: 'me1', detail: null, hiddenBy: null },
     { key: 'c2', title: 'csp review', folder: 'vacanz.web', path: '/w/vacanz.web', branch: '4629-csp', kind: 'interactive', status: 'idle', einweave: 'local', sessionId: null, detail: null, hiddenBy },
     { key: 'c3', title: 'aios', folder: 'aios', path: '/w/aios', branch: null, kind: 'interactive', status: 'idle', einweave: 'older', sessionId: null, detail: '0.57.1', hiddenBy: null },
+    { key: 'c5', title: 'Magnio', folder: 'aios', path: '/w/aios', branch: 'main', kind: 'interactive', status: 'idle', einweave: 'offline', sessionId: null, detail: 'disconnected · 0.54.0', hiddenBy: null },
   ],
 })
 
@@ -1646,33 +1669,59 @@ test('1b-2: the Sessions tab reads /machine on the mod server: sessions by what 
   expect(reads).toEqual([SOCKET])
   // No MCP tool reads it: what Claude sees of this machine goes through list_sessions and its switch.
   expect(calls.filter(c => c.tool.startsWith('ui_') && c.tool !== 'ui_state')).toEqual([])
-  for (const h of ['Needs you 1', 'Working 1', 'Idle 1', 'Offline 1', 'Not on einweave 1', 'On einweave, not matched 1']) expect(await findRun(ui, h), h).toBeDefined()
+  for (const h of ['Needs you 1', 'Working 1', 'Idle 1', 'Offline 1', 'Not on einweave 1', 'On einweave, not matched 2']) expect(await findRun(ui, h), h).toBeDefined()
+  const recs = async () => (await ui.findAll({ type: 'Box' })).map(b => String(b.key)).filter(k => k.startsWith('rec:'))
+  // Board "Sessions tab — sections fold": Needs you and Working open, the rest folded with their counts.
+  // Red: every section open by default → all six records here.
+  expect(await recs()).toEqual(['rec:s:s2', 'rec:s:me1'])
+  expect(await ui.find({ key: 'fold:sessions:idle' })).toMatchObject({ props: { label: 'Open Idle 1' } })
+  expect(await ui.find({ key: 'fold:sessions:working' })).toMatchObject({ props: { label: 'Fold Working 1' } })
+  for (const k of ['idle', 'offline', 'local', 'unmatched']) {
+    await ui.press({ key: `fold:sessions:${k}` })
+    await clock.settle()
+  }
   // Needs you first, as the Hand over picker orders them; this window marked; ▪ only where a window here runs it.
-  const marks = (await ui.findAll({ type: 'Box' })).map(b => String(b.key)).filter(k => k.startsWith('rec:'))
-  expect(marks).toEqual(['rec:s:s2', 'rec:s:me1', 'rec:s:s3', 'rec:s:s4', 'rec:l:c2', 'rec:l:c3'])
-  expect(await findRun(ui, '▪ ')).toMatchObject({ props: { color: '#4cc3ad' } })
-  expect((await ui.findAll({ type: 'Text' })).filter((t: any) => t.text === '▪ ')).toHaveLength(1)
-  expect(await findRun(ui, ' (this window)')).toBeDefined()
-  expect(await ui.find({ key: 'rec:l:c2' })).toMatchObject({ text: expect.stringContaining('vacanz.web · 4629-csp · idle · not on einweave') })
-  expect(await ui.find({ key: 'rec:l:c3' })).toMatchObject({ text: expect.stringContaining('older plugin 0.57.1') })
+  expect(await recs()).toEqual(['rec:s:s2', 'rec:s:me1', 'rec:s:s3', 'rec:s:s4', 'rec:l:c2', 'rec:l:c3', 'rec:l:c5'])
+  // What you opened stays open: the pane drawn again (a reload) shows the same.
+  // Red: keep the fold in the frame, not `unfolded` → folded again.
+  await ui.unmount()
+  const again = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: WIDE, scroll: { offset: 0, bodyRows: 60 } } })
+  expect((await again.findAll({ type: 'Box' })).map(b => String(b.key)).filter(k => k.startsWith('rec:'))).toHaveLength(7)
+  await again.press({ key: 'fold:sessions:working' })
+  await clock.settle()
+  expect((await again.findAll({ type: 'Box' })).map(b => String(b.key)).filter(k => k.startsWith('rec:'))).not.toContain('rec:s:me1')
+  await again.press({ key: 'fold:sessions:working' })
+  await clock.settle()
+  await again.unmount()
+  const ui2 = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: WIDE, scroll: { offset: 0, bodyRows: 60 } } })
+  // The state leads the second line: a narrow pane cuts the folder, never why (live 2026-12-12: "einw…").
+  expect(await ui2.find({ key: 'rec:s:s2' })).toMatchObject({ text: expect.stringContaining('needs you') })
+  expect(String((await ui2.find({ key: 'rec:s:s2' }))?.text)).toMatch(/keyboard  needs you/)
+  expect(await findRun(ui2, '▪ ')).toMatchObject({ props: { color: '#4cc3ad' } })
+  expect((await ui2.findAll({ type: 'Text' })).filter((t: any) => t.text === '▪ ')).toHaveLength(1)
+  expect(await findRun(ui2, ' (this window)')).toBeDefined()
+  expect(await ui2.find({ key: 'rec:l:c2' })).toMatchObject({ text: expect.stringContaining('csp review  idle · vacanz.web · 4629-csp') })
+  expect(await ui2.find({ key: 'rec:l:c3' })).toMatchObject({ text: expect.stringContaining('aios  older plugin 0.57.1 · idle · aios') })
+  // "not connected" already says disconnected; another state (standby) would stay. Red: no strip → "· disconnected ·".
+  expect(await ui2.find({ key: 'rec:l:c5' })).toMatchObject({ text: expect.stringContaining('Magnio  not connected · 0.54.0 · idle · aios · main') })
   // Hide: the folder, over the mod server (never a tool); read again, the row says so.
-  await ui.press({ key: 'hide:l:c2' })
+  await ui2.press({ key: 'hide:l:c2' })
   await clock.settle()
   expect(hides).toEqual([{ path: '/w/vacanz.web', hidden: true }])
   expect(calls.filter(c => c.tool !== 'ui_state')).toEqual([])
   expect(toasts.at(-1)).toBe('Windows in this folder are hidden from Claude on this machine.')
   expect(reads).toHaveLength(2)
-  expect(await findRun(ui, ' · hidden from Claude')).toMatchObject({ props: { color: '#e8b04a' } })
+  expect(await findRun(ui2, 'hidden from Claude')).toMatchObject({ props: { color: '#e8b04a' } })
   // Show names the folder that hides the row (here a parent, /w), not the row's own: else it would change nothing.
   // Red: post `l.path` → { path: '/w/vacanz.web' }.
   hidden = '/w'
-  await ui.press({ key: 'tab:sessions' })
+  await ui2.press({ key: 'tab:sessions' })
   await clock.settle()
-  await ui.press({ key: 'hide:l:c2' })
+  await ui2.press({ key: 'hide:l:c2' })
   await clock.settle()
   expect(hides.at(-1)).toEqual({ path: '/w', hidden: false })
   expect(toasts.at(-1)).toBe('Claude can see windows in /w again.')
-  await ui.unmount()
+  await ui2.unmount()
 })
 
 test('1b-2: no mod server: the Sessions tab says it needs one, and the Session tab has no Others switch', async ($, on) => {
