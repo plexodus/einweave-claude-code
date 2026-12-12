@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { createAgentAuthRoutes } from "./agent-auth-routes";
 import { mintAgentToken } from "./agent-auth-stub";
 import { readConnectState, readScopeSet, readConnectKind } from "../connect-store";
+import { heldThread, sessionRow } from "./session-row";
 
 const SERVER = join(import.meta.dir, "..", "server.ts");
 const HOOK = join(import.meta.dir, "..", "hooks", "delivery.ts");
@@ -54,7 +55,7 @@ function startStub(authOpts: Parameters<typeof createAgentAuthRoutes>[0] = {}) {
       if (url.pathname === "/api/deliveries") return Response.json({ entries: [] });
       // RFC-028 §11: what this session holds, with titles.
       if (url.pathname === "/api/agents/bellman/sessions") {
-        return Response.json({ sessions: [{ id: "ctx-under-test", name: null, kind: "session", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [THREAD] }] });
+        return Response.json({ agentId: "bellman", sessions: [sessionRow({ id: "ctx-under-test", heldThreads: [heldThread(THREAD)] })] });
       }
       if (url.pathname === `/api/threads/${THREAD}/messages`) return Response.json({ thread: { id: THREAD, title: "Fix the build" }, messages: [] });
       return new Response("no", { status: 404 });

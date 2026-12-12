@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { channelListAnswer, startAuthStub } from "./agent-auth-stub";
 import { enrolledProfile } from "./key-fixtures";
 import { setup, withPlugin, status, connect, until } from "./plugin-harness";
+import { heldThread, sessionRow } from "./session-row";
 
 const CH_GENERAL = "02000000-0000-7000-8000-00000000000a";
 const CH_OPS = "02000000-0000-7000-8000-00000000000b";
@@ -56,7 +57,7 @@ function holdApi(over: { holderOnline?: boolean; oldServer?: boolean; channelCou
     }
     if (req.method === "PUT" && url.pathname === "/api/sessions/me/scope") return Response.json({ scope: body });
     if (req.method === "GET" && url.pathname === "/api/agents/agent-1/sessions") {
-      return Response.json({ sessions: [{ id: SIB, name: "Bellman", kind: "gateway", scope: { mode: "all", channelIds: [] }, state: "live", online: true, holds: [T2] }] });
+      return Response.json({ agentId: "agent-1", sessions: [sessionRow({ id: SIB, name: "Bellman", kind: "gateway", heldThreads: [heldThread(T2, "Review the PR", { heldSince: new Date(Date.now() - 2 * 3_600_000).toISOString(), via: "take" })] })] });
     }
   };
   return { api, calls };
@@ -92,9 +93,9 @@ describe("the hold verbs, over HTTP", () => {
     await setup({}, async (client) => {
       expect(await until(async () => (await status(client)).websocket === "connected", 15_000)).toBe(true);
       const listed = await text(client, "list_threads", { takeable: true });
-      expect(listed).toContain("1. #general · Fix the build — unheld");
-      expect(listed).toContain('2. #ops · Review the PR — held by "Bellman" (online)');
-      expect(listed).toContain("3. #ops · Release notes — unheld, new posts in a channel you follow -- join #ops to take it");
+      expect(listed).toContain("1. #general · \"Fix the build\" — unheld");
+      expect(listed).toContain('2. #ops · "Review the PR" — held by "Bellman" (online)');
+      expect(listed).toContain("3. #ops · \"Release notes\" — unheld, new posts in a channel you follow -- join #ops to take it");
       expect(h.calls.at(-1)!.path).toBe("/api/threads?takeable=1&include=channel");
 
       // A status and a connect in between must not move what "2" means (they used to rewrite the remembered list).
@@ -137,7 +138,7 @@ describe("the hold verbs, over HTTP", () => {
     await setup({}, async (client) => {
       expect(await until(async () => (await status(client)).websocket === "connected", 15_000)).toBe(true);
       const t = await text(client, "list_sessions");
-      expect(t).toContain(`"Bellman" — id ${SIB}, gateway, online, scope all channels, holds 1`);
+      expect(t).toContain(`"Bellman" — id ${SIB}, gateway, online, scope all channels\n   holds 1:\n   - "Review the PR" in #general: held since 2 h ago (taken)`);
       expect(h.calls.at(-1)!.path).toBe("/api/agents/agent-1/sessions");
     }, { api: h.api });
   }, 40_000);
@@ -159,12 +160,12 @@ describe("the hold verbs, over HTTP", () => {
     await setup({}, async (client) => {
       expect(await until(async () => (await status(client)).websocket === "connected", 15_000)).toBe(true);
       const s = await status(client);
-      expect(s.threads_that_need_someone).toContain("- #general · Fix the build — unheld");
+      expect(s.threads_that_need_someone).toContain("- #general · \"Fix the build\" — unheld");
       expect(s.threads_that_need_someone).not.toContain("Review the PR"); // held by a live sibling: nobody needs to pick it up
       expect(await connect(client, {})).toContain("Threads that need someone");
       // Scope none (the default): nothing unheld is pushed, so the window is told how much waits.
       expect(s.threads_that_need_someone.split("\n")[0]).toBe("Scope none · 4 for you · 7 new in your channels · /einweave:take");
-      expect(s.threads_that_need_someone).toContain("- #ops · Release notes — unheld, new posts in a channel you follow");
+      expect(s.threads_that_need_someone).toContain("- #ops · \"Release notes\" — unheld, new posts in a channel you follow");
       expect(await connect(client, {})).toContain("Scope none · 4 for you · 7 new in your channels · /einweave:take");
       // A glance is not a list to pick from: take lists, and only THEN do numbers mean something.
       expect(await text(client, "take", { ref: "1" })).toContain("There is no 1");
@@ -253,7 +254,7 @@ describe("EINWEAVE_CHANNELS is the starting scope (RFC-028 D6)", () => {
     await setup({ EINWEAVE_CHANNELS: "general" }, async (client) => {
       expect(await until(async () => (await status(client)).websocket === "connected", 15_000)).toBe(true);
       const s = await status(client);
-      expect(s.threads_that_need_someone).toContain("- #general · Fix the build — unheld");
+      expect(s.threads_that_need_someone).toContain("- #general · \"Fix the build\" — unheld");
       expect(s.threads_that_need_someone).not.toContain("Scope none");
       expect(await connect(client, {})).not.toContain("Scope none");
     }, { api: h.api, channels: CHANNELS });

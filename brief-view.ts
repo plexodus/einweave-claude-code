@@ -10,6 +10,7 @@
  *   clipped to the last reply rendered in full.
  */
 import type { ThreadBrief } from "./vendor/einweave-agent-sdk/index.js";
+import { quoteName } from "./session-name";
 
 type Row = ThreadBrief["replies"][number];
 
@@ -36,29 +37,64 @@ export interface BriefView {
   dropped: number;
 }
 
-/** "3 min ago" — coarse on purpose: the model needs freshness, not a clock. */
-export function ago(iso: string | null | undefined, now: number): string {
+/** How long since `iso`, coarse on purpose ("3 min", "2 h"): the model needs freshness, not a clock. Null: unknown. */
+function span(iso: string | null | undefined, now: number): string | null {
   const t = iso ? Date.parse(iso) : NaN;
-  if (!Number.isFinite(t)) return "at an unknown time";
+  if (!Number.isFinite(t)) return null;
   const s = Math.max(0, Math.round((now - t) / 1000));
-  if (s < 60) return "just now";
+  if (s < 60) return "";
   const m = Math.round(s / 60);
-  if (m < 60) return `${m} min ago`;
+  if (m < 60) return `${m} min`;
   const h = Math.round(m / 60);
-  if (h < 48) return `${h} h ago`;
-  return `${Math.round(h / 24)} d ago`;
+  if (h < 48) return `${h} h`;
+  return `${Math.round(h / 24)} d`;
+}
+
+/** "3 min ago". */
+export function ago(iso: string | null | undefined, now: number): string {
+  const d = span(iso, now);
+  return d === null ? "at an unknown time" : d === "" ? "just now" : `${d} ago`;
+}
+
+/** "for 3 min" -- how long a state has lasted. */
+export function lasting(iso: string | null | undefined, now: number): string {
+  const d = span(iso, now);
+  return d === null ? "for an unknown time" : d === "" ? "just now" : `for ${d}`;
+}
+
+/**
+ * How a hold came to a session, in words: the ONE phrasing of a hold event's `via` (the brief's arrival line and the
+ * session view). An unknown via prints as itself.
+ */
+export function holdHow(via: string): string {
+  switch (via) {
+    case "start": return "started the thread";
+    case "reply": return "first reply";
+    case "take": return "taken";
+    case "handover": return "handed over";
+    case "carry": return "carried over by /clear";
+    case "lease": return "moved with the gateway seat";
+    default: return via;
+  }
+}
+
+/** A session's turn state in words (`needs_you` → "needs you"). */
+export function turnWords(state: string): string {
+  return state === "needs_you" ? "needs you" : state;
 }
 
 /** "from \"main\" on Mac (claude-code), last reported idle 3 min ago". Null: nobody held it before. */
 export function arrivalLine(a: ThreadBrief["arrival"], now: number): string | null {
   if (!a) return null;
-  const how = a.via === "handover" ? "handed over" : a.via === "take" ? "taken" : a.via === "carry" ? "carried over" : `held (${a.via})`;
+  const at = ago(a.at, now);
   const f = a.from;
-  if (!f) return `${how} ${ago(a.at, now)}`;
-  const name = f.name ? `"${f.name}"` : "a session";
-  const where = [f.host ? `on ${f.host}` : null, f.client ? `(${f.client})` : null].filter(Boolean).join(" ");
-  const turn = a.lastTurn ? `, last reported ${a.lastTurn.state} ${ago(a.lastTurn.at, now)}` : "";
-  return `${how} ${ago(a.at, now)} from ${name}${where ? ` ${where}` : ""}${turn}`;
+  const where = f ? [f.host ? `on ${f.host}` : null, f.client ? `(${f.client})` : null].filter(Boolean).join(" ") : "";
+  const who = f ? `${quoteName(f.name, "a session")}${where ? ` ${where}` : ""}` : null;
+  const turn = a.lastTurn ? `, last reported ${turnWords(a.lastTurn.state)} ${ago(a.lastTurn.at, now)}` : "";
+  // A move brings the thread FROM a session; a post or new thread of this session's own took it after the other let go.
+  const moved = a.via === "handover" || a.via === "take" || a.via === "carry" || a.via === "lease";
+  if (moved) return `${holdHow(a.via)} ${at}${who ? ` from ${who}${turn}` : ""}`;
+  return `held by this session (${holdHow(a.via)}) ${at}${who ? `, after ${who} let go${turn}` : ""}`;
 }
 
 export function renderBrief(b: ThreadBrief, o: BriefViewOptions): BriefView {

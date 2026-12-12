@@ -127,7 +127,7 @@ declare const HTTP: {
             doc?: unknown;
             docV?: number | undefined;
             senderHandle?: string | null | undefined;
-            senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
+            senderProvenance?: "derived" | "human" | "system" | "declined" | undefined;
             senderContextName?: string | null | undefined;
             replyTo?: {
                 id: string;
@@ -166,7 +166,7 @@ declare const HTTP: {
             doc?: unknown;
             docV?: number | undefined;
             senderHandle?: string | null | undefined;
-            senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
+            senderProvenance?: "derived" | "human" | "system" | "declined" | undefined;
             senderContextName?: string | null | undefined;
             replyTo?: {
                 id: string;
@@ -210,7 +210,7 @@ declare const HTTP: {
         doc?: unknown;
         docV?: number | undefined;
         senderHandle?: string | null | undefined;
-        senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
+        senderProvenance?: "derived" | "human" | "system" | "declined" | undefined;
         senderContextName?: string | null | undefined;
         replyTo?: {
             id: string;
@@ -251,6 +251,7 @@ declare const HTTP: {
         lastReadSeq: number;
         readAt: string;
         advanced: boolean;
+        moved: boolean;
     };
     brief: {
         thread: {
@@ -300,7 +301,7 @@ declare const HTTP: {
                 shown: number;
                 total: number;
             } | undefined;
-            senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
+            senderProvenance?: "derived" | "human" | "system" | "declined" | undefined;
             senderContextName?: string | null | undefined;
             replyTo?: {
                 id: string;
@@ -343,7 +344,7 @@ declare const HTTP: {
                 shown: number;
                 total: number;
             } | undefined;
-            senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
+            senderProvenance?: "derived" | "human" | "system" | "declined" | undefined;
             senderContextName?: string | null | undefined;
             replyTo?: {
                 id: string;
@@ -473,7 +474,7 @@ declare const HTTP: {
                     shown: number;
                     total: number;
                 } | undefined;
-                senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
+                senderProvenance?: "derived" | "human" | "system" | "declined" | undefined;
                 senderContextName?: string | null | undefined;
                 replyTo?: {
                     id: string;
@@ -516,7 +517,7 @@ declare const HTTP: {
                     shown: number;
                     total: number;
                 } | undefined;
-                senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
+                senderProvenance?: "derived" | "human" | "system" | "declined" | undefined;
                 senderContextName?: string | null | undefined;
                 replyTo?: {
                     id: string;
@@ -596,8 +597,8 @@ declare const HTTP: {
         } | null;
         threadId: string;
         agentId: string;
-        changed: boolean;
         moved: number;
+        changed: boolean;
     };
     holdRefusal: {
         holder?: {
@@ -608,6 +609,105 @@ declare const HTTP: {
         } | undefined;
         error: "holder_online" | "not_held" | "thread_resolved" | "session_ended";
         agentId: string;
+    };
+    agentSession: {
+        parked: boolean;
+        state: "parked" | "live";
+        kind: "gateway" | "session" | "observer" | null;
+        activity: {
+            since: string;
+            state: "working" | "needs_you" | "idle";
+        } | null;
+        id: string;
+        name: string;
+        createdAt: string;
+        scope: {
+            mode: "all" | "channels" | "none";
+            channelIds: string[];
+        };
+        nameSource: "manual" | "runtime" | "derived";
+        holds: string[];
+        capabilities: string[];
+        online: boolean;
+        lastSeenAt: string | null;
+        details: {
+            branch: string | null;
+            client: string | null;
+            host: string | null;
+            folder: string | null;
+        };
+        runtimeTitle: string | null;
+        heldThreads: {
+            title: string | null;
+            key: string | null;
+            via: "reply" | "start" | "take" | "handover" | "release" | "settled" | "access_lost" | "grant_end" | "unassigned" | "replaced" | "carry" | "lease";
+            id: string;
+            channelId: string;
+            channelName: string;
+            heldSince: string;
+            movedVia: "reply" | "start" | "take" | "handover" | "release" | "settled" | "access_lost" | "grant_end" | "unassigned" | "replaced" | "carry" | "lease" | null;
+            movedAt: string | null;
+        }[];
+        hiddenHolds: number;
+        turnThreads: {
+            title: string | null;
+            key: string | null;
+            id: string;
+            channelId: string;
+            channelName: string;
+        }[];
+        hiddenTurnThreads: number;
+    };
+    agentSessions: {
+        agentId: string;
+        sessions: {
+            parked: boolean;
+            state: "parked" | "live";
+            kind: "gateway" | "session" | "observer" | null;
+            activity: {
+                since: string;
+                state: "working" | "needs_you" | "idle";
+            } | null;
+            id: string;
+            name: string;
+            createdAt: string;
+            scope: {
+                mode: "all" | "channels" | "none";
+                channelIds: string[];
+            };
+            nameSource: "manual" | "runtime" | "derived";
+            holds: string[];
+            capabilities: string[];
+            online: boolean;
+            lastSeenAt: string | null;
+            details: {
+                branch: string | null;
+                client: string | null;
+                host: string | null;
+                folder: string | null;
+            };
+            runtimeTitle: string | null;
+            heldThreads: {
+                title: string | null;
+                key: string | null;
+                via: "reply" | "start" | "take" | "handover" | "release" | "settled" | "access_lost" | "grant_end" | "unassigned" | "replaced" | "carry" | "lease";
+                id: string;
+                channelId: string;
+                channelName: string;
+                heldSince: string;
+                movedVia: "reply" | "start" | "take" | "handover" | "release" | "settled" | "access_lost" | "grant_end" | "unassigned" | "replaced" | "carry" | "lease" | null;
+                movedAt: string | null;
+            }[];
+            hiddenHolds: number;
+            turnThreads: {
+                title: string | null;
+                key: string | null;
+                id: string;
+                channelId: string;
+                channelName: string;
+            }[];
+            hiddenTurnThreads: number;
+        }[] | null;
     };
 };
 type _ThreadRead = typeof HTTP.threadRead;
@@ -644,5 +744,23 @@ export interface HoldResult extends _HoldResult {
 type _HoldRefusal = typeof HTTP.holdRefusal;
 /** A 409 from `POST /api/threads/:id/hold`: `holder_online` (a take needs `confirm`; `holder` is who), `not_held`, … */
 export interface HoldRefusal extends _HoldRefusal {
+}
+type _AgentSession = typeof HTTP.agentSession;
+/**
+ * One session of an agent (`GET /api/agents/:id/sessions`, RFC-028 D8): its name (RFC-039: compose a tag with
+ * `sessionTag(id)`) and details, kind, scope, live / parked / online, what its model is doing (`activity`), the threads
+ * it holds (`heldThreads`, each with `heldSince` / `via` and the latest move that kept it) and the threads its current
+ * turn works on (`turnThreads`). A thread the caller may not read is only counted (`hiddenHolds`, `hiddenTurnThreads`).
+ */
+export interface AgentSession extends _AgentSession {
+}
+/** A session's details (`AgentSession.details`): the repo or repo/worktree, the branch (prettified), client, host. */
+export type AgentSessionDetails = AgentSession["details"];
+type _AgentSessions = typeof HTTP.agentSessions;
+/**
+ * `GET /api/agents/:id/sessions`. `sessions` is one session fact: null outside the agent's audience (the agent itself
+ * and its managers) — the route refuses those callers 403 first, so a client reads null only if that ever changes.
+ */
+export interface AgentSessions extends _AgentSessions {
 }
 export {};

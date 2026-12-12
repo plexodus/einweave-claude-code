@@ -326,7 +326,7 @@ declare const WIRE: {
         agentName?: string | null | undefined;
         metadata?: string | null | undefined;
         isRoot?: boolean | undefined;
-        senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
+        senderProvenance?: "derived" | "human" | "system" | "declined" | undefined;
         senderContextName?: string | null | undefined;
         replyTo?: {
             id: string;
@@ -374,7 +374,7 @@ declare const WIRE: {
             agentName?: string | null | undefined;
             metadata?: string | null | undefined;
             isRoot?: boolean | undefined;
-            senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
+            senderProvenance?: "derived" | "human" | "system" | "declined" | undefined;
             senderContextName?: string | null | undefined;
             replyTo?: {
                 id: string;
