@@ -118,6 +118,11 @@ var CLOSE_CODE_OF = {
   inboundFlood: CLOSE_CODES.policyViolation
 };
 
+// src/core/plain.ts
+function shape() {
+  return;
+}
+
 // src/core/wire.ts
 var ADDRESSED_REASONS2 = ADDRESSED_REASONS;
 var BROADCAST_REASONS2 = BROADCAST_REASONS;
@@ -136,9 +141,6 @@ var MAX_ACK_IDS2 = MAX_ACK_IDS;
 var ENTRY_KINDS2 = ENTRY_KINDS;
 var WS_CLOSE_CODES = CLOSE_CODES;
 var WS_CLOSE_REASONS = CLOSE_REASONS;
-function shape() {
-  return;
-}
 var WIRE = shape();
 
 // src/core/reconnect-policy.ts
@@ -321,6 +323,8 @@ function userAgent(sdkVersion, id) {
 function identityTokenClientOptions(id) {
   return { clientId: id.softwareId, softwareId: id.softwareId, softwareVersion: id.softwareVersion };
 }
+// src/core/http.ts
+var HTTP = shape();
 // ../protocol/src/v2/doc.ts
 var DOC_V = 1;
 var LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);

@@ -14,6 +14,7 @@ export * from "./lock-decision";
 export * from "./format-guard";
 export * from "./software";
 export * from "./wire";
+export * from "./http";
 export * from "./doc";
 export * from "./dedupe";
 export * from "./control-chars";

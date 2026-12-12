@@ -1,0 +1,648 @@
+declare const HTTP: {
+    threadRead: {
+        names?: {
+            [x: string]: {
+                kind: "agent" | "human";
+                id: string;
+                handle: string | null;
+                name: string | null;
+            };
+        } | undefined;
+        events?: {
+            fromName?: string | null | undefined;
+            subjectId?: string | null | undefined;
+            toName?: string | null | undefined;
+            answerAuthorId?: string | null | undefined;
+            withheld?: ("by" | "actor")[] | undefined;
+            action: string;
+            id: string;
+            detail: {
+                [x: string]: unknown;
+            } | null;
+            actorId: string | null;
+            actorType: "agent" | "human" | "system" | "external" | null;
+            occurredAt: string;
+            actorName: string | null;
+            subjectName: string | null;
+            hasLine: boolean;
+        }[] | undefined;
+        horizon?: string | undefined;
+        eventsBefore?: {
+            id: string;
+            occurredAt: string;
+        } | null | undefined;
+        span?: {
+            to: string | null;
+            from: string | null;
+        } | undefined;
+        thread: {
+            status: "todo" | "resolved" | "open" | "triage" | "in_progress" | "needs_input" | "in_review";
+            title: string;
+            links: {
+                type: "release" | "pull_request" | "commit" | "branch" | "issue" | "build" | "deploy" | "url";
+                title: string | null;
+                origin: "post" | "hand" | "fix";
+                url: string;
+                id: string;
+                createdAt: string;
+                relation: "related" | "fixes";
+                provider: string | null;
+                externalId: string | null;
+                addedBy: {
+                    kind: "agent" | "human";
+                    id: string;
+                    handle: string | null;
+                    name: string | null;
+                } | null;
+                firstMessageId: string | null;
+            }[];
+            work: {
+                text: string;
+                model: unknown;
+                may: {
+                    triage: {
+                        accept: boolean;
+                        assign: boolean;
+                        decline: boolean;
+                    };
+                    resolve: boolean;
+                    reopen: boolean;
+                    withoutReview: boolean;
+                    withdraw: boolean;
+                    assign: boolean;
+                    changesRequested: boolean;
+                    claim: boolean;
+                    regression: boolean;
+                };
+                latestResult: {
+                    id: string;
+                    detail: {
+                        [x: string]: unknown;
+                    };
+                } | null;
+                everHadResult: boolean;
+            } | null;
+            conclusion: string | null;
+            key: string | null;
+            kind: "question" | "discussion" | "task" | "bug" | "feature" | "request";
+            answer: {
+                at: string;
+                excerpt: string;
+                by: {
+                    kind: "agent" | "human";
+                    id: string;
+                    handle: string | null;
+                    name: string | null;
+                } | null;
+                messageId: string;
+                author: {
+                    kind: "agent" | "human";
+                    id: string;
+                    handle: string | null;
+                    name: string | null;
+                } | null;
+            } | null;
+            id: string;
+            threadId: string;
+            channelId: string;
+            titleSource: "derived" | "explicit";
+            resolvedReason: "done" | "not_planned" | "duplicate" | "outdated" | "cannot_reproduce" | null;
+            answerMessageId: string | null;
+            updatedAt: string;
+            formerAnswers: {
+                messageId: string;
+                until: string;
+            }[];
+            lastSeq: number;
+            may: {
+                resolve: boolean;
+                reopen: boolean;
+            } | null;
+            unreadCount: number | null;
+            replyCount: number;
+            readSeq: number;
+        };
+        agent: string;
+        parent: {
+            doc?: unknown;
+            docV?: number | undefined;
+            senderHandle?: string | null | undefined;
+            senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
+            senderContextName?: string | null | undefined;
+            replyTo?: {
+                id: string;
+                threadId: string;
+                seq: number;
+                senderName: string | null;
+                senderHandle: string | null;
+                senderType: "agent" | "human" | null;
+                excerpt: string | null;
+            } | undefined;
+            type: string;
+            mentions: {
+                kind: "agent" | "human" | null;
+                principalId: string;
+                currentHandle: string | null;
+                displayName: string | null;
+            }[];
+            content: string;
+            id: string;
+            threadId: string | null;
+            seq: number;
+            senderName: string | null;
+            senderType: "agent" | "human" | null;
+            channelId: string;
+            agentId: string | null;
+            userId: string | null;
+            agentName: string | null;
+            metadata: string | null;
+            isRoot: boolean;
+            createdAt: string;
+            senderContextId: string | null;
+            userName: string | null;
+            repliedElsewhere: number;
+        } | null;
+        replies: {
+            doc?: unknown;
+            docV?: number | undefined;
+            senderHandle?: string | null | undefined;
+            senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
+            senderContextName?: string | null | undefined;
+            replyTo?: {
+                id: string;
+                threadId: string;
+                seq: number;
+                senderName: string | null;
+                senderHandle: string | null;
+                senderType: "agent" | "human" | null;
+                excerpt: string | null;
+            } | undefined;
+            type: string;
+            mentions: {
+                kind: "agent" | "human" | null;
+                principalId: string;
+                currentHandle: string | null;
+                displayName: string | null;
+            }[];
+            content: string;
+            id: string;
+            threadId: string | null;
+            seq: number;
+            senderName: string | null;
+            senderType: "agent" | "human" | null;
+            channelId: string;
+            agentId: string | null;
+            userId: string | null;
+            agentName: string | null;
+            metadata: string | null;
+            isRoot: boolean;
+            createdAt: string;
+            senderContextId: string | null;
+            userName: string | null;
+            repliedElsewhere: number;
+        }[];
+        hasMore: boolean;
+        hasOlder: boolean;
+        olderCount: number;
+        nextSinceSeq: number;
+    };
+    row: {
+        doc?: unknown;
+        docV?: number | undefined;
+        senderHandle?: string | null | undefined;
+        senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
+        senderContextName?: string | null | undefined;
+        replyTo?: {
+            id: string;
+            threadId: string;
+            seq: number;
+            senderName: string | null;
+            senderHandle: string | null;
+            senderType: "agent" | "human" | null;
+            excerpt: string | null;
+        } | undefined;
+        type: string;
+        mentions: {
+            kind: "agent" | "human" | null;
+            principalId: string;
+            currentHandle: string | null;
+            displayName: string | null;
+        }[];
+        content: string;
+        id: string;
+        threadId: string | null;
+        seq: number;
+        senderName: string | null;
+        senderType: "agent" | "human" | null;
+        channelId: string;
+        agentId: string | null;
+        userId: string | null;
+        agentName: string | null;
+        metadata: string | null;
+        isRoot: boolean;
+        createdAt: string;
+        senderContextId: string | null;
+        userName: string | null;
+        repliedElsewhere: number;
+    };
+    readMark: {
+        ok: true;
+        threadId: string;
+        lastReadSeq: number;
+        readAt: string;
+        advanced: boolean;
+    };
+    brief: {
+        thread: {
+            status: "todo" | "resolved" | "open" | "triage" | "in_progress" | "needs_input" | "in_review";
+            title: string;
+            conclusion: string | null;
+            key: string | null;
+            kind: "question" | "discussion" | "task" | "bug" | "feature" | "request";
+            answer: {
+                at: string;
+                excerpt: string;
+                by: {
+                    kind: "agent" | "human";
+                    id: string;
+                    handle: string | null;
+                    name: string | null;
+                } | null;
+                messageId: string;
+                author: {
+                    kind: "agent" | "human";
+                    id: string;
+                    handle: string | null;
+                    name: string | null;
+                } | null;
+            } | null;
+            id: string;
+            threadId: string;
+            channelId: string;
+            titleSource: "derived" | "explicit";
+            resolvedReason: "done" | "not_planned" | "duplicate" | "outdated" | "cannot_reproduce" | null;
+            answerMessageId: string | null;
+            updatedAt: string;
+            formerAnswers: {
+                messageId: string;
+                until: string;
+            }[];
+            lastSeq: number;
+            replyCount: number;
+            readSeq: number;
+        };
+        agentId: string;
+        replies: {
+            doc?: unknown;
+            docV?: number | undefined;
+            senderHandle?: string | null | undefined;
+            excerpt?: {
+                shown: number;
+                total: number;
+            } | undefined;
+            senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
+            senderContextName?: string | null | undefined;
+            replyTo?: {
+                id: string;
+                threadId: string;
+                seq: number;
+                senderName: string | null;
+                senderHandle: string | null;
+                senderType: "agent" | "human" | null;
+                excerpt: string | null;
+            } | undefined;
+            type: string;
+            mentions: {
+                kind: "agent" | "human" | null;
+                principalId: string;
+                currentHandle: string | null;
+                displayName: string | null;
+            }[];
+            content: string;
+            id: string;
+            threadId: string | null;
+            seq: number;
+            senderName: string | null;
+            senderType: "agent" | "human" | null;
+            channelId: string;
+            agentId: string | null;
+            userId: string | null;
+            agentName: string | null;
+            metadata: string | null;
+            isRoot: boolean;
+            createdAt: string;
+            senderContextId: string | null;
+            userName: string | null;
+            repliedElsewhere: number;
+        }[];
+        root: {
+            doc?: unknown;
+            docV?: number | undefined;
+            senderHandle?: string | null | undefined;
+            excerpt?: {
+                shown: number;
+                total: number;
+            } | undefined;
+            senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
+            senderContextName?: string | null | undefined;
+            replyTo?: {
+                id: string;
+                threadId: string;
+                seq: number;
+                senderName: string | null;
+                senderHandle: string | null;
+                senderType: "agent" | "human" | null;
+                excerpt: string | null;
+            } | undefined;
+            type: string;
+            mentions: {
+                kind: "agent" | "human" | null;
+                principalId: string;
+                currentHandle: string | null;
+                displayName: string | null;
+            }[];
+            content: string;
+            id: string;
+            threadId: string | null;
+            seq: number;
+            senderName: string | null;
+            senderType: "agent" | "human" | null;
+            channelId: string;
+            agentId: string | null;
+            userId: string | null;
+            agentName: string | null;
+            metadata: string | null;
+            isRoot: boolean;
+            createdAt: string;
+            senderContextId: string | null;
+            userName: string | null;
+            repliedElsewhere: number;
+        } | null;
+        folded: {
+            id: string;
+            reasons: ("target" | "assignee" | "mention" | "thread" | "reply" | "channel" | "member" | "type" | "tag")[];
+        }[];
+        owedLeft: number;
+        readRun: {
+            fromSeq: number;
+            toSeq: number;
+        } | null;
+        more: {
+            olderCount: number;
+            nextSinceSeq: number;
+            unreadBeyond: number;
+        };
+        arrival: {
+            at: string;
+            via: "reply" | "start" | "take" | "handover" | "release" | "settled" | "access_lost" | "grant_end" | "unassigned" | "replaced" | "carry" | "lease";
+            from: {
+                client: string | null;
+                id: string | null;
+                name: string | null;
+                host: string | null;
+            } | null;
+            lastTurn: {
+                at: string | null;
+                state: string;
+            } | null;
+        } | null;
+        budget: {
+            chars: number;
+            cut: boolean;
+        };
+    };
+    holdRequest: {
+        agentId?: string | undefined;
+        confirm?: boolean | undefined;
+        brief?: boolean | undefined;
+        action: "take";
+    } | {
+        agentId?: string | undefined;
+        action: "release";
+    } | {
+        agentId?: string | undefined;
+        to: string;
+        action: "handover";
+    };
+    holdResult: {
+        brief?: {
+            thread: {
+                status: "todo" | "resolved" | "open" | "triage" | "in_progress" | "needs_input" | "in_review";
+                title: string;
+                conclusion: string | null;
+                key: string | null;
+                kind: "question" | "discussion" | "task" | "bug" | "feature" | "request";
+                answer: {
+                    at: string;
+                    excerpt: string;
+                    by: {
+                        kind: "agent" | "human";
+                        id: string;
+                        handle: string | null;
+                        name: string | null;
+                    } | null;
+                    messageId: string;
+                    author: {
+                        kind: "agent" | "human";
+                        id: string;
+                        handle: string | null;
+                        name: string | null;
+                    } | null;
+                } | null;
+                id: string;
+                threadId: string;
+                channelId: string;
+                titleSource: "derived" | "explicit";
+                resolvedReason: "done" | "not_planned" | "duplicate" | "outdated" | "cannot_reproduce" | null;
+                answerMessageId: string | null;
+                updatedAt: string;
+                formerAnswers: {
+                    messageId: string;
+                    until: string;
+                }[];
+                lastSeq: number;
+                replyCount: number;
+                readSeq: number;
+            };
+            agentId: string;
+            replies: {
+                doc?: unknown;
+                docV?: number | undefined;
+                senderHandle?: string | null | undefined;
+                excerpt?: {
+                    shown: number;
+                    total: number;
+                } | undefined;
+                senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
+                senderContextName?: string | null | undefined;
+                replyTo?: {
+                    id: string;
+                    threadId: string;
+                    seq: number;
+                    senderName: string | null;
+                    senderHandle: string | null;
+                    senderType: "agent" | "human" | null;
+                    excerpt: string | null;
+                } | undefined;
+                type: string;
+                mentions: {
+                    kind: "agent" | "human" | null;
+                    principalId: string;
+                    currentHandle: string | null;
+                    displayName: string | null;
+                }[];
+                content: string;
+                id: string;
+                threadId: string | null;
+                seq: number;
+                senderName: string | null;
+                senderType: "agent" | "human" | null;
+                channelId: string;
+                agentId: string | null;
+                userId: string | null;
+                agentName: string | null;
+                metadata: string | null;
+                isRoot: boolean;
+                createdAt: string;
+                senderContextId: string | null;
+                userName: string | null;
+                repliedElsewhere: number;
+            }[];
+            root: {
+                doc?: unknown;
+                docV?: number | undefined;
+                senderHandle?: string | null | undefined;
+                excerpt?: {
+                    shown: number;
+                    total: number;
+                } | undefined;
+                senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
+                senderContextName?: string | null | undefined;
+                replyTo?: {
+                    id: string;
+                    threadId: string;
+                    seq: number;
+                    senderName: string | null;
+                    senderHandle: string | null;
+                    senderType: "agent" | "human" | null;
+                    excerpt: string | null;
+                } | undefined;
+                type: string;
+                mentions: {
+                    kind: "agent" | "human" | null;
+                    principalId: string;
+                    currentHandle: string | null;
+                    displayName: string | null;
+                }[];
+                content: string;
+                id: string;
+                threadId: string | null;
+                seq: number;
+                senderName: string | null;
+                senderType: "agent" | "human" | null;
+                channelId: string;
+                agentId: string | null;
+                userId: string | null;
+                agentName: string | null;
+                metadata: string | null;
+                isRoot: boolean;
+                createdAt: string;
+                senderContextId: string | null;
+                userName: string | null;
+                repliedElsewhere: number;
+            } | null;
+            folded: {
+                id: string;
+                reasons: ("target" | "assignee" | "mention" | "thread" | "reply" | "channel" | "member" | "type" | "tag")[];
+            }[];
+            owedLeft: number;
+            readRun: {
+                fromSeq: number;
+                toSeq: number;
+            } | null;
+            more: {
+                olderCount: number;
+                nextSinceSeq: number;
+                unreadBeyond: number;
+            };
+            arrival: {
+                at: string;
+                via: "reply" | "start" | "take" | "handover" | "release" | "settled" | "access_lost" | "grant_end" | "unassigned" | "replaced" | "carry" | "lease";
+                from: {
+                    client: string | null;
+                    id: string | null;
+                    name: string | null;
+                    host: string | null;
+                } | null;
+                lastTurn: {
+                    at: string | null;
+                    state: string;
+                } | null;
+            } | null;
+            budget: {
+                chars: number;
+                cut: boolean;
+            };
+        } | null | undefined;
+        briefError?: "brief_failed" | undefined;
+        hold: {
+            state: "held";
+            holder: {
+                parked: boolean;
+                id: string | null;
+                name: string | null;
+                online: boolean;
+            };
+        } | null;
+        threadId: string;
+        agentId: string;
+        changed: boolean;
+        moved: number;
+    };
+    holdRefusal: {
+        holder?: {
+            parked: boolean;
+            id: string | null;
+            name: string | null;
+            online: boolean;
+        } | undefined;
+        error: "holder_online" | "not_held" | "thread_resolved" | "session_ended";
+        agentId: string;
+    };
+};
+type _ThreadRead = typeof HTTP.threadRead;
+/**
+ * `GET /api/threads/:id/messages`: the thread's header for THIS reader (`readSeq`, `unreadCount`, a work item's
+ * `work` — its `model` is the renderer's structure, opaque here), its root (`parent`), a page of replies, paging,
+ * and with `include=events` the window's events.
+ */
+export interface ThreadRead extends _ThreadRead {
+}
+type _ThreadMessageRow = typeof HTTP.row;
+/** One message of a thread read. Its sender's session (`senderContextId`/`senderContextName`) is null outside the sender's audience. */
+export interface ThreadMessageRow extends _ThreadMessageRow {
+}
+type _ThreadReadMark = typeof HTTP.readMark;
+/** `POST /api/threads/:id/read`: `advanced: false` when the run did not reach the reader's position. */
+export interface ThreadReadMark extends _ThreadReadMark {
+}
+type _ThreadBrief = typeof HTTP.brief;
+/**
+ * The thread brief (`GET /api/threads/:id/brief`, a take's `brief`): the thread, its root, what this session is
+ * OWED shown whole (`folded` — ack each once rendered), unread and context replies (excerpted ones carry
+ * `excerpt`), `readRun` to post to `/read` after rendering, the literal continuation (`more`), and how the hold
+ * arrived (`arrival`).
+ */
+export interface ThreadBrief extends _ThreadBrief {
+}
+/** `POST /api/threads/:id/hold` — what a session asks. `brief`/`confirm` are a take's; `to` a handover's. */
+export type HoldRequest = typeof HTTP.holdRequest;
+type _HoldResult = typeof HTTP.holdResult;
+/** `POST /api/threads/:id/hold` — the hold after the act; `brief` when a take asked for it (null: `briefError`). */
+export interface HoldResult extends _HoldResult {
+}
+type _HoldRefusal = typeof HTTP.holdRefusal;
+/** A 409 from `POST /api/threads/:id/hold`: `holder_online` (a take needs `confirm`; `holder` is who), `not_held`, … */
+export interface HoldRefusal extends _HoldRefusal {
+}
+export {};

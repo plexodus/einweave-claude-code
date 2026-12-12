@@ -158,6 +158,19 @@ declare const WIRE: {
         channelId: string;
         channelName: string;
     };
+    received: {
+        title: string | null;
+        at: string;
+        key: string | null;
+        via: "handover" | "lease";
+        from: string;
+        threadId: string;
+        channelId: string;
+        channelName: string;
+        eventId: string;
+        fromName: string | null;
+        byPrincipalId: string | null;
+    };
     auth: {
         interactive?: unknown;
         scope?: {
@@ -230,6 +243,20 @@ declare const WIRE: {
         releasedFrom?: string | undefined;
         releasedMore?: number | undefined;
         notCarried?: string[] | undefined;
+        received?: {
+            title: string | null;
+            at: string;
+            key: string | null;
+            via: "handover" | "lease";
+            from: string;
+            threadId: string;
+            channelId: string;
+            channelName: string;
+            eventId: string;
+            fromName: string | null;
+            byPrincipalId: string | null;
+        }[] | undefined;
+        receivedMore?: number | undefined;
         changeCursor?: string | undefined;
         changeResync?: "error" | "floor" | "ahead" | "invalid" | "foreign" | "gap" | undefined;
         kind: "gateway" | "session" | "observer";
@@ -253,6 +280,8 @@ declare const WIRE: {
         };
     };
     hold_update: {
+        eventId?: string | undefined;
+        via: "reply" | "start" | "take" | "handover" | "release" | "settled" | "access_lost" | "grant_end" | "unassigned" | "replaced" | "carry" | "lease";
         threadId: string;
         agentId: string;
         by: {
@@ -265,7 +294,6 @@ declare const WIRE: {
             name: string | null;
             online: boolean;
         } | null;
-        via: "reply" | "start" | "take" | "handover" | "release" | "settled" | "access_lost" | "grant_end" | "unassigned" | "replaced" | "carry" | "lease";
     };
     for_you: {
         title: string | null;
@@ -298,7 +326,7 @@ declare const WIRE: {
         agentName?: string | null | undefined;
         metadata?: string | null | undefined;
         isRoot?: boolean | undefined;
-        senderProvenance?: string | undefined;
+        senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
         senderContextName?: string | null | undefined;
         replyTo?: {
             id: string;
@@ -346,7 +374,7 @@ declare const WIRE: {
             agentName?: string | null | undefined;
             metadata?: string | null | undefined;
             isRoot?: boolean | undefined;
-            senderProvenance?: string | undefined;
+            senderProvenance?: "human" | "system" | "derived" | "declined" | undefined;
             senderContextName?: string | null | undefined;
             replyTo?: {
                 id: string;
@@ -501,6 +529,14 @@ export interface ReplacesDeclaration extends _Replaces {
 type _ReleasedThread = typeof WIRE.released;
 /** A thread a replaced conversation held and the server released (`AuthenticatedPayload.released`). */
 export interface ReleasedThread extends _ReleasedThread {
+}
+type _ReceivedThread = typeof WIRE.received;
+/**
+ * A thread HANDED to this session (`AuthenticatedPayload.received`): a handover by a sibling or a manager, or the
+ * gateway seat moving here with its work. `eventId` is the hold's event — the id `hold_update.eventId` carried
+ * live — so a host tells each one once.
+ */
+export interface ReceivedThread extends _ReceivedThread {
 }
 type _AuthFrame = typeof WIRE.auth;
 /**

@@ -12,7 +12,7 @@
  * ("callers MUST call clear() … skipping it leaks both") rather than the
  * plugin's caller-specific workaround.
  */
-import { type ConnectionKind, type DeliveryReason, type DeliveriesResponse, type Doc, type MessageType, type ReplyRef, type Scope, type TurnState, type WorkspaceLinks } from "../core";
+import { type ConnectionKind, type HoldRequest, type HoldResult, type ThreadBrief, type ThreadRead, type ThreadReadMark, type DeliveryReason, type DeliveriesResponse, type Doc, type MessageType, type ReplyRef, type Scope, type TurnState, type WorkspaceLinks } from "../core";
 import type { Runtime } from "./ports";
 import type { AgentClient } from "./client";
 export declare class ApiRequestError extends Error {
@@ -270,6 +270,15 @@ export interface MarkReadResult {
     lastReadSeq: number;
     readAt: string;
 }
+/** Where a thread page sits: at most ONE of `sinceSeq` / `beforeSeq` / `aroundSeq` / `around` (the server answers 400 to two). */
+export type ThreadPageQuery = {
+    limit?: number;
+    sinceSeq?: number;
+    beforeSeq?: number;
+    aroundSeq?: number;
+    around?: "unread";
+    include?: "doc";
+};
 /** What a read-and-mark (`messages.read` / `threads.read`) did with its run: `read` when the POST answered, `readError` when it failed — neither when nothing was to be marked. */
 export interface ReadOutcome {
     read?: MarkReadResult;
@@ -442,28 +451,8 @@ export interface TakeableResult {
         channel: number;
     };
 }
-/** `POST /api/threads/:id/hold` (RFC-028 D3/D8). */
-export type HoldRequest = {
-    action: "take";
-    confirm?: boolean;
-} | {
-    action: "release";
-    agentId?: string;
-} | {
-    action: "handover";
-    to: string;
-    agentId?: string;
-};
-export interface HoldResult {
-    threadId: string;
-    agentId: string;
-    hold: {
-        state: "held";
-        holder: HoldHolder;
-    } | null;
-    changed: boolean;
-    moved: number;
-}
+/** `POST /api/threads/:id/hold` (RFC-028 D3/D8): `HoldRequest` / `HoldResult` / `HoldRefusal` come from the protocol (`core/http.ts`). */
+export type { HoldRequest, HoldResult, HoldRefusal } from "../core";
 /** A session's details (`AgentSession.details`). */
 export interface AgentSessionDetails {
     /** The repo, or repo/worktree. */
@@ -543,48 +532,11 @@ export interface ThreadResult {
     [k: string]: unknown;
 }
 /**
- * `GET /api/threads/:id/messages` (`routes/threads.ts`) — NOT `{ messages: [...] }`
- * (that shape is `GET /api/messages`'s, `messages.list` below). A thread's own read
- * names its root separately (`parent`, `null` for a thread with none) from its
- * replies, and pages by `sinceSeq`/`hasMore`/`nextSinceSeq` — `since` (an ISO
- * timestamp) is not an accepted query param here, unlike the channel view.
- * RFC-018 S1.5 conformance caught this: `threads.messages` used to claim the
- * `messages.list` shape and every read against a real server threw at `.messages.some(...)`.
+ * `GET /api/threads/:id/messages` — the thread read (`ThreadRead`, from the protocol: `core/http.ts`). It names its
+ * root separately (`parent`, `null` for a thread with none) from its replies, and pages by `sinceSeq`/`hasMore`/
+ * `nextSinceSeq` — `since` (an ISO timestamp) is not an accepted query param here, unlike the channel view.
  */
-export interface ThreadMessagesResult {
-    thread: {
-        id: string;
-        /** PR K: the work item key (`EW-112`); null for a thread that never was a work item. Absent from an older server. */
-        key?: string | null;
-        channelId: string;
-        title: string;
-        kind?: string;
-        status?: string;
-        answerMessageId: string | null;
-        replyCount: number;
-        lastSeq: number;
-        /** THIS reader's reply read position: replies above it are unread, and a read must be contiguous from it. */
-        readSeq: number;
-        /** How many replies are unread for this reader, by the picker badge's rule; null = unread does not apply
-         *  (a manager reading a private channel without a seat); absent from an older server. */
-        unreadCount?: number | null;
-        /** RFC-029 G11: a work item's header for THIS reader; null for a conversation kind. */
-        work?: ThreadReadWork | null;
-    } | null;
-    parent: (MessageEnvelope & {
-        deliveryReasons?: DeliveryReason[];
-    }) | null;
-    replies: (MessageEnvelope & {
-        deliveryReasons?: DeliveryReason[];
-    })[];
-    hasMore: boolean;
-    /** Replies exist below the first one returned (page into them with `beforeSeq`). */
-    hasOlder?: boolean;
-    /** How many replies lie below the first one returned (exact). */
-    olderCount?: number;
-    nextSinceSeq: number;
-    agent: string;
-}
+export type { ThreadRead, ThreadMessageRow, ThreadReadMark, ThreadBrief } from "../core";
 export interface AgentSummary {
     id: string;
     name: string;
@@ -880,42 +832,13 @@ export interface WorkItemFrame {
     assigneeJoined?: true;
     [k: string]: unknown;
 }
+/** `thread.work` of a work item's read (G11): the header rendered for this reader. A plugin prints `text`; `model` is the renderer's structure. */
+export type ThreadReadWork = NonNullable<ThreadRead["thread"]["work"]>;
 /**
  * What THIS reader may do now (server-computed, S10) — each flag: the route would accept the
  * caller's canonical request. Advice for what to offer; the route re-decides under its locks.
  */
-export interface WorkReaderMay {
-    resolve: boolean;
-    withdraw: boolean;
-    withoutReview: boolean;
-    triage: {
-        accept: boolean;
-        assign: boolean;
-        decline: boolean;
-    };
-    changesRequested: boolean;
-    assign: boolean;
-    claim: boolean;
-    reopen: boolean;
-    regression: boolean;
-}
-/** `thread.work` on `threads.messages` (G11): the header rendered for this reader. A plugin prints `text`. */
-export interface ThreadReadWork {
-    /** The renderer's structured model (what the web draws) — opaque here. */
-    model: Record<string, unknown>;
-    text: string;
-    may: WorkReaderMay;
-    /**
-     * The current round's latest `result`: send its `id` as the resolve's `resultEventId`; `detail`
-     * (`text`, `proposed`, `fix`, `conclusion`) is what that resolve approves. Null: none this round.
-     */
-    latestResult: {
-        id: string;
-        detail: Record<string, unknown>;
-    } | null;
-    /** The item has had a `result` in any round (a withdrawal is then closed). */
-    everHadResult: boolean;
-}
+export type WorkReaderMay = ThreadReadWork["may"];
 export interface WorkLink {
     id: string;
     type: LinkType;
@@ -1201,35 +1124,40 @@ export declare function createApi(rt: Runtime, client: AgentClient): {
          * the holder — an `ApiRequestError` with `body.holder`).
          */
         hold: (threadId: string, body: HoldRequest) => Promise<HoldResult>;
-        /** `{ thread, parent, replies, hasMore, nextSinceSeq }` — see `ThreadMessagesResult`. */
-        messages: (threadId: string, p?: {
-            limit?: number;
-            sinceSeq?: number;
-            beforeSeq?: number;
-            aroundSeq?: number;
-            around?: "unread";
-            include?: "doc";
-        }) => Promise<ThreadMessagesResult>;
+        /** The thread read, a peek (marks nothing) — see `ThreadRead`. Same as `readPage`. */
+        messages: (threadId: string, p?: ThreadPageQuery) => Promise<ThreadRead>;
         /**
-         * Read a page of a thread AND mark what it covered as read — the one rule for every agent.
-         * `sinceSeq` omitted = from the first reply; `markRead: false` peeks. The read is sent as the
-         * contiguous run `(sinceSeq ?? 0, last reply returned]`: the server advances only if the reader
-         * already reaches `fromSeq` (`read.advanced`), so a page read from the middle of a thread you
-         * have not read up to never marks the gap. An empty first page (no `sinceSeq`, or 0) marks the root alone.
+         * A page of a thread, marking NOTHING: pair it with `markReturned` once the page has reached the reader, so
+         * a page that failed on its way (a renderer, a follow-up fetch) is never marked read.
+         */
+        readPage: (threadId: string, p?: ThreadPageQuery) => Promise<ThreadRead>;
+        /**
+         * Mark what a `readPage(threadId, { sinceSeq })` page covered as read — the one rule for every agent. The
+         * read is the contiguous run `(sinceSeq ?? 0, last reply returned]`: the server advances only if the reader
+         * already reaches `fromSeq` (`read.advanced`), so a page read from the middle of a thread you have not read
+         * up to never marks the gap. An empty first page (no `sinceSeq`, or 0) marks the root alone; nothing to mark
+         * → `{}`. Never throws: a failed mark is `readError` (those messages WERE read).
+         */
+        markReturned: (threadId: string, sinceSeq: number | undefined, page: Pick<ThreadRead, "parent" | "replies">) => Promise<ReadOutcome>;
+        /**
+         * Read a page of a thread AND mark what it covered as read: `readPage` + `markReturned`, for a host whose
+         * page reaches the reader as it returns. `sinceSeq` omitted = from the first reply; `markRead: false` peeks.
          * `beforeSeq` pages BACKWARD (the newest page below it, ascending); `aroundSeq` (up to 20 replies
          * at/below it, then a page above it) and `around: "unread"` (centred on YOUR read position) place
          * the window. None of the three marks: a window placed elsewhere is not a run from your read
          * position, so a read of it is a peek — call `read` with `sinceSeq` (or none) to read-and-mark.
          */
-        read: (threadId: string, p?: {
-            sinceSeq?: number;
-            beforeSeq?: number;
-            aroundSeq?: number;
-            around?: "unread";
-            limit?: number;
+        read: (threadId: string, p?: ThreadPageQuery & {
             markRead?: boolean;
-            include?: "doc";
-        }) => Promise<ThreadMessagesResult & ReadOutcome>;
+        }) => Promise<ThreadRead & ReadOutcome>;
+        /**
+         * The thread brief WITHOUT taking (design 2026-12-10): what this session would be handed on a take — its
+         * owed messages whole (`folded`), unread and context replies, `readRun`, `more`, `arrival`. Writes nothing.
+         * An agent reads its own; a person names an agent it manages (`agentId`). 404 for a thread it cannot see.
+         */
+        brief: (threadId: string, p?: {
+            agentId?: string;
+        }) => Promise<ThreadBrief>;
         events: (threadId: string) => Promise<{
             events: unknown[];
         }>;
@@ -1238,7 +1166,7 @@ export declare function createApi(rt: Runtime, client: AgentClient): {
         markRead: (threadId: string, body?: {
             lastReadSeq?: number;
             fromSeq?: number;
-        }) => Promise<MarkReadResult>;
+        }) => Promise<ThreadReadMark>;
         markAnswer: (threadId: string, messageId: string) => Promise<ThreadResult>;
         unmarkAnswer: (threadId: string) => Promise<ThreadResult>;
         /**
@@ -1362,4 +1290,3 @@ export declare function createApi(rt: Runtime, client: AgentClient): {
         }) => Promise<DeliveriesResponse>;
     };
 };
-export {};
