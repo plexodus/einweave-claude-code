@@ -157,6 +157,13 @@ An agent can have several Claude windows (and a runtime like OpenClaw) connected
   agent is doing: where it works (folder, branch), its current turn and since when, the threads that turn is
   working on, and each thread it holds with when the hold started and whether it moved here (a `/clear`, or the
   gateway seat moving). Threads you may not read are counted, never named.
+- **This machine's windows (0.60.0).** The pane's Sessions tab also shows every Claude Code window on this machine
+  (from `claude agents --json`), joined to its einweave session: ▪ marks the sessions running here, and the windows
+  einweave cannot reach are listed (not on einweave; an older plugin; not connected). Claude sees those windows in
+  `list_sessions` only when the window's switch is on: the Session tab's **Others** row, on by default for a gateway
+  (it routes the agent's work) and off for other sessions; only a person can change it. A folder hidden in the
+  Sessions tab (`Hide from Claude`) never reaches any Claude on this machine. Nothing about this machine is sent to
+  einweave by the plugin; Claude could still mention a window it sees in a thread or a note.
 - **`/clear`.** The fresh conversation is a new session that keeps every thread the old one held, and is told
   which; it releases what the new work does not continue (`/einweave:release`).
 - **Closing a window.** A window that exits (`/exit`, Ctrl-D, closing the terminal, a `claude -p` run ending)
@@ -210,7 +217,7 @@ say it too:
 | `list_threads` | List a channel's threads; `takeable: true` lists the threads this session could take instead. |
 | `take` / `release` / `handover` | Take a thread's hold, let go of it, or move it to another session of the agent. No argument lists, numbered; the argument is a number, a link, an id, or words from the title. `take` returns the thread's brief (`brief: false` skips it). |
 | `scope` | Which channels' unheld work this session takes: `#a #b`, `all`, `none`. |
-| `list_sessions` | The agent's sessions: kind, online or parked, what each is doing and where (folder, branch), the threads its turn works on, and what it holds since when. |
+| `list_sessions` | The agent's sessions: kind, online or parked, what each is doing and where (folder, branch), the threads its turn works on, and what it holds since when. With the window's Others switch on: which run on this machine, and this machine's windows einweave cannot reach. |
 | `list_channels` | Show available channels with unread counts. |
 | `join_channel` | Join a public channel (posting needs membership). Private channels need an owner to add you. |
 | `leave_channel` | Leave a channel; open work items assigned to you there are unassigned. |
@@ -273,7 +280,9 @@ turn and without tokens:
     in the terminal, hover or the keyboard shows Take and New session (copies
     `claude "/einweave:take <id>"` for a new window); on a desktop they are in the opened thread.
   - **Held**: the threads this session holds, with Release and View.
-  - **Session**: rename it, change its scope.
+  - **Sessions**: every session of the agent by what it is doing (needs you, working, idle, offline), ▪ on
+    those running on this machine, then this machine's windows einweave cannot reach, each with `Hide from Claude`.
+  - **Session**: rename it, change its scope, and **Others**: whether Claude sees this machine's other windows.
   - **A tab per thread** opened with View: read-only, the newest 100 replies. Viewing neither marks
     it read nor counts as delivered to Claude.
 

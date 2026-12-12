@@ -510,6 +510,37 @@ describe("list_sessions (the session view)", () => {
     expect(ch).toContain('"t" in #"general, held 2 d ago (take)": held since');
   });
 
+  // Plan 2026-12-12 Phase 1b (1b-2): the local layer reaches the model only through this window's switch.
+  test("switch on: sessions on this machine are marked and this machine's other windows follow the list", async () => {
+    let asked: string[] = [];
+    const rows = [sessionRow({ id: ME, name: "me" }), sessionRow({ id: S2, name: "far" })];
+    const f = fake((c) => (c.path === `/api/agents/${AGENT}/sessions` ? { status: 200, body: { agentId: AGENT, sessions: rows } } : undefined), {
+      now: () => NOW,
+      local: (ids: ReadonlySet<string>) => ((asked = [...ids]), { onMachine: new Set([ME]), text: "On this machine, not reachable through einweave (1) -- …" }),
+    });
+    const text = await f.holds.listSessions({});
+    expect(asked).toEqual([ME, S2]);
+    expect(text.split("\n")[0]).toEndWith(", on this machine");
+    expect(text).not.toContain(`id ${S2}, session, online, scope all channels, on this machine`);
+    expect(text).toEndWith("\n\nOn this machine, not reachable through einweave (1) -- …");
+  });
+
+  // Red: ignore the null → a machine line appears; call it for a managed agent → `asked` is set.
+  test("switch off (null), or another agent's sessions: nothing about this machine", async () => {
+    let asked = false;
+    const off = fake((c) => (c.path.endsWith("/sessions") ? { status: 200, body: { agentId: AGENT, sessions: [sessionRow({ id: ME, name: "me" })] } } : undefined), {
+      now: () => NOW,
+      local: () => null,
+    });
+    expect(await off.holds.listSessions({})).not.toContain("machine");
+    const managed = fake((c) => (c.path.endsWith("/sessions") ? { status: 200, body: { agentId: "other", sessions: [sessionRow({ id: S2, name: "x" })] } } : undefined), {
+      now: () => NOW,
+      local: () => ((asked = true), { onMachine: new Set([S2]), text: "machine" }),
+    });
+    expect(await managed.holds.listSessions({ agentId: "other" })).not.toContain("machine");
+    expect(asked).toBe(false);
+  });
+
   test("a 403 says who may look", async () => {
     const f = fake(() => ({ status: 403, body: { error: "Forbidden" } }));
     await expect(f.holds.listSessions({ agentId: "x" })).rejects.toThrow(/agent itself and its managers/);

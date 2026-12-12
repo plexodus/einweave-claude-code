@@ -17,7 +17,9 @@
  * Local rows never leave the machine on their own: the mod pane shows them; the model's tool output carries them
  * only after a person opts in (local-share.ts) [M4].
  */
+import { basename } from "path";
 import { listProcs, type ListedProc } from "./proc-registry";
+import { isHidden } from "./local-share";
 
 export interface ClaudeWindow {
   /** The Claude Code process; null for a background session (it has none of its own). */
@@ -34,9 +36,9 @@ export interface ClaudeWindow {
 export type OnEinweave =
   | { on: false }
   | { on: true; match: "session"; sessionId: string }
-  | { on: true; match: "older" }
+  | { on: true; match: "older"; version: string }
   | { on: true; match: "elsewhere"; profile: string }
-  | { on: true; match: "offline"; state: string };
+  | { on: true; match: "offline"; state: string; version: string };
 
 export interface LocalRow {
   window: ClaudeWindow;
@@ -101,8 +103,8 @@ export function joinLocal(input: { windows: ClaudeWindow[]; procs: ListedProc[];
     const mine = input.procs.filter((p) => belongs(w, p, input.parents)).sort((a, b) => (STATE_RANK[a.state] ?? 9) - (STATE_RANK[b.state] ?? 9));
     const p = mine[0];
     if (!p) return { window: w, einweave: { on: false } };
-    if (p.state !== "connected") return { window: w, einweave: { on: true, match: "offline", state: p.state } };
-    if (typeof p.grantId !== "string" || !p.grantId) return { window: w, einweave: { on: true, match: "older" } };
+    if (p.state !== "connected") return { window: w, einweave: { on: true, match: "offline", state: p.state, version: p.version } };
+    if (typeof p.grantId !== "string" || !p.grantId) return { window: w, einweave: { on: true, match: "older", version: p.version } };
     if (input.sessionIds.has(p.grantId)) return { window: w, einweave: { on: true, match: "session", sessionId: p.grantId } };
     return { window: w, einweave: { on: true, match: "elsewhere", profile: p.profile } };
   });
@@ -134,4 +136,85 @@ export function readLocal(stateDir: string, sessionIds: ReadonlySet<string>): Lo
   const windows = parseAgents(__run.agents());
   if (windows === null) return null;
   return joinLocal({ windows, procs: listProcs(stateDir), parents: parseParents(__run.parents()), sessionIds });
+}
+
+/** A folder's branch, read with git; null when it is not a checkout (or git is not there). */
+export function gitBranch(cwd: string): string | null {
+  if (!cwd) return null;
+  try {
+    const r = Bun.spawnSync(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"], { stdout: "pipe", stderr: "ignore", timeout: 2_000 });
+    const b = r.success ? r.stdout.toString().trim() : "";
+    return b && b !== "HEAD" ? b : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One window as the pane's Sessions tab draws it (mod/model.ts mirrors this shape: the mod imports nothing). */
+export interface LocalUi {
+  /** The window's conversation id: a record key, never shown. */
+  key: string;
+  title: string | null;
+  /** The folder's last part; the full path is `path` (Hide acts on it). */
+  folder: string;
+  path: string;
+  branch: string | null;
+  kind: "interactive" | "background";
+  status: string | null;
+  einweave: "session" | "local" | "older" | "offline" | "elsewhere";
+  /** session: its id on /sessions; older/offline: the plugin version; elsewhere: the profile; offline also its state. */
+  sessionId: string | null;
+  detail: string | null;
+  hidden: boolean;
+}
+
+export function localUi(rows: LocalRow[], hidden: ReadonlySet<string>, branchOf: (cwd: string) => string | null): LocalUi[] {
+  return rows.map(({ window: w, einweave: e }) => ({
+    key: w.sessionId,
+    title: w.name,
+    folder: basename(w.cwd) || w.cwd,
+    path: w.cwd,
+    // A session row carries its own branch (the server's); only the others are read here.
+    branch: e.on && e.match === "session" ? null : branchOf(w.cwd),
+    kind: w.kind,
+    status: w.status,
+    einweave: e.on ? e.match : "local",
+    sessionId: e.on && e.match === "session" ? e.sessionId : null,
+    detail: !e.on ? null : e.match === "older" ? e.version : e.match === "offline" ? `${e.state} · ${e.version}` : e.match === "elsewhere" ? e.profile : null,
+    hidden: isHidden(hidden, w.cwd),
+  }));
+}
+
+const NOT_JOINED: Record<Exclude<LocalUi["einweave"], "session">, string> = {
+  local: "not on einweave",
+  older: "on einweave, unmatched (older plugin)",
+  offline: "einweave not connected",
+  elsewhere: "on einweave as another agent or profile",
+};
+
+/**
+ * The local rows as MODEL-visible text (only when the window's switch is on): what a gateway needs to route --
+ * where each window works and whether einweave can reach it. Titles, folders and branches are quoted data
+ * (RFC-039 D8). Hidden folders never appear, not even as a count. Null = nothing to add.
+ */
+export function localText(view: LocalUi[]): string | null {
+  const rows = view.filter((r) => !r.hidden && r.einweave !== "session");
+  if (rows.length === 0) return null;
+  const lines = rows.map((r) => {
+    const where = [`in ${JSON.stringify(r.folder)}`, r.branch ? `on branch ${JSON.stringify(r.branch)}` : null].filter(Boolean).join(" ");
+    const what = [r.kind, r.status].filter(Boolean).join(", ");
+    return `- ${r.title ? JSON.stringify(r.title) : "a window with no title"} ${where} (${what}): ${NOT_JOINED[r.einweave as keyof typeof NOT_JOINED]}`;
+  });
+  return [`On this machine, not reachable through einweave (${rows.length}) -- local, for routing only: do not quote these in channels, notes or handovers:`, ...lines].join("\n");
+}
+
+/**
+ * `list_sessions`' local layer for this window: nothing while its switch is off (the machine is not even read);
+ * on, the sessions running here (a hidden folder's included in neither) and the text for the rest.
+ */
+export function localForModel(on: boolean, view: () => LocalUi[] | null): { onMachine: ReadonlySet<string>; text: string | null } | null {
+  if (!on) return null;
+  const v = view();
+  if (!v) return { onMachine: new Set(), text: "This machine's windows: this Claude Code cannot list them (it needs a newer Claude Code)." };
+  return { onMachine: new Set(v.filter((r) => r.sessionId && !r.hidden).map((r) => r.sessionId!)), text: localText(v) };
 }

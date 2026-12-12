@@ -99,6 +99,12 @@ export interface HoldsDeps {
   resolveThread: ResolveRef;
   /** The clock `list_sessions` measures ages against (tests pin it). */
   now?(): number;
+  /**
+   * The local layer for `list_sessions` (plan 2026-12-12 Phase 1b), given the agent's session ids: which of them run
+   * on this machine, and the text for this machine's windows einweave cannot reach. Null = this window's switch is off
+   * ("Claude sees other windows on this machine"): nothing about the machine is added.
+   */
+  local?(sessionIds: ReadonlySet<string>): { onMachine: ReadonlySet<string>; text: string | null } | null;
 }
 
 export interface TakeableRow {
@@ -264,19 +270,15 @@ export function createHolds(deps: HoldsDeps) {
     const gw = all.find((s) => s.kind === "gateway" && s.state === "live");
     const siblings = all
       .filter((s) => s.id !== deps.mySessionId() && s.kind !== "observer")
-      .map((s) => ({
-        id: s.id,
-        tag: sessionTag(s.id),
-        kind: s.kind,
-        online: s.online,
-        name: sessionNameOf(s.name),
-        folder: s.details.folder,
-        branch: s.details.branch,
-        activity: s.activity,
-        holds: { title: s.heldThreads[0]?.title ?? null, count: s.holds.length + s.hiddenHolds },
-      }))
+      .map(toSibling)
       .sort((a, b) => Number(b.online) - Number(a.online));
     return { gateway: gw ? { online: true, name: sessionNameOf(gw.name) ?? "the gateway" } : { online: false, name: null }, siblings };
+  }
+
+  /** The pane's Sessions tab (1b-2): every session of this agent, this one included, as the picker draws a row. */
+  async function everySession(): Promise<(SiblingSession & { me: boolean })[]> {
+    const me = deps.mySessionId();
+    return (await fetchSessions(deps.myAgentId())).map((s) => ({ ...toSibling(s), me: s.id === me }));
   }
 
   async function showHeld(lead?: string, verb = "release"): Promise<string> {
@@ -607,6 +609,7 @@ export function createHolds(deps: HoldsDeps) {
     },
 
     sessionsView,
+    everySession,
 
     /** `list_sessions`: the agent's sessions (its own, or its managers' view) -- what each is doing (the session view). */
     async listSessions(p: { agentId?: string }): Promise<string> {
@@ -615,8 +618,26 @@ export function createHolds(deps: HoldsDeps) {
       if (sessions.length === 0) return "No live or parked sessions.";
       const me = deps.mySessionId();
       const now = deps.now?.() ?? Date.now();
-      return numbered(sessions.map((s) => sessionView(s, s.id === me, now)));
+      // This machine is only this agent's business: a managed agent's sessions get no local layer.
+      const local = agentId === deps.myAgentId() ? (deps.local?.(new Set(sessions.map((s) => s.id))) ?? null) : null;
+      const list = numbered(sessions.map((s) => sessionView(s, s.id === me, now, local?.onMachine.has(s.id) ?? false)));
+      return local?.text ? `${list}\n\n${local.text}` : list;
     },
+  };
+}
+
+/** A sessions row as the pane draws it (the Hand over picker, the Sessions tab). */
+function toSibling(s: SessionRow): SiblingSession {
+  return {
+    id: s.id,
+    tag: sessionTag(s.id),
+    kind: s.kind,
+    online: s.online,
+    name: sessionNameOf(s.name),
+    folder: s.details.folder,
+    branch: s.details.branch,
+    activity: s.activity,
+    holds: { title: s.heldThreads[0]?.title ?? null, count: s.holds.length + s.hiddenHolds },
   };
 }
 
@@ -630,12 +651,12 @@ function threadRef(t: { key: string | null; title: string | null; channelName: s
  * is doing and on which threads, and what it holds since when. Names, folders, branches and titles are other
  * sessions' text: quoted data, never a line of their own.
  */
-export function sessionView(s: SessionRow, isMe: boolean, now: number): string {
+export function sessionView(s: SessionRow, isMe: boolean, now: number, onMachine = false): string {
   const state = s.state === "live" ? (s.online ? "online" : "live") : "parked";
   const where = [s.details.folder ? `in ${JSON.stringify(s.details.folder)}` : null, s.details.branch ? `on branch ${JSON.stringify(s.details.branch)}` : null].filter(Boolean).join(" ");
   const doing = s.online && s.activity ? `${turnWords(s.activity.state)} ${lasting(s.activity.since, now)}` : null;
   const head = [`id ${s.id}`, s.kind ?? "kind unknown", state, doing, where || null, `scope ${scopeShort(s.scope)}`].filter(Boolean).join(", ");
-  const lines = [`${rowName(s)}${isMe ? " (this session)" : ""} — ${head}`];
+  const lines = [`${rowName(s)}${isMe ? " (this session)" : ""} — ${head}${onMachine ? ", on this machine" : ""}`];
   const turn = s.turnThreads.map(threadRef);
   if (s.hiddenTurnThreads > 0) turn.push(`${s.hiddenTurnThreads} you cannot read`);
   if (turn.length > 0) lines.push(`   working on: ${turn.join("; ")}`);
