@@ -16,21 +16,27 @@ export const TOLD_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const ID = /^[a-zA-Z0-9_-]{1,64}$/;
 
-const toldPath = (dir: string, id: string) => join(dir, "told", `${id}.json`);
+/**
+ * What was told: `told` = the release from an ended session (key `releasedFrom`); `received` = a thread handed to
+ * this session (key: the move's `eventId`, design 2026-12-10 D3). Same format, TTL and sweep.
+ */
+export type ToldKind = "told" | "received";
 
-/** Whether the release from session `id` was told here already (an unusable id reads as told: nothing to key it on). */
-export function wasTold(dir: string, id: string): boolean {
+const toldPath = (dir: string, id: string, kind: ToldKind) => join(dir, kind, `${id}.json`);
+
+/** Whether `id` was told here already (an unusable id reads as told: nothing to key it on). */
+export function wasTold(dir: string, id: string, kind: ToldKind = "told"): boolean {
   if (!ID.test(id)) return true;
-  return readVersioned(toldPath(dir, id)).kind !== "absent";
+  return readVersioned(toldPath(dir, id, kind)).kind !== "absent";
 }
 
-export function markTold(dir: string, id: string, now = Date.now()): void {
+export function markTold(dir: string, id: string, now = Date.now(), kind: ToldKind = "told"): void {
   if (!ID.test(id)) return;
-  const sub = join(dir, "told");
+  const sub = join(dir, kind);
   try {
     mkdirSync(sub, { recursive: true, mode: 0o700 });
     sweep(sub, now);
-    const path = toldPath(dir, id);
+    const path = toldPath(dir, id, kind);
     const tmp = `${path}.${process.pid}-${Math.random().toString(36).slice(2, 8)}.tmp`;
     writeFileSync(tmp, JSON.stringify({ at: new Date(now).toISOString() }) + "\n", { mode: 0o600 });
     renameSync(tmp, path);

@@ -38,6 +38,10 @@ plus `confirm: true`.
 
 ## Notes
 
+- A take returns the thread's **brief**: where it came from (which session, when, its last reported turn), the
+  root, recent replies and what is unread, in one result. Show the user what matters from it; do not read the
+  thread again. New messages in it are marked `new` and are not delivered a second time. `brief: false` skips it
+  (for a thread you have just read).
 - After a take, reply with the thread's `thread_id`; open messages for the thread are moved to
   this session.
 - `/einweave:release` lets go; `/einweave:handover` moves a held thread to another session.

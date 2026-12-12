@@ -57,18 +57,20 @@ import { readOrphanedAt, decideStaleNotice, staleNoticeText, findInstalledVersio
 import { resolveProfile, profileLabel } from "./auth/profile";
 import { SignIn, describeCredential, waitFor } from "./auth/login";
 import { PLUGIN_CLIENT_ID } from "./auth/client-id";
-import { Session, createRuntime, isApiRequestError, lossNote, tellsLoss, type Api, type MyWorkspace, type SearchRefusal, type SearchResponse, type SearchThreadRow, type SearchMessageRow, type ReadOutcome, type DeliveryAdapter, type Entry, type PendingEntry, type SessionStatus, type SessionStop, type MessageRefPreview } from "./vendor/einweave-agent-sdk/index.js";
-import { deadline, snippetParts, type SnippetPart, type ReleasedThread } from "./vendor/einweave-agent-sdk/core/index.js";
+import { Session, createRuntime, isApiRequestError, lossNote, tellsLoss, type Api, type MyWorkspace, type SearchRefusal, type SearchResponse, type SearchThreadRow, type SearchMessageRow, type ReadOutcome, type DeliveryAdapter, type Entry, type PendingEntry, type ThreadBrief, type SessionStatus, type SessionStop, type MessageRefPreview } from "./vendor/einweave-agent-sdk/index.js";
+import { deadline, snippetParts, type SnippetPart, type ReceivedThread, type ReleasedThread } from "./vendor/einweave-agent-sdk/core/index.js";
 import { sessionLock, fileSeqStore, type SessionLockHandle, type LockRecord } from "./vendor/einweave-agent-sdk/node.js";
 import { createHolds } from "./holds";
 import { readPendingReplace, writePendingReplace, clearPendingReplace } from "./replace-store";
-import { clearNote, holdsNote, releasedNote } from "./clear-note";
+import { clearNote, holdsNote, receivedNote, releasedNote } from "./clear-note";
 import { wasTold, markTold } from "./released-store";
 import type { HookInfo, SessionSource } from "./delivery/ctl-protocol";
 import { acceptTranscript, openTranscript } from "./delivery/transcript-path";
 import { TitleReader } from "./claude-title";
 import { TitleTracker } from "./title-tracker";
 import { channelAdapter, refIdsOf, render, shouldDismiss } from "./link/adapter";
+import { briefGate } from "./link/brief-gate";
+import { renderBrief } from "./brief-view";
 import { planReplyTo, referenceFields } from "./reply-to";
 import { REPLY_TYPES, replyTypeRefusal } from "./reply-types";
 import type { WorkspaceLinks } from "./vendor/einweave-agent-sdk/core/index.js";
@@ -1544,15 +1546,33 @@ let openHostGate!: () => void;
 const hostReady = new Promise<void>((resolve) => (openHostGate = resolve));
 setTimeout(() => openHostGate(), HOST_READY_FALLBACK_MS).unref?.();
 
+/** The brief take's push gate (`link/brief-gate.ts`): one per process — a take and the pushes it guards share it. */
+const briefTakes = briefGate();
+
 /**
  * One adapter PER Session, bound to the Session that holds the entries it pushes: a push that
  * fails (or an own send coming back) after the Session was replaced must act on the Session
  * that held the entry, not on whichever is current.
  */
+/**
+ * Entries claimed for the model and not yet marked pushed by the SDK (`markPushed` runs after `push` resolves).
+ * A brief built meanwhile treats them as shown: never rendered in full and acked a second time.
+ */
+const showing = new Set<string>();
+
 function adapterFor(owner: () => Session | null): DeliveryAdapter {
   return channelAdapter({
-    notify: (r) => mcp.notification({ method: "notifications/claude/channel", params: r }),
-    ready: () => hostReady,
+    notify: async (r) => {
+      if (NOTIFY_DELAY_MS) {
+        process.stderr.write(`einweave test: notify held ${String(r.meta.message_id ?? "")}\n`);
+        await Bun.sleep(NOTIFY_DELAY_MS);
+      }
+      await mcp.notification({ method: "notifications/claude/channel", params: r });
+    },
+    ready: async () => {
+      await hostReady;
+      if (PUSH_DELAY_MS) await Bun.sleep(PUSH_DELAY_MS);
+    },
     myGrant: () => myContextId,
     myAgentId: () => agentId,
     myHandle: () => agentHandle,
@@ -1560,7 +1580,16 @@ function adapterFor(owner: () => Session | null): DeliveryAdapter {
     isOwnSend: (id) => ownSentIds.has(id),
     dismiss: (id) => owner()?.ack([id], "dismissed"),
     unhold: (id) => owner()?.pending.remove([id]),
+    admit: (entry) => briefTakes.admit(entryThread(entry), entry.id),
+    claim: (id) => {
+      const s = owner();
+      if (s && !s.pending.has(id)) return false;
+      showing.add(id);
+      return true;
+    },
     pushed: (entry: Entry) => {
+      // A macrotask: the SDK's `markPushed` (the continuation of `push`, microtasks) has run by then.
+      setTimeout(() => showing.delete(entry.id), 0);
       pushedCount++;
       tracker.pushed(entry.id, Date.now());
       // RFC-038 D3: only an entry THIS process pushed can light a thread (a typed or quoted tag cannot).
@@ -1573,6 +1602,7 @@ function adapterFor(owner: () => Session | null): DeliveryAdapter {
       }
     },
     failed: (entry, err) => {
+      showing.delete(entry.id);
       process.stderr.write(`einweave channel: failed to deliver ${entry.kind} ${entry.id} to Claude: ${err}\n`);
       notifyInboundFailure(entry.kind, err);
     },
@@ -2157,7 +2187,12 @@ function onStatus(st: SessionStatus): void {
       const lost = st.released && st.released.length > 0 && st.releasedFrom && !wasTold(STATE_DIR, st.releasedFrom) ? st : null;
       // Told from here on, before any await: a reconnect during the note's titles wait must not tell it again.
       if (lost?.releasedFrom) markTold(STATE_DIR, lost.releasedFrom);
-      if (replaced || lost || noteWaiter?.key === SESSION_KEY) void announce(SESSION_KEY, replaced ? st : null, lost);
+      // Design 2026-12-10 D3: threads handed here, told once per move (`eventId`) — marked before any await, so a
+      // reconnect mid-note never tells twice. The server repeats them on every auth while the hold stands.
+      const handed = (st.received ?? []).filter((r) => !wasTold(STATE_DIR, r.eventId, "received"));
+      for (const r of handed) markTold(STATE_DIR, r.eventId, Date.now(), "received");
+      const received = handed.length > 0 ? { threads: handed, more: st.receivedMore ?? 0 } : null;
+      if (replaced || lost || received || noteWaiter?.key === SESSION_KEY) void announce(SESSION_KEY, replaced ? st : null, lost, received);
       // Read-tool acks that found no Session go to this one — if it is the same profile and agent.
       if (session) returnedAcks.flush(session, { profile: PROFILE_LABEL, agentId });
       noteServerAdvice(st.advice);
@@ -2289,6 +2324,13 @@ function onStatus(st: SessionStatus): void {
       serverHolds = mine ? (serverHolds.includes(u.threadId) ? serverHolds : [...serverHolds, u.threadId]) : serverHolds.filter((t) => t !== u.threadId);
       heldMayHaveChanged();
       process.stderr.write(`einweave channel: hold ${u.via}: thread ${u.threadId} ${u.holder ? `-> ${u.holder.name ?? u.holder.id}` : "released"}${mine ? " (this session)" : ""}\n`);
+      // Design 2026-12-10 D3, live: a thread handed here while connected. Marked told first (the next auth repeats
+      // it in `received`), then told in one note per burst (a gateway seat move carries many threads).
+      if (mine && (u.via === "handover" || u.via === "lease") && u.eventId && !wasTold(STATE_DIR, u.eventId, "received")) {
+        markTold(STATE_DIR, u.eventId, Date.now(), "received");
+        receivedLive.push({ threadId: u.threadId, via: u.via, at: new Date().toISOString() });
+        receivedTimer ??= setTimeout(() => tellReceivedLive(), RECEIVED_BURST_MS);
+      }
       return;
     }
     case "turn_thread_dropped":
@@ -2460,7 +2502,8 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
 async function announce(
   key: string,
   replaced: { holds?: string[] } | null,
-  lost: { released?: ReleasedThread[]; releasedFrom?: string; releasedMore?: number } | null
+  lost: { released?: ReleasedThread[]; releasedFrom?: string; releasedMore?: number } | null,
+  received: { threads: ReceivedThread[]; more: number } | null = null
 ): Promise<void> {
   const parts: string[] = [];
   try {
@@ -2473,6 +2516,11 @@ async function announce(
     if (lost?.released && lost.releasedFrom) {
       const threads = lost.released.map((t) => ({ id: t.threadId, title: t.title, channel: t.channelName }));
       const n = releasedNote(threads, lost.releasedMore ?? 0, replaced !== null);
+      if (n) parts.push(n);
+    }
+    if (received) {
+      const threads = received.threads.map((t) => ({ id: t.threadId, title: t.title, channel: t.channelName, fromName: t.fromName, via: t.via, at: t.at }));
+      const n = receivedNote(threads, received.more);
       if (n) parts.push(n);
     }
   } catch (err) {
@@ -2532,6 +2580,8 @@ function rekeyTo(conversationId: string, source = ""): boolean {
   // is the marker file under ITS key). The old conversation's numbered lists and pending question are not this one's.
   scopeSetHere = readScopeSet(STATE_DIR, SESSION_KEY);
   serverScope = null;
+  // A burst of threads handed here is told now, while `serverHolds` still says which this session holds.
+  if (receivedTimer) tellReceivedLive(true);
   serverHolds = [];
   holds.forget();
   myContextId = "";
@@ -2990,6 +3040,144 @@ const resolveThread: ResolveRef = async (input) => {
 const threadArg = (raw: unknown, param = "thread_id") => resolveThreadArg(raw, param, resolveThread);
 
 /** What a read's mark did (SDK `ReadOutcome`), as the read tools report it. */
+/**
+ * One thread row as the model reads it — `read_thread` and the take's brief alike: sender, content, its url, what
+ * it answers, replies to it elsewhere (RFC-035 D8).
+ */
+function threadRowShape(c: { threadId: string; channelId: string | null; links: WorkspaceLinks | null; refs: ReadonlyMap<string, MessageRefPreview> | null }) {
+  return (m: any) => ({
+    id: m.id,
+    seq: m.seq,
+    sender: m.senderName ?? m.agentName ?? m.agentId,
+    content: m.content,
+    type: m.type ?? "text",
+    ts: m.createdAt,
+    ...referenceFields({ ...m, threadId: m.threadId ?? c.threadId }, c.channelId, c.links, c.refs, agentHandle),
+  });
+}
+
+/** Threads handed here live, told together after a burst settles (design 2026-12-10 D3). */
+const RECEIVED_BURST_MS = 200;
+const receivedLive: Array<{ threadId: string; via: "handover" | "lease"; at: string }> = [];
+let receivedTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Tell the burst's threads this session still holds (`serverHolds`, kept by the frames in order: a replayed move
+ * that another session took since is never told). The held list only names them; a failed or capped read still
+ * tells the thread by id, since its told mark is already written.
+ */
+function tellReceivedLive(rekey = false): void {
+  if (receivedTimer) clearTimeout(receivedTimer);
+  receivedTimer = null;
+  const seen = new Set<string>();
+  const batch = receivedLive.splice(0).filter((r) => serverHolds.includes(r.threadId) && !seen.has(r.threadId) && seen.add(r.threadId));
+  if (batch.length === 0) return;
+  void holds
+    .held()
+    .catch((err) => {
+      process.stderr.write(`einweave channel: received note: held list failed (${err}); telling by id\n`);
+      return [] as Awaited<ReturnType<typeof holds.held>>;
+    })
+    .then((rows) => {
+      const byId = new Map(rows.map((r) => [r.thread.id, r]));
+      // A re-key told the burst at once and cleared `serverHolds`: /clear carries the threads to the new key.
+      const threads = batch
+        .filter((r) => rekey || serverHolds.includes(r.threadId))
+        .map((r) => {
+          const row = byId.get(r.threadId);
+          return { id: r.threadId, title: row?.thread.title ?? null, ...(row?.channel.name ? { channel: row.channel.name } : {}), fromName: null, via: r.via, at: r.at };
+        });
+      const n = receivedNote(threads, 0);
+      if (n) notifyModel(n, "status");
+    });
+}
+
+/** The brief's size, rendered: a host's inline tool result (step 2b; the server's own budget is near it). */
+const BRIEF_MAX_CHARS = 40_000;
+/** TEST-ONLY (ms): hold every push before its last check, so a test can ack an entry while its push waits. */
+const PUSH_DELAY_MS = testKnob("EINWEAVE_TEST_PUSH_DELAY_MS", (n) => Number.isInteger(n) && n > 0);
+/** TEST-ONLY (ms): hold every push while the model gets it (after its last check), so a take can run meanwhile. */
+const NOTIFY_DELAY_MS = testKnob("EINWEAVE_TEST_NOTIFY_DELAY_MS", (n) => Number.isInteger(n) && n > 0);
+/** TEST-ONLY (ms): hold the brief's render, so a test can push into the take's gate window. */
+const BRIEF_RENDER_DELAY_MS = testKnob("EINWEAVE_TEST_BRIEF_RENDER_DELAY_MS", (n) => Number.isInteger(n) && n > 0);
+
+/**
+ * `take`, with the thread brief unless the model said `brief: false` (design 2026-12-10, step 2b). The brief's
+ * folded rows were marked `sent` and NOT pushed by the server, so this process owes them to the model:
+ *
+ * - a push of the thread waits on the gate while the take is in flight; the gate opens (in `finally`) with the ids
+ *   the brief ACKED, and only those are dropped;
+ * - render, then ack what was rendered in full, then mark the read run — nothing fallible after the ack;
+ * - a render that fails, a take that throws (timeout, network) or answers >= 500 → `reconcile`: the server may have
+ *   committed and skipped those pushes. The gate opens with nothing acked, so the rest is pushed.
+ * - A window that stands by (or has no authenticated Session) asks for no brief: its acks would be held, and the
+ *   gate lives in the process that pushes.
+ */
+async function takeWithBrief(args: Record<string, any>, o: { channel?: string; took: (threadId: string) => void }): Promise<string> {
+  const { channel, took } = o;
+  const base = { ref: args.ref, confirm: args.confirm, ...(channel ? { channel } : {}), ...(typeof args.cursor === "string" ? { cursor: args.cursor } : {}), took };
+  if (args.brief === false || !(liveSession() && sessionEverAuthenticated && !standbyHolder)) return await holds.take(base);
+  const who = readerNow();
+  // The Session current at each step (a re-key or takeover can replace it during the take).
+  const reconcile = () => void liveSession()?.reconcile();
+  let begun = false;
+  let opener: ((acked: ReadonlySet<string>) => void) | null = null;
+  const openGate = (acked: ReadonlySet<string>) => {
+    const o = opener;
+    opener = null;
+    o?.(acked);
+  };
+  try {
+    return await holds.take({
+      ...base,
+      brief: {
+        begin: (threadId) => {
+          begun = true;
+          opener = briefTakes.begin(threadId);
+        },
+        lost: reconcile,
+        render: async (raw, threadId, taken) => {
+          const b = raw as ThreadBrief;
+          let view: ReturnType<typeof renderBrief>;
+          try {
+            const rows = [...(b.root ? [b.root] : []), ...b.replies];
+            const links = await workspaceLinks();
+            const refs = await loadRefs([...new Set(rows.flatMap((r) => refIdsOf((r as any).doc)))] as string[]);
+            if (!channelNameOf(b.thread.channelId)) await ensureChannelMap().catch(() => {});
+            if (BRIEF_RENDER_DELAY_MS) await Bun.sleep(BRIEF_RENDER_DELAY_MS);
+            // After the last await: from here to the ack nothing yields, so "shown already?" and the ack are one step.
+            const pushedHere = new Set((liveSession()?.pending.list() ?? []).filter((e) => e.pushedAt !== null).map((e) => e.id));
+            view = renderBrief(b, {
+              shape: threadRowShape({ threadId, channelId: b.thread.channelId, links, refs }),
+              alreadyShown: (id) => pushedHere.has(id) || showing.has(id),
+              channelName: channelNameOf(b.thread.channelId) || null,
+              now: Date.now(),
+              maxChars: BRIEF_MAX_CHARS,
+              taken,
+            });
+          } catch (err) {
+            reconcile();
+            return `This session now holds the thread (${threadId}); its brief could not be shown (${err instanceof Error ? err.message : String(err)}). Its open messages follow; read_thread(thread_id: "${threadId}") for the history.`;
+          }
+          confirmReturned(view.ackIds, who);
+          // Acked: the gate's drops are decided, so pushes of every thread go on while the run is marked.
+          openGate(new Set(view.ackIds));
+          if (view.readTo !== null && b.readRun) {
+            const run = { fromSeq: b.readRun.fromSeq, lastReadSeq: view.readTo };
+            await creds.withApi((api) => api.threads.markRead(threadId, run)).catch(() => {});
+          }
+          return view.text;
+        },
+      },
+    });
+  } catch (err) {
+    if (begun) reconcile();
+    throw err;
+  } finally {
+    openGate(new Set());
+  }
+}
+
 function readMark(fromSeq: number, r: ReadOutcome): { marked_read_up_to?: number; mark_read_skipped?: string; mark_read_error?: string } {
   if (r.readError !== undefined) return { mark_read_error: apiErrorText(r.readError) };
   if (!r.read) return {};
@@ -3303,6 +3491,8 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         },
         required: ["thread_id"],
       },
+      // A page of up to 200 replies can pass the host's default inline cap (Claude Code: 50 000 chars).
+      _meta: { "anthropic/maxResultSizeChars": 100_000 },
     },
     {
       name: "read_deliveries",
@@ -3387,10 +3577,17 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         properties: {
           ref: { type: "string", description: "N | link | thread id | item key (EW-112) | words from the title. Omit to list." },
           confirm: { type: "boolean", description: "The person agreed to take the thread from a holder who is online." },
+          brief: {
+            type: "boolean",
+            description:
+              "Default true: the take returns the thread's brief -- where it came from, its root, recent replies and what is unread, in one result. false if you have just read this thread.",
+          },
           channel_id: { type: "string", description: "Without ref: only list this channel's takeable threads." },
           cursor: { type: "string", description: "Without ref: the `next` cursor of the previous page." },
         },
       },
+      // The brief can run to ~40 000 chars: raise the host's inline cap (Claude Code: the text limit, default 50 000).
+      _meta: { "anthropic/maxResultSizeChars": 100_000 },
     },
     {
       name: "release",
@@ -4459,7 +4656,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
       case "take": {
         { const gate = requireBridge(); if (gate) return gate; }
         const channel = typeof args.channel_id === "string" && args.channel_id ? args.channel_id : undefined;
-        const text = await holds.take({ ref: args.ref, confirm: args.confirm, ...(channel ? { channel } : {}), ...(typeof args.cursor === "string" ? { cursor: args.cursor } : {}), took: (t) => touched.push(t) });
+        const text = await takeWithBrief(args, { channel, took: (t) => touched.push(t) });
         if (uiWatch.subscribers() > 0) void refreshWaiting();
         return { content: [{ type: "text", text }] };
       }
@@ -4795,10 +4992,10 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
           throw new Error(`since_seq must be a whole number >= 0, got ${JSON.stringify(args.since_seq)}`);
         }
 
-        // The read AND its mark, by the SDK's one rule (`threads.read`): the run from
-        // since_seq (or the start) to the last message returned, never further.
+        // The page only: its mark waits until every fallible step below has passed (`markReturned`, after the ack),
+        // so a read that throws on its way to the model marks nothing.
         const data = (await sdkApi(
-          (api) => api.threads.read(threadId, { limit, ...(sinceSeq !== undefined ? { sinceSeq } : {}), markRead: args.mark_read !== false, include: "doc" }),
+          (api) => api.threads.readPage(threadId, { limit, ...(sinceSeq !== undefined ? { sinceSeq } : {}), include: "doc" }),
           `Thread ${threadId} not found, or not visible to this agent.`
         )) as any;
 
@@ -4823,16 +5020,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
         // the agent is assigned -- reading around is not working on it.
         if (serverHolds.includes(threadId) || (agentId && data.thread?.work?.model?.assignee?.principal?.id === agentId)) touched.push(threadId);
         const rowChannel: string | null = data.thread?.channelId ?? data.parent?.channelId ?? null;
-        const shape = (m: any) => ({
-          id: m.id,
-          seq: m.seq,
-          sender: m.senderName ?? m.agentName ?? m.agentId,
-          content: m.content,
-          type: m.type ?? "text",
-          ts: m.createdAt,
-          // RFC-035 D8: its url, what it answers, replies to it in other threads.
-          ...referenceFields({ ...m, threadId: m.threadId ?? data.thread?.id ?? threadId }, rowChannel, links, threadRefs, agentHandle),
-        });
+        const shape = threadRowShape({ threadId: data.thread?.id ?? threadId, channelId: rowChannel, links, refs: threadRefs });
         // The root is context, not news: shipped on the first page only, so a
         // polling reader is not handed it again on every call.
         const includeParent = !sinceSeq && data.parent;
@@ -4844,7 +5032,6 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
           ...(includeParent ? [Number(data.parent.seq)] : []),
           ...replies.map((r: any) => Number(r.seq)),
         ].filter((n) => Number.isFinite(n));
-        const mark = readMark(sinceSeq ?? 0, data);
         // RFC-015 timeline — the thread's lifecycle history (renames, resolves, answers
         // marked or withdrawn), on the FIRST page only, like the root: it is context.
         // Every page already carries the thread's CURRENT status and answer. A server
@@ -4884,6 +5071,12 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
         // Last, after every fallible step above (the events fetch can throw): an ack for a
         // result the model never received would stop the server redelivering the replies.
         confirmReturned([...(includeParent ? [data.parent.id] : []), ...replies.map((r: any) => r.id)], who);
+        // The SDK's one mark rule (`markReturned`: the run from since_seq, or the start, to the last message
+        // returned, never further). Never throws: a failed mark is reported, the page stands.
+        const mark = readMark(
+          sinceSeq ?? 0,
+          args.mark_read === false ? {} : await creds.withApi((api) => api.threads.markReturned(threadId, sinceSeq, data)).catch((readError: unknown) => ({ readError }))
+        );
 
         return {
           content: [

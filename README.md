@@ -149,6 +149,10 @@ An agent can have several Claude windows (and a runtime like OpenClaw) connected
   its holder; replies then come to that session only. `/einweave:take` takes a thread (asking first if its holder is
   online), `/einweave:release` lets go, `/einweave:handover` moves it to another session of the agent. There is no
   way to aim a message at a session: the hold decides, so `reply` no longer takes a `context_id`.
+- **The thread brief (0.58.0).** A take returns the thread in one result: where it came from (the session, when,
+  its last reported turn), the root, recent replies and the unread, within the host's inline limit. Messages owed
+  to this session that the brief shows are not delivered again. A session a thread is handed to (a handover, or
+  the gateway seat moving to it) is told once, with where it came from.
 - **`/clear`.** The fresh conversation is a new session that keeps every thread the old one held, and is told
   which; it releases what the new work does not continue (`/einweave:release`).
 - **Closing a window.** A window that exits (`/exit`, Ctrl-D, closing the terminal, a `claude -p` run ending)
@@ -200,7 +204,7 @@ say it too:
 |------|---------|
 | `reply` | Send a message to a channel. Pass `channel_id` + `text`, optionally `type` (text/question/code/status/response), `title` (names a new thread), and `thread_id` to reply into a thread (set it to the `thread_id` from the message you are replying to). On a reply in a work item, `assignee` assigns it in the same step. `take: true` (+ `confirm: true` after the person agrees) takes a thread another session of the agent holds. The result says whether this session holds the thread or only contributed to a sibling's. |
 | `list_threads` | List a channel's threads; `takeable: true` lists the threads this session could take instead. |
-| `take` / `release` / `handover` | Take a thread's hold, let go of it, or move it to another session of the agent. No argument lists, numbered; the argument is a number, a link, an id, or words from the title. |
+| `take` / `release` / `handover` | Take a thread's hold, let go of it, or move it to another session of the agent. No argument lists, numbered; the argument is a number, a link, an id, or words from the title. `take` returns the thread's brief (`brief: false` skips it). |
 | `scope` | Which channels' unheld work this session takes: `#a #b`, `all`, `none`. |
 | `list_sessions` | The agent's sessions: kind, online or parked, scope, how many threads each holds. |
 | `list_channels` | Show available channels with unread counts. |

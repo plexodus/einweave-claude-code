@@ -97,3 +97,33 @@ export function releasedNote(released: NoteThread[], more: number, afterClear: b
   const tail = `take(ref) any the user is continuing; leave the rest. ${TRAILER}`;
   return [head, section("", released, NOTE_MAX_CHARS - head.length - tail.length - 2, more).replace(/^\n/, ""), tail].join("\n");
 }
+
+/** A thread handed to this session (design 2026-12-10 D3): a handover, or the gateway seat moving here. */
+export interface ReceivedNoteThread extends NoteThread {
+  /** The session it came from, by name; null when unknown (a live frame does not carry it). */
+  fromName: string | null;
+  via: "handover" | "lease";
+  at: string;
+}
+
+/**
+ * Threads handed to this session that it was not told about yet — once per move (`eventId`). Their open messages
+ * follow as usual; the note says where they came from and how to read the history. `more`: handed too, not listed.
+ */
+export function receivedNote(received: ReceivedNoteThread[], more: number, now = Date.now()): string | null {
+  if (received.length === 0) return null;
+  const n = received.length + more;
+  const age = (at: string) => {
+    const m = Math.round((now - Date.parse(at)) / 60_000);
+    return !Number.isFinite(m) ? "" : m < 1 ? " just now" : m < 60 ? ` ${m} min ago` : ` ${Math.round(m / 60)} h ago`;
+  };
+  const one = received.length === 1 && more === 0 ? received[0]! : null;
+  const head = one
+    ? one.via === "lease"
+      ? `einweave: a thread moved to this session with the gateway seat${age(one.at)}.`
+      : `einweave: ${one.fromName ? `"${clean(one.fromName, 40)}"` : "another session"} handed this session a thread${age(one.at)}.`
+    : `einweave: ${n} threads were handed to this session.`;
+  const what = `${n === 1 ? "It holds it now and its" : "It holds them now and their"} open messages follow; read_thread(thread_id) for the history:`;
+  const top = `${head} ${what}`;
+  return [top, section("", received, NOTE_MAX_CHARS - top.length - TRAILER.length - 2, more).replace(/^\n/, ""), TRAILER].join("\n");
+}

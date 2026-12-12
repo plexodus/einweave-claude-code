@@ -186,6 +186,17 @@ export interface AdapterDeps {
   unhold(id: string): void;
   /** A push threw: surface it (a silent inbound failure looks exactly like a quiet channel). */
   failed(entry: Entry, err: unknown): void;
+  /**
+   * The brief take's push gate (`link/brief-gate.ts`): waits while a brief take of the entry's thread is in flight;
+   * false = the brief already showed and acked it, so it is not pushed again.
+   */
+  admit?(entry: Entry): Promise<boolean>;
+  /**
+   * The last word before the model gets it: false = the entry is no longer owed here (a brief, `read_thread` or
+   * `read_deliveries` acked it while it sat in the SDK's push queue, which does not look again). True also claims
+   * it as being shown, until `pushed` / `failed`.
+   */
+  claim?(entryId: string): boolean;
 }
 
 /**
@@ -211,12 +222,14 @@ export function channelAdapter(d: AdapterDeps): DeliveryAdapter {
         d.dismiss(entry.id);
         return;
       }
+      if (d.admit && !(await d.admit(entry))) return;
       await d.ready();
       let rendered: Rendered;
       try {
         const ids = entry.kind === "message" ? refIdsOf(entry.message.doc) : [];
         const refs = ids.length > 0 && d.loadRefs ? await d.loadRefs(ids) : undefined;
         rendered = render(entry, d.myAgentId() || null, { selfHandle: d.myHandle?.() || undefined, selfGrant: d.myGrant() || undefined, refs });
+        if (d.claim && !d.claim(entry.id)) return;
         await d.notify(rendered);
       } catch (err) {
         try {
