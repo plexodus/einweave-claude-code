@@ -284,6 +284,8 @@ turn and without tokens:
   - **Held**: the threads this session holds, with Release and View.
   - **Sessions**: every session of the agent by what it is doing (needs you, working, idle, offline), ▪ on
     those running on this machine, then this machine's windows einweave cannot reach, each with `Hide from Claude`.
+    Each section folds under its heading and count; Needs you and Working start open, and what you open or
+    fold stays that way.
   - **Session**: rename it, change its scope, and **Others**: whether Claude sees this machine's other windows.
   - **A tab per thread** opened with View: read-only, the newest 100 replies. Viewing neither marks
     it read nor counts as delivered to Claude.

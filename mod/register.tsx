@@ -1818,13 +1818,41 @@ export const register: Register = on => {
       ])
     }
 
+    // One fold for every list (an "Older (n)" row, a Sessions section): open or closed by name, kept in `unfolded`
+    // across reloads; a name nobody toggled yet takes its default.
+    const foldOpen = (name: string, byDefault: boolean) => open[name] ?? byDefault
+    const foldToggle = (name: string, isOpen: boolean) => () => detach(update($, unfolded, u => ({ ...u, [name]: !isOpen })))
+    /** A section heading that folds (board "Sessions tab — sections fold"): ▾/▸, the title with its count, the note. */
+    const foldSection = (name: string, title: string, note: string, isOpen: boolean): Block => {
+      const key = `fold:${name}`
+      return {
+        key,
+        rows: 1,
+        stop: true,
+        // Open, the window shows it with its first record (as a heading); folded, it is a row of its own.
+        section: isOpen,
+        focus: [key],
+        draw: () => {
+          drawn.push(key)
+          return (
+            <Box key={`head:${name}`} flexDirection="row" height={1} overflow="hidden">
+              <Button key={key} plain label={`${isOpen ? 'Fold' : 'Open'} ${title}`} onPress={foldToggle(name, isOpen)}>
+                <Text dimColor>{isOpen ? '▾ ' : '▸ '}</Text>
+                <Text weight="bold">{title}</Text>
+              </Button>
+              {note ? <Text dimColor wrap="truncate-end">{` · ${note}`}</Text> : null}
+            </Box>
+          )
+        },
+      }
+    }
     /** A list's records, those quiet over a week under an "Older (n)" fold that opens in place. */
     const foldedBlocks = <T extends { old: boolean }>(name: string, rows: T[], draw: (r: T) => Block): Block[] => {
       const { recent, older } = fold(rows)
       const shown = recent.map(draw)
       if (!older.length) return shown
       const key = `fold:${name}`
-      const isOpen = !!open[name]
+      const isOpen = foldOpen(name, false)
       return [
         ...shown,
         {
@@ -1834,7 +1862,7 @@ export const register: Register = on => {
           focus: [key],
           draw: () => {
             drawn.push(key)
-            return <Button key={key} plain dimColor label={`${isOpen ? '▾' : '▸'} Older (${older.length})`} onPress={() => detach(update($, unfolded, u => ({ ...u, [name]: !isOpen })))} />
+            return <Button key={key} plain dimColor label={`${isOpen ? '▾' : '▸'} Older (${older.length})`} onPress={foldToggle(name, isOpen)} />
           },
         },
         ...(isOpen ? older.map(draw) : []),
@@ -2012,10 +2040,14 @@ export const register: Register = on => {
         ],
         blocks: spaced([
           ...(mv.error ? [prose('error', mv.error, 'red')] : []),
-          ...sections.flatMap(sec => [
-            section(`sec:${sec.key}`, sec.title, sec.note),
-            ...sec.rows.map(r => recordBlock({ id: r.id, label: r.label, title: r.title, dim: r.dim, onOpen: () => {}, meta: r.meta, acts: r.hide ? [hideAct(r.hide.path, r.hide.hidden)] : [] })),
-          ]),
+          ...sections.flatMap(sec => {
+            const name = `sessions:${sec.key}`
+            const isOpen = foldOpen(name, sec.open)
+            return [
+              foldSection(name, sec.title, sec.note, isOpen),
+              ...(isOpen ? sec.rows.map(r => recordBlock({ id: r.id, label: r.label, title: r.title, dim: r.dim, onOpen: () => {}, meta: r.meta, acts: r.hide ? [hideAct(r.hide.path, r.hide.hidden)] : [] })) : []),
+            ]
+          }),
         ]),
         keys: null,
         anchor: 'top',

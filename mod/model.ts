@@ -1181,14 +1181,21 @@ export interface SessionsSection {
   key: string
   title: string
   note: string
+  /** Open until a person folds it (board "Sessions tab — sections fold"): what you act on, Needs you and Working. */
+  open: boolean
   rows: SessionsRow[]
 }
 
-const LOCAL_WORDS: Record<Exclude<UiLocal['einweave'], 'session'>, string> = {
-  local: 'not on einweave',
+/** Why a window einweave knows is not matched; the section heading already says "On einweave". */
+const UNMATCHED_WORDS: Record<'older' | 'offline' | 'elsewhere', string> = {
   older: 'older plugin',
-  offline: 'einweave not connected',
+  offline: 'not connected',
   elsewhere: 'another agent or profile',
+}
+
+/** A row's second line, its parts joined by " · " (empty ones left out). */
+function dotted(parts: Seg[]): Seg[] {
+  return parts.filter(p => p.text).flatMap((p, n) => (n ? [{ text: ' · ', tone: 'dim' as const }, p] : [p]))
 }
 
 /**
@@ -1209,37 +1216,43 @@ export function sessionsTab(m: MachineView, now: number): SessionsSection[] {
     const place = s.folder ? (s.branch && s.branch !== s.folder ? `${s.folder} · ${s.branch}` : s.folder) : null
     const name = s.name || place || s.tag || 'a session'
     const kind = s.kind && s.kind !== 'session' ? s.kind : null
-    const meta: Seg[] = [{ text: [place && place !== name ? place : null, kind].filter(Boolean).join(' · '), tone: 'dim' }]
-    if (s.online && p.state) meta.push(...(meta[0]!.text ? [{ text: ' · ', tone: 'dim' as const }] : []), p.state)
-    meta.push({ text: `${meta.some(x => x.text) ? ' · ' : ''}${p.holds}`, tone: 'dim' })
+    // What it does first, then where: a narrow pane cuts the folder, never the state (live 2026-12-12: "einw…").
+    const meta = dotted([...(s.online && p.state ? [p.state] : []), { text: p.holds, tone: 'dim' }, { text: [place && place !== name ? place : null, kind].filter(Boolean).join(' · '), tone: 'dim' }])
     return {
       id: `s:${s.id}`,
       label: name,
       title: [...(here.has(s.id) ? [{ text: '▪ ', tone: 'brand' as const }] : []), { text: name, weight: 'semibold' as const }, ...(s.me ? [{ text: ' (this window)', tone: 'dim' as const }] : [])],
-      meta: meta.filter(x => x.text),
+      meta,
       dim: !s.online,
       hide: null,
     }
   }
   const byRecent = (a: MachineView['sessions'][number], b: MachineView['sessions'][number]) => since(b) - since(a)
   const sections: SessionsSection[] = [
-    { key: 'needs', title: 'Needs you', note: '', state: 'needs_you' },
-    { key: 'working', title: 'Working', note: '', state: 'working' },
-    { key: 'idle', title: 'Idle', note: 'latest first', state: 'idle' },
-    { key: 'offline', title: 'Offline', note: 'parked or closed', state: null },
+    { key: 'needs', title: 'Needs you', note: '', state: 'needs_you', open: true },
+    { key: 'working', title: 'Working', note: '', state: 'working', open: true },
+    { key: 'idle', title: 'Idle', note: 'latest first', state: 'idle', open: false },
+    { key: 'offline', title: 'Offline', note: 'parked or closed', state: null, open: false },
   ].map(g => {
     const rows = m.sessions.filter(group(g.state)).sort(byRecent).map(sessionRow)
-    return { key: g.key, title: `${g.title} ${rows.length}`, note: g.note, rows }
+    return { key: g.key, title: `${g.title} ${rows.length}`, note: g.note, open: g.open, rows }
   })
   const localRow = (l: UiLocal): SessionsRow => {
     const where = [l.folder, l.branch && l.branch !== l.folder ? l.branch : null].filter(Boolean).join(' · ')
-    const word = l.einweave === 'session' ? '' : LOCAL_WORDS[l.einweave]
-    const detail = l.einweave === 'older' && l.detail ? `${word} ${l.detail}` : l.detail ? `${word} (${l.detail})` : word
+    // Why it is not matched leads (its section says the rest); "disconnected" is what "not connected" already says.
+    const why =
+      l.einweave === 'local' || l.einweave === 'session'
+        ? ''
+        : [UNMATCHED_WORDS[l.einweave], l.einweave === 'offline' ? (l.detail ?? '').replace(/^disconnected · /, '') : l.detail].filter(Boolean).join(l.einweave === 'older' ? ' ' : ' · ')
     return {
       id: `l:${l.key}`,
       label: l.title || l.folder,
       title: [{ text: l.title || l.folder, weight: 'semibold' }],
-      meta: [{ text: [where, l.kind === 'background' ? 'background' : null, l.status].filter(Boolean).join(' · '), tone: 'dim' }, { text: ` · ${l.hiddenBy ? 'hidden from Claude' : detail}`, tone: l.hiddenBy ? 'amber' : 'dim' }],
+      meta: dotted([
+        ...(l.hiddenBy ? [{ text: 'hidden from Claude', tone: 'amber' as const }] : []),
+        { text: why },
+        { text: [l.kind === 'background' ? 'background' : null, l.status, where].filter(Boolean).join(' · '), tone: 'dim' },
+      ]),
       dim: !!l.hiddenBy,
       // Show posts the folder that hides it (a parent's, for a subfolder or a worktree), else Show would change nothing.
       hide: { path: l.hiddenBy ?? l.path, hidden: !!l.hiddenBy },
@@ -1247,8 +1260,8 @@ export function sessionsTab(m: MachineView, now: number): SessionsSection[] {
   }
   const local = m.local ?? []
   sections.push(
-    { key: 'local', title: `Not on einweave ${local.filter(l => l.einweave === 'local').length}`, note: 'only this machine sees these', rows: local.filter(l => l.einweave === 'local').map(localRow) },
-    { key: 'unmatched', title: `On einweave, not matched ${local.filter(l => l.einweave !== 'local' && l.einweave !== 'session').length}`, note: 'update or connect to see them above', rows: local.filter(l => l.einweave !== 'local' && l.einweave !== 'session').map(localRow) },
+    { key: 'local', title: `Not on einweave ${local.filter(l => l.einweave === 'local').length}`, note: 'only this machine sees these', open: false, rows: local.filter(l => l.einweave === 'local').map(localRow) },
+    { key: 'unmatched', title: `On einweave, not matched ${local.filter(l => l.einweave !== 'local' && l.einweave !== 'session').length}`, note: 'update or connect to see them above', open: false, rows: local.filter(l => l.einweave !== 'local' && l.einweave !== 'session').map(localRow) },
   )
   return sections.filter(x => x.rows.length > 0)
 }
