@@ -83,7 +83,8 @@ export interface UiLocal {
   einweave: 'session' | 'local' | 'older' | 'offline' | 'elsewhere'
   sessionId: string | null
   detail: string | null
-  hidden: boolean
+  /** The hidden folder this window is in (Show posts it); null = Claude may see it. */
+  hiddenBy: string | null
 }
 
 /** 1b-2: the Sessions tab's read (`GET /machine`): every session of the agent, this machine's windows. */

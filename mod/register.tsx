@@ -1995,7 +1995,7 @@ export const register: Register = on => {
         onPress: () =>
           detach(
             machinePost($, '/machine-hide', { path, hidden: !hidden }).then(async err => {
-              $.ui.toast(err ?? (hidden ? 'Claude can see windows in this folder again.' : 'Windows in this folder are hidden from Claude on this machine.'))
+              $.ui.toast(err ?? (hidden ? `Claude can see windows in ${path} again.` : 'Windows in this folder are hidden from Claude on this machine.'))
               if (!err) await loadMachine($)
             }),
           ),
@@ -2113,7 +2113,7 @@ export const register: Register = on => {
             ? [
                 prose(
                   'others-note',
-                  `Others: ${s.seesLocal.set ? 'set here' : `default for a ${sess.kind === 'gateway' ? 'gateway: on' : 'session: off'}`}. When on, list_sessions also lists this machine's windows einweave can't reach. Claude can then mention them in a thread or a note, which the server and the agent's managers can read. Hide a folder in the Sessions tab to keep it from every Claude.`,
+                  `Others: ${s.seesLocal.set ? 'set here' : `default for a ${sess.kind === 'gateway' ? 'gateway: on' : 'session: off'}`}. When on, list_sessions also lists this machine's windows einweave can't reach. Claude can then mention them in a thread or a note, which the server and the agent's managers can read. Hide a folder in the Sessions tab to leave it out of what einweave tells Claude.`,
                 ),
               ]
             : []),

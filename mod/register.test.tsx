@@ -1606,7 +1606,7 @@ test('the Session tab is the canvas\'s label / value grid, with Disconnect and S
 
 // 1b-2 (board "Session view, local layer", option A): the Sessions tab reads `GET /machine` on the mod server.
 const SOCKET = '/tmp/ew/m1.sock'
-const machineBody = (hidden: boolean) => ({
+const machineBody = (hiddenBy: string | null) => ({
   sessions: [
     { id: 'me1', name: 'coordinator', online: true, kind: 'gateway', folder: 'bridge', branch: 'main', activity: { state: 'working', since: '2026-10-30T09:59:00.000Z' }, holds: { title: null, count: 7 }, me: true },
     { id: 's2', name: 'keyboard', online: true, folder: 'turbo', branch: 'kb', activity: { state: 'needs_you', since: '2026-10-30T06:00:00.000Z' }, holds: { title: null, count: 1 } },
@@ -1614,14 +1614,14 @@ const machineBody = (hidden: boolean) => ({
     { id: 's4', name: 'closed one', online: false, holds: { title: null, count: 2 } },
   ],
   local: [
-    { key: 'c1', title: 'coordinator', folder: 'bridge', path: '/w/bridge', branch: null, kind: 'interactive', status: 'busy', einweave: 'session', sessionId: 'me1', detail: null, hidden: false },
-    { key: 'c2', title: 'csp review', folder: 'vacanz.web', path: '/w/vacanz.web', branch: '4629-csp', kind: 'interactive', status: 'idle', einweave: 'local', sessionId: null, detail: null, hidden },
-    { key: 'c3', title: 'aios', folder: 'aios', path: '/w/aios', branch: null, kind: 'interactive', status: 'idle', einweave: 'older', sessionId: null, detail: '0.57.1', hidden: false },
+    { key: 'c1', title: 'coordinator', folder: 'bridge', path: '/w/bridge', branch: null, kind: 'interactive', status: 'busy', einweave: 'session', sessionId: 'me1', detail: null, hiddenBy: null },
+    { key: 'c2', title: 'csp review', folder: 'vacanz.web', path: '/w/vacanz.web', branch: '4629-csp', kind: 'interactive', status: 'idle', einweave: 'local', sessionId: null, detail: null, hiddenBy },
+    { key: 'c3', title: 'aios', folder: 'aios', path: '/w/aios', branch: null, kind: 'interactive', status: 'idle', einweave: 'older', sessionId: null, detail: '0.57.1', hiddenBy: null },
   ],
 })
 
 test('1b-2: the Sessions tab reads /machine on the mod server: sessions by what they do (▪ on this machine), then the windows einweave cannot reach; Hide posts /machine-hide and reads again', async ($, on) => {
-  let hidden = false
+  let hidden: string | null = null
   const hides: unknown[] = []
   const reads: string[] = []
   on('http.fetch', (_$, e) => {
@@ -1630,8 +1630,9 @@ test('1b-2: the Sessions tab reads /machine on the mod server: sessions by what 
       return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(machineBody(hidden)) } }
     }
     if (e.url === 'http://einweave/machine-hide') {
-      hides.push(JSON.parse(String(e.init?.body)))
-      hidden = true
+      const b = JSON.parse(String(e.init?.body))
+      hides.push(b)
+      hidden = b.hidden ? b.path : null
     }
     return { value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } }
   })
@@ -1662,6 +1663,15 @@ test('1b-2: the Sessions tab reads /machine on the mod server: sessions by what 
   expect(toasts.at(-1)).toBe('Windows in this folder are hidden from Claude on this machine.')
   expect(reads).toHaveLength(2)
   expect(await findRun(ui, ' · hidden from Claude')).toMatchObject({ props: { color: '#e8b04a' } })
+  // Show names the folder that hides the row (here a parent, /w), not the row's own: else it would change nothing.
+  // Red: post `l.path` → { path: '/w/vacanz.web' }.
+  hidden = '/w'
+  await ui.press({ key: 'tab:sessions' })
+  await clock.settle()
+  await ui.press({ key: 'hide:l:c2' })
+  await clock.settle()
+  expect(hides.at(-1)).toEqual({ path: '/w', hidden: false })
+  expect(toasts.at(-1)).toBe('Claude can see windows in /w again.')
   await ui.unmount()
 })
 

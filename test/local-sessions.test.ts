@@ -77,6 +77,13 @@ describe("joinLocal", () => {
     const rows = joinLocal({ windows: [win()], procs: [old, proc()], parents: new Map([...parents, [201, 150]]), sessionIds: ids });
     expect(rows[0].einweave).toEqual({ on: true, match: "session", sessionId: "grant-1" });
   });
+
+  // Red: rank by state only → the other profile's record (first) speaks, and this agent's own window reads "elsewhere".
+  test("two connected records for one window (a dev copy beside the installed one): the one in this agent's sessions speaks", () => {
+    const other = proc({ pid: 201, grantId: "grant-x", profile: "work" });
+    const rows = joinLocal({ windows: [win()], procs: [other, proc()], parents: new Map([...parents, [201, 150]]), sessionIds: ids });
+    expect(rows[0].einweave).toEqual({ on: true, match: "session", sessionId: "grant-1" });
+  });
 });
 
 describe("parsing", () => {
@@ -91,6 +98,15 @@ describe("parsing", () => {
       { pid: 9955, sessionId: "s1", name: "a", cwd: "/r", kind: "interactive", status: "idle" },
       { pid: null, sessionId: "s2", name: "b", cwd: "/r", kind: "background", status: "blocked" },
     ]);
+  });
+
+  // Red: drop the dedupe → two rows (and two pane rows with one key) for one conversation.
+  test("one conversation listed twice (a /resume'd background one open in a window): once, the window's entry", () => {
+    const raw = JSON.stringify([
+      { cwd: "/r", kind: "background", id: "b1", name: "b", sessionId: "s1", state: "blocked" },
+      { cwd: "/r", kind: "interactive", name: "a", pid: 9955, sessionId: "s1", status: "busy" },
+    ]);
+    expect(parseAgents(raw)).toEqual([{ pid: 9955, sessionId: "s1", name: "a", cwd: "/r", kind: "interactive", status: "busy" }]);
   });
 
   test("missing or older Claude Code (no command, not JSON, not a list) -> null", () => {
@@ -134,15 +150,19 @@ describe("localUi + localText (what the pane draws, what the model may read)", (
   ];
   const branchOf = (cwd: string) => (cwd === "/w/vacanz.web" ? "4629-csp" : null);
 
-  test("pane rows: a session row reads no branch (the server has it); a hidden folder covers what is inside it", () => {
+  test("pane rows: a session row reads no branch (the server has it); a hidden folder covers what is inside it, and says which", () => {
     const ui = localUi(rows(), new Set(["/w/client"]), branchOf);
-    expect(ui.map((r) => [r.einweave, r.folder, r.branch, r.hidden, r.detail])).toEqual([
-      ["session", "bridge", null, false, null],
-      ["local", "vacanz.web", "4629-csp", false, null],
-      ["older", "aios", null, false, "0.57.1"],
-      ["local", "app", null, true, null],
+    expect(ui.map((r) => [r.einweave, r.folder, r.branch, r.hiddenBy, r.detail])).toEqual([
+      ["session", "bridge", null, null, null],
+      ["local", "vacanz.web", "4629-csp", null, null],
+      ["older", "aios", null, null, "0.57.1"],
+      ["local", "app", null, "/w/client", null],
     ]);
     expect(ui[0].sessionId).toBe("grant-1");
+    // The list cannot be read: every row hidden (fail closed), none reaches the model.
+    const unknown = localUi(rows(), null, branchOf);
+    expect(unknown.every((r) => r.hiddenBy === r.path)).toBe(true);
+    expect(localText(unknown)).toBeNull();
   });
 
   // Red: drop the hidden filter → "client" appears; drop the session filter → "fix login" appears.
@@ -160,21 +180,23 @@ describe("localUi + localText (what the pane draws, what the model may read)", (
 
 describe("localForModel (the switch gates the model)", () => {
   const view = (): LocalUi[] => [
-    { key: "c1", title: "a", folder: "bridge", path: "/w/bridge", branch: null, kind: "interactive", status: "idle", einweave: "session", sessionId: "g1", detail: null, hidden: false },
-    { key: "c2", title: "b", folder: "client", path: "/w/client", branch: null, kind: "interactive", status: "idle", einweave: "session", sessionId: "g2", detail: null, hidden: true },
-    { key: "c3", title: "c", folder: "x", path: "/w/x", branch: null, kind: "interactive", status: "idle", einweave: "local", sessionId: null, detail: null, hidden: false },
+    { key: "c1", title: "a", folder: "bridge", path: "/w/bridge", branch: null, kind: "interactive", status: "idle", einweave: "session", sessionId: "g1", detail: null, hiddenBy: null },
+    { key: "c2", title: "b", folder: "client", path: "/w/client", branch: null, kind: "interactive", status: "idle", einweave: "session", sessionId: "g2", detail: null, hiddenBy: "/w/client" },
+    { key: "c3", title: "c", folder: "x", path: "/w/x", branch: null, kind: "interactive", status: "idle", einweave: "local", sessionId: null, detail: null, hiddenBy: null },
   ];
   // Red: drop the `on` check → a result while off; read the machine first → `read` is 1 while off.
   test("off: null, and the machine is not even read", () => {
     let read = 0;
-    expect(localForModel(false, () => (read++, view()))).toBeNull();
+    expect(localForModel(false, () => (read++, view()), () => true)).toBeNull();
     expect(read).toBe(0);
   });
-  // Red: drop `!r.hidden` → g2 is marked on this machine (a hidden folder's session told to Claude).
+  // Red: drop `!r.hiddenBy` → g2 is marked on this machine (a hidden folder's session told to Claude).
+  // Red: drop the hiddenKnown check → an unreadable list still hands the model the windows.
   test("on: the sessions here (never a hidden folder's) and the text; no listing -> one line", () => {
-    const r = localForModel(true, view)!;
+    const r = localForModel(true, view, () => true)!;
     expect([...r.onMachine]).toEqual(["g1"]);
     expect(r.text).toContain('"c" in "x"');
-    expect(localForModel(true, () => null)).toEqual({ onMachine: new Set(), text: "This machine's windows: this Claude Code cannot list them (it needs a newer Claude Code)." });
+    expect(localForModel(true, view, () => false)).toEqual({ onMachine: new Set(), text: "This machine's windows: not shown (the list of folders hidden from Claude is from a newer einweave plugin, or unreadable)." });
+    expect(localForModel(true, () => null, () => true)).toEqual({ onMachine: new Set(), text: "This machine's windows: this Claude Code cannot list them (it needs a newer Claude Code)." });
   });
 });

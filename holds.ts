@@ -278,7 +278,8 @@ export function createHolds(deps: HoldsDeps) {
   /** The pane's Sessions tab (1b-2): every session of this agent, this one included, as the picker draws a row. */
   async function everySession(): Promise<(SiblingSession & { me: boolean })[]> {
     const me = deps.mySessionId();
-    return (await fetchSessions(deps.myAgentId())).map((s) => ({ ...toSibling(s), me: s.id === me }));
+    // Observers excluded, as the Hand over picker and the tab's count exclude them: they do no work here.
+    return (await fetchSessions(deps.myAgentId())).filter((s) => s.kind !== "observer").map((s) => ({ ...toSibling(s), me: s.id === me }));
   }
 
   async function showHeld(lead?: string, verb = "release"): Promise<string> {

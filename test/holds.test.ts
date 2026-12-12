@@ -599,6 +599,13 @@ describe("held (the mod's Held tab) and sessionsView (gateway + Hand over picker
     expect(f.calls.length).toBe(1);
   });
 
+  // Red: keep observers → "o" listed (and the Sessions tab disagrees with its own count); drop `me` → no own mark.
+  test("everySession (the Sessions tab): this one marked, never an observer", async () => {
+    const row = (id: string, over: Partial<AgentSession>) => sessionRow({ id, ...over });
+    const f = fake((c) => (c.path === `/api/agents/${AGENT}/sessions` ? { status: 200, body: { sessions: [row(ME, {}), row(S2, {}), row("o", { kind: "observer" })] } } : undefined));
+    expect((await f.holds.everySession()).map((x) => [x.id, x.me])).toEqual([[ME, true], [S2, false]]);
+  });
+
   // Red: drop a field from the map → its value missing; count hidden holds out → 1 not 3.
   test("sessionsView: a sibling carries its name, place, activity and what it holds (hidden holds counted, never named)", async () => {
     const S3 = "00000000-0000-7000-8000-00000000eeee";

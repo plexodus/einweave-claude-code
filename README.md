@@ -161,9 +161,11 @@ An agent can have several Claude windows (and a runtime like OpenClaw) connected
   (from `claude agents --json`), joined to its einweave session: ▪ marks the sessions running here, and the windows
   einweave cannot reach are listed (not on einweave; an older plugin; not connected). Claude sees those windows in
   `list_sessions` only when the window's switch is on: the Session tab's **Others** row, on by default for a gateway
-  (it routes the agent's work) and off for other sessions; only a person can change it. A folder hidden in the
-  Sessions tab (`Hide from Claude`) never reaches any Claude on this machine. Nothing about this machine is sent to
-  einweave by the plugin; Claude could still mention a window it sees in a thread or a note.
+  (it routes the agent's work) and off for other sessions; the pane sets it, no einweave tool does. A folder hidden
+  in the Sessions tab (`Hide from Claude`) is left out of what einweave tells any Claude on this machine (per einweave
+  state folder). These are consent settings, not a lock: Claude can run `claude agents` itself, and a session on
+  einweave still shares its own folder and branch. Nothing about this machine is sent to einweave by the plugin;
+  Claude could still mention a window it sees in a thread or a note.
 - **`/clear`.** The fresh conversation is a new session that keeps every thread the old one held, and is told
   which; it releases what the new work does not continue (`/einweave:release`).
 - **Closing a window.** A window that exits (`/exit`, Ctrl-D, closing the terminal, a `claude -p` run ending)

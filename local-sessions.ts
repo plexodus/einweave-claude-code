@@ -19,7 +19,7 @@
  */
 import { basename } from "path";
 import { listProcs, type ListedProc } from "./proc-registry";
-import { isHidden } from "./local-share";
+import { hiddenBy } from "./local-share";
 
 export interface ClaudeWindow {
   /** The Claude Code process; null for a background session (it has none of its own). */
@@ -65,7 +65,10 @@ export function parseAgents(raw: string | null): ClaudeWindow[] | null {
     const status = typeof r.status === "string" ? r.status : typeof r.state === "string" ? r.state : null;
     out.push({ pid, sessionId: r.sessionId, name: typeof r.name === "string" && r.name ? r.name : null, cwd: typeof r.cwd === "string" ? r.cwd : "", kind, status });
   }
-  return out;
+  // One conversation once (a /resume'd background one open in a window too): the window's entry wins.
+  const seen = new Map<string, ClaudeWindow>();
+  for (const w of out) if (!seen.has(w.sessionId) || (seen.get(w.sessionId)!.kind === "background" && w.kind === "interactive")) seen.set(w.sessionId, w);
+  return [...seen.values()];
 }
 
 /** `ps -A -o pid=,ppid=` as a parent map; null when `ps` failed (then nothing joins: fail closed). */
@@ -100,7 +103,9 @@ const STATE_RANK: Record<string, number> = { connected: 0, standby: 1, disconnec
 export function joinLocal(input: { windows: ClaudeWindow[]; procs: ListedProc[]; parents: Map<number, number> | null; sessionIds: ReadonlySet<string> }): LocalRow[] {
   return input.windows.map((w) => {
     // A /reload-plugins leaves the old copy a moment, a duplicate stands by: the connected one speaks for the window.
-    const mine = input.procs.filter((p) => belongs(w, p, input.parents)).sort((a, b) => (STATE_RANK[a.state] ?? 9) - (STATE_RANK[b.state] ?? 9));
+    // Two connected copies (a --plugin-dir dev copy beside the installed one): the one in this agent's sessions first.
+    const ours = (p: ListedProc) => (p.state === "connected" && typeof p.grantId === "string" && input.sessionIds.has(p.grantId) ? 0 : 1);
+    const mine = input.procs.filter((p) => belongs(w, p, input.parents)).sort((a, b) => ours(a) - ours(b) || (STATE_RANK[a.state] ?? 9) - (STATE_RANK[b.state] ?? 9));
     const p = mine[0];
     if (!p) return { window: w, einweave: { on: false } };
     if (p.state !== "connected") return { window: w, einweave: { on: true, match: "offline", state: p.state, version: p.version } };
@@ -165,10 +170,11 @@ export interface LocalUi {
   /** session: its id on /sessions; older/offline: the plugin version; elsewhere: the profile; offline also its state. */
   sessionId: string | null;
   detail: string | null;
-  hidden: boolean;
+  /** The hidden folder this window is in (Show posts it); null = Claude may see it. */
+  hiddenBy: string | null;
 }
 
-export function localUi(rows: LocalRow[], hidden: ReadonlySet<string>, branchOf: (cwd: string) => string | null): LocalUi[] {
+export function localUi(rows: LocalRow[], hidden: ReadonlySet<string> | null, branchOf: (cwd: string) => string | null): LocalUi[] {
   return rows.map(({ window: w, einweave: e }) => ({
     key: w.sessionId,
     title: w.name,
@@ -181,7 +187,7 @@ export function localUi(rows: LocalRow[], hidden: ReadonlySet<string>, branchOf:
     einweave: e.on ? e.match : "local",
     sessionId: e.on && e.match === "session" ? e.sessionId : null,
     detail: !e.on ? null : e.match === "older" ? e.version : e.match === "offline" ? `${e.state} · ${e.version}` : e.match === "elsewhere" ? e.profile : null,
-    hidden: isHidden(hidden, w.cwd),
+    hiddenBy: hiddenBy(hidden, w.cwd),
   }));
 }
 
@@ -198,7 +204,7 @@ const NOT_JOINED: Record<Exclude<LocalUi["einweave"], "session">, string> = {
  * (RFC-039 D8). Hidden folders never appear, not even as a count. Null = nothing to add.
  */
 export function localText(view: LocalUi[]): string | null {
-  const rows = view.filter((r) => !r.hidden && r.einweave !== "session");
+  const rows = view.filter((r) => !r.hiddenBy && r.einweave !== "session");
   if (rows.length === 0) return null;
   const lines = rows.map((r) => {
     const where = [`in ${JSON.stringify(r.folder)}`, r.branch ? `on branch ${JSON.stringify(r.branch)}` : null].filter(Boolean).join(" ");
@@ -212,9 +218,11 @@ export function localText(view: LocalUi[]): string | null {
  * `list_sessions`' local layer for this window: nothing while its switch is off (the machine is not even read);
  * on, the sessions running here (a hidden folder's included in neither) and the text for the rest.
  */
-export function localForModel(on: boolean, view: () => LocalUi[] | null): { onMachine: ReadonlySet<string>; text: string | null } | null {
+export function localForModel(on: boolean, view: () => LocalUi[] | null, hiddenKnown: () => boolean): { onMachine: ReadonlySet<string>; text: string | null } | null {
   if (!on) return null;
+  // Fail closed: a hidden-folders list it cannot read (a newer plugin's, a broken one) shows the model nothing.
+  if (!hiddenKnown()) return { onMachine: new Set(), text: "This machine's windows: not shown (the list of folders hidden from Claude is from a newer einweave plugin, or unreadable)." };
   const v = view();
   if (!v) return { onMachine: new Set(), text: "This machine's windows: this Claude Code cannot list them (it needs a newer Claude Code)." };
-  return { onMachine: new Set(v.filter((r) => r.sessionId && !r.hidden).map((r) => r.sessionId!)), text: localText(v) };
+  return { onMachine: new Set(v.filter((r) => r.sessionId && !r.hiddenBy).map((r) => r.sessionId!)), text: localText(v) };
 }

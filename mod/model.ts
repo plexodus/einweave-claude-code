@@ -1239,9 +1239,10 @@ export function sessionsTab(m: MachineView, now: number): SessionsSection[] {
       id: `l:${l.key}`,
       label: l.title || l.folder,
       title: [{ text: l.title || l.folder, weight: 'semibold' }],
-      meta: [{ text: [where, l.kind === 'background' ? 'background' : null, l.status].filter(Boolean).join(' · '), tone: 'dim' }, { text: ` · ${l.hidden ? 'hidden from Claude' : detail}`, tone: l.hidden ? 'amber' : 'dim' }],
-      dim: l.hidden,
-      hide: { path: l.path, hidden: l.hidden },
+      meta: [{ text: [where, l.kind === 'background' ? 'background' : null, l.status].filter(Boolean).join(' · '), tone: 'dim' }, { text: ` · ${l.hiddenBy ? 'hidden from Claude' : detail}`, tone: l.hiddenBy ? 'amber' : 'dim' }],
+      dim: !!l.hiddenBy,
+      // Show posts the folder that hides it (a parent's, for a subfolder or a worktree), else Show would change nothing.
+      hide: { path: l.hiddenBy ?? l.path, hidden: !!l.hiddenBy },
     }
   }
   const local = m.local ?? []

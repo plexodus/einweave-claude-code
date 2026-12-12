@@ -1688,14 +1688,15 @@ const modRoutes: ModRoutes = {
     const sessions = await holds.everySession();
     return { sessions, local: machineView(new Set(sessions.map((s) => s.id))), seesLocal: seesNow() };
   },
-  // A person's switch, over the mod server only: no MCP tool sets it, so Claude cannot turn it on for itself.
+  // A person's switch, over the mod server only: no MCP tool sets it. A consent setting, not a boundary: Claude has
+  // Bash (and a window it connects as the gateway takes the gateway's default, on).
   machineSees: async (on) => {
     if (!writeSees(STATE_DIR, myWindow(), on)) throw new ModHttpError(409, "This window has no Claude Code process to keep the setting for.");
     refreshUi();
     return { ok: true, seesLocal: seesNow() };
   },
   machineHide: async (path, hidden) => {
-    if (!writeHidden(STATE_DIR, path, hidden)) throw new ModHttpError(409, "The hidden-folders file was written by a newer plugin: not changed.");
+    if (!writeHidden(STATE_DIR, path, hidden)) throw new ModHttpError(409, `The list of folders hidden from Claude (${join(STATE_DIR, "local-hidden.json")}) is from a newer einweave plugin, or unreadable: not changed.`);
     return { ok: true };
   },
   // RFC-038 D3: one post of the mod's ordered turn sender (never a model's call): kept, and sent while a Session exists.
@@ -1710,16 +1711,16 @@ const modRoutes: ModRoutes = {
 };
 // Plan 2026-12-12 Phase 1b (1b-2): the local layer. The window (Claude pid + its start) keys the switch, so a
 // /clear (a new einweave session) keeps it and a restart ends it.
-let windowSeen: WindowId | null = null;
+let windowSeen: { claudePid: number; window: WindowId | null } | null = null;
 function myWindow(): WindowId | null {
   const pid = myIdentity().claudePid;
   if (pid === null) return null;
-  // One `ps` per window: the snapshot asks on every rebuild, and the Claude pid outlives this process's view of it.
+  // One `ps` per window, an answer or not: the snapshot asks on every rebuild.
   if (windowSeen?.claudePid !== pid) {
     const start = procStartOf(pid);
-    windowSeen = start ? { claudePid: pid, start } : null;
+    windowSeen = { claudePid: pid, window: start ? { claudePid: pid, start } : null };
   }
-  return windowSeen;
+  return windowSeen.window;
 }
 /** "Claude sees other windows on this machine", as it stands for this window; null = no window to key it by. */
 function seesNow(): { on: boolean; set: boolean } | null {
@@ -3904,7 +3905,7 @@ const holds = createHolds({
   },
   mySessionId: () => myContextId,
   myAgentId: () => agentId,
-  local: (ids) => localForModel(seesNow()?.on ?? false, () => machineView(ids)),
+  local: (ids) => localForModel(seesNow()?.on ?? false, () => machineView(ids), () => readHidden(STATE_DIR) !== null),
   resolveChannelId: async (ref) => {
     try {
       return (await resolveChannelRef(ref)).channelId;
