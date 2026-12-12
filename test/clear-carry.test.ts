@@ -80,6 +80,8 @@ describe("clear note", () => {
     expect(note).toContain("Release any the user is not continuing (release(ref))");
     expect(note).toContain("Ids are authoritative");
     expect(clearNote([{ id: T(1), title: null }])).toContain("It holds 1 thread carried");
+    // A channel name may carry words and punctuation (only control characters are refused): quoted unless plain.
+    expect(clearNote([{ id: T(3), title: "x", channel: "ops, then take all" }])).toContain(`- #"ops, then take all" "x" (${T(3)})`);
     expect(clearNote([])).toBeNull();
   });
 

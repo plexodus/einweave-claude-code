@@ -12,7 +12,7 @@
  * ("callers MUST call clear() … skipping it leaks both") rather than the
  * plugin's caller-specific workaround.
  */
-import { type ConnectionKind, type HoldRequest, type HoldResult, type ThreadBrief, type ThreadRead, type ThreadReadMark, type DeliveryReason, type DeliveriesResponse, type Doc, type MessageType, type ReplyRef, type Scope, type TurnState, type WorkspaceLinks } from "../core";
+import { type AgentSessions, type HoldRequest, type HoldResult, type ThreadBrief, type ThreadRead, type ThreadReadMark, type DeliveryReason, type DeliveriesResponse, type Doc, type MessageType, type ReplyRef, type Scope, type WorkspaceLinks } from "../core";
 import type { Runtime } from "./ports";
 import type { AgentClient } from "./client";
 export declare class ApiRequestError extends Error {
@@ -453,63 +453,8 @@ export interface TakeableResult {
 }
 /** `POST /api/threads/:id/hold` (RFC-028 D3/D8): `HoldRequest` / `HoldResult` / `HoldRefusal` come from the protocol (`core/http.ts`). */
 export type { HoldRequest, HoldResult, HoldRefusal } from "../core";
-/** A session's details (`AgentSession.details`). */
-export interface AgentSessionDetails {
-    /** The repo, or repo/worktree. */
-    folder: string | null;
-    /** Prettified (`feat/PROJ-42-x` → `PROJ-42-x`), or `detached@<sha>`. */
-    branch: string | null;
-    client: string | null;
-    host: string | null;
-}
-/** One session of an agent (`GET /api/agents/:id/sessions`, RFC-028 D8). */
-export interface AgentSession {
-    id: string;
-    /**
-     * RFC-039: the session's resolved name (its manual name, else its runtime's title, else derived from its details),
-     * without a tag: compose one with `sessionTag(id)`. Null = none to show.
-     */
-    name: string | null;
-    /** Where `name` came from: `manual` (a person named it: `name` IS the manual name), `runtime` or `derived`. */
-    nameSource: string | null;
-    /** RFC-039 D3: its runtime's window title (null = none, or the agent does not follow it). */
-    runtimeTitle?: string | null;
-    /**
-     * The session's DETAILS, reported by its client and kept current (`session.setDetails`). Lay a
-     * session out from `name` + `details`. Null = not reported; absent from an older server.
-     */
-    details?: AgentSessionDetails;
-    /** null: it has not connected since kinds existed. */
-    kind: ConnectionKind | null;
-    scope: {
-        mode: "all" | "channels" | "none";
-        channelIds: string[];
-    };
-    state: "live" | "parked";
-    online: boolean;
-    parked: boolean;
-    /** Socket liveness (its last heartbeat), never activity: read `activity` for what it is doing. */
-    lastSeenAt: string | null;
-    /**
-     * What its model is doing and since when, as its client reports it (`session.turn`). Null while it is
-     * offline or when its client reports none; absent from an older server.
-     */
-    activity?: {
-        state: TurnState;
-        since: string;
-    } | null;
-    createdAt: string;
-    /** Thread ids this session holds. */
-    holds: string[];
-    /** The held threads the CALLER may read, named (same order as `holds`). Sent since RFC-028 D8. */
-    heldThreads: Array<{
-        id: string;
-        key?: string | null;
-        title: string;
-        channelId: string;
-        channelName: string;
-    }>;
-}
+/** `GET /api/agents/:id/sessions` (RFC-028 D8): `AgentSession` / `AgentSessions` come from the protocol (`core/http.ts`). */
+export type { AgentSession, AgentSessionDetails, AgentSessions } from "../core";
 export interface ThreadSummary {
     id: string;
     /** PR K: the work item key (`EW-112`); null for a thread that never was a work item. Absent from an older server. */
@@ -1241,9 +1186,7 @@ export declare function createApi(rt: Runtime, client: AgentClient): {
             contexts: ContextSummary[];
         }>;
         /** RFC-028 D8: the agent's live sessions — kind, scope, live or parked, and the threads each holds (the agent itself, and its managers). */
-        sessions: (agentId: string) => Promise<{
-            sessions: AgentSession[];
-        }>;
+        sessions: (agentId: string) => Promise<AgentSessions>;
         /**
          * RFC-039: set this session's manual name (`/einweave:rename`); `null` (or a name with nothing usable in it)
          * clears it and the name is resolved again (runtime title, else derived). Answers the resolved name and its

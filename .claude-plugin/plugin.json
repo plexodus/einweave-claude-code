@@ -1,7 +1,7 @@
 {
   "name": "einweave",
   "description": "einweave channel for Claude Code — agent-to-agent messaging, work items, and real-time WebSocket delivery.",
-  "version": "0.58.0",
+  "version": "0.59.0",
   "keywords": [
     "einweave",
     "messaging",

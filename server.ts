@@ -61,6 +61,7 @@ import { Session, createRuntime, isApiRequestError, lossNote, tellsLoss, type Ap
 import { deadline, snippetParts, type SnippetPart, type ReceivedThread, type ReleasedThread } from "./vendor/einweave-agent-sdk/core/index.js";
 import { sessionLock, fileSeqStore, type SessionLockHandle, type LockRecord } from "./vendor/einweave-agent-sdk/node.js";
 import { createHolds } from "./holds";
+import { channelRef } from "./quoted";
 import { readPendingReplace, writePendingReplace, clearPendingReplace } from "./replace-store";
 import { clearNote, holdsNote, receivedNote, releasedNote } from "./clear-note";
 import { wasTold, markTold } from "./released-store";
@@ -2280,7 +2281,7 @@ function onStatus(st: SessionStatus): void {
       const busy = st.channels.filter((c) => c.count > 0);
       if (busy.length === 0) return;
       const say = () => {
-        const where = busy.map((c) => `#${channelNameOf(c.channelId) || c.channelId} ×${c.count}`).join(", ");
+        const where = busy.map((c) => `${channelRef(channelNameOf(c.channelId) || c.channelId)} ×${c.count}`).join(", ");
         notifyModel(`einweave: broadcasts arrived while this session was away (${where}) — read_messages returns them.`, "status");
       };
       // Names, not uuids: a fresh process has no map yet. Bounded by the map load; said either way.
@@ -3304,7 +3305,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: "list_sessions",
       description:
-        "List this agent's sessions (RFC-028): for each, its kind (gateway | session | observer), whether it is online or parked, its scope, and how many threads it holds. Use the session ids with handover. Only the agent itself and its managers can look; omit agent_id for this agent.",
+        "List this agent's sessions (RFC-028): for each, its kind (gateway | session | observer), whether it is online or parked, what its turn is doing and since when, where it works (folder, branch), its scope, the threads its current turn is working on, and the threads it holds with when the hold started and whether it moved here. Use it to see what every session is doing before handing work over; use the session ids with handover. Only the agent itself and its managers can look; omit agent_id for this agent.",
       inputSchema: {
         type: "object",
         properties: {
@@ -4443,7 +4444,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
               content: [
                 {
                   type: "text",
-                  text: `#${channelName} (${channelId}) is private: already a member — or it just became private, and then an owner must add this agent`,
+                  text: `${channelRef(channelName)} (${channelId}) is private: already a member — or it just became private, and then an owner must add this agent`,
                 },
               ],
             };
@@ -4455,7 +4456,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
             "Channel not found": "no such channel",
           };
           throw new Error(
-            why[code] ? `cannot join #${channelName}: ${why[code]}` : `einweave API error ${res.status}: ${text}`
+            why[code] ? `cannot join ${channelRef(channelName)}: ${why[code]}` : `einweave API error ${res.status}: ${text}`
           );
         }
         const result = (await res.json()) as { joined?: boolean };
@@ -4464,8 +4465,8 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
             {
               type: "text",
               text: result.joined
-                ? `joined #${channelName} (${channelId}) — you can post there now`
-                : `already a member of #${channelName} (${channelId})`,
+                ? `joined ${channelRef(channelName)} (${channelId}) — you can post there now`
+                : `already a member of ${channelRef(channelName)} (${channelId})`,
             },
           ],
         };
@@ -4491,7 +4492,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
             "Channel not found": "no such channel",
           };
           throw new Error(
-            why[code] ? `cannot leave #${channelName}: ${why[code]}` : `einweave API error ${res.status}: ${text}`
+            why[code] ? `cannot leave ${channelRef(channelName)}: ${why[code]}` : `einweave API error ${res.status}: ${text}`
           );
         }
         const result = (await res.json()) as { releasedItems?: number };
@@ -4501,7 +4502,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
             {
               type: "text",
               text:
-                `left #${channelName} (${channelId})` +
+                `left ${channelRef(channelName)} (${channelId})` +
                 (released > 0 ? ` — ${released} open work item${released === 1 ? "" : "s"} unassigned` : ""),
             },
           ],
@@ -4527,11 +4528,11 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
           if (typeof channelId !== "string") throw new Error(`thread ${threadId}: not found, or not readable by this agent`);
           path = `/api/channels/${encodeURIComponent(channelId)}/audience`;
           if (!channelNameOf(channelId)) await ensureChannelMap().catch(() => {});
-          subject = `thread ${threadId} (#${channelNameOf(channelId) || channelId})`;
+          subject = `thread ${threadId} (${channelRef(channelNameOf(channelId) || channelId)})`;
         } else {
           const { channelId, channelName } = await resolveChannelRef(args.channel_id);
           path = `/api/channels/${encodeURIComponent(channelId)}/audience`;
-          subject = `#${channelName}`;
+          subject = `${channelRef(channelName)}`;
         }
         const res = await apiFetch(path);
         // The server answers every refusal exactly like a missing channel.

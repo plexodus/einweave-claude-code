@@ -8,6 +8,7 @@
  * Ids are what a tool acts on; a title is only there to be recognised. Pure.
  */
 import { stripControlChars } from "./control-chars";
+import { channelRef } from "./quoted";
 
 export const NOTE_MAX_CHARS = 1500;
 const TITLE_MAX_CHARS = 80;
@@ -43,7 +44,7 @@ export interface NoteThread {
 
 const line = (t: NoteThread): string => {
   const channel = clean(t.channel, 40);
-  return `- ${channel ? `#${channel} ` : ""}${safeTitle(t.title)} (${t.id})`;
+  return `- ${channel ? `${channelRef(channel)} ` : ""}${safeTitle(t.title)} (${t.id})`;
 };
 
 /** Lines under a heading, as many as fit in `budget` characters; the rest counted, with `beyond` more not listed at all. */

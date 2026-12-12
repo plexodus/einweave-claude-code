@@ -13,6 +13,9 @@
 import { parseItemKey, sessionTag, type TurnState } from "./vendor/einweave-agent-sdk/core/index.js";
 import { resolveThreadArg, type ResolveRef } from "./thread-ref";
 import { quoteName, sessionNameOf } from "./session-name";
+import type { AgentSession } from "./vendor/einweave-agent-sdk/index.js";
+import { ago, holdHow, lasting, turnWords } from "./brief-view";
+import { channelRef, titleRef } from "./quoted";
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const SEARCH_PAGES = 4;
@@ -21,8 +24,10 @@ const SEARCH_PAGE_SIZE = 50;
 export type ListKind = "takeable" | "held" | "sessions";
 export interface ListItem {
   id: string;
-  /** What the person saw next to the number: a thread title or a session's line. */
+  /** What the person saw next to the number: a thread title or a session's line (titles and names quoted). */
   label: string;
+  /** The raw words a search matches (key, title, channel, name): the label quotes them, which a search must not see. */
+  hay?: string;
 }
 export interface ListMemory {
   kind: ListKind;
@@ -92,6 +97,8 @@ export interface HoldsDeps {
   currentScope(): { mode: string; channelIds: string[] } | null;
   /** PR K: `api.threads.resolveRef` -- a typed link or item key (`EW-112`) to its thread. */
   resolveThread: ResolveRef;
+  /** The clock `list_sessions` measures ages against (tests pin it). */
+  now?(): number;
 }
 
 export interface TakeableRow {
@@ -140,26 +147,14 @@ export interface SiblingSession {
   holds: { title: string | null; count: number };
 }
 
-interface SessionRow {
-  id: string;
-  /** RFC-039: the resolved name (manual, window title or derived), without a tag. */
-  name: string | null;
-  kind: string | null;
-  scope: { mode: string; channelIds: string[] };
-  state: "live" | "parked";
-  online: boolean;
-  holds: string[];
-  details?: { folder: string | null; branch: string | null; client: string | null; host: string | null };
-  activity?: { state: TurnState; since: string } | null;
-  heldThreads?: Array<{ id: string; title: string }>;
-  hiddenHolds?: number;
-}
+/** A row of `GET /api/agents/:id/sessions`: the protocol's type (SDK 0.53), never a hand copy. */
+type SessionRow = AgentSession;
 
 /** RFC-039 D8: a sessions row's name, as model-visible text (quoted). */
 const rowName = (s: SessionRow): string => quoteName(sessionNameOf(s.name));
 
 /** A thread as a list names it: its item key first when it has one (`EW-112 Fix login`), then the title. */
-const threadName = (t: { title: string; key?: string | null }, fallback = ""): string => [t.key, t.title || fallback].filter(Boolean).join(" ");
+const threadName = (t: { title: string; key?: string | null }, fallback = ""): string => [t.key, t.title ? titleRef(t.title) : fallback].filter(Boolean).join(" ");
 
 function describeTakeable(r: TakeableRow): string {
   const h = r.hold;
@@ -169,7 +164,7 @@ function describeTakeable(r: TakeableRow): string {
       : h.state === "parked"
         ? `parked (${quoteName(sessionNameOf(h.holder?.name))} is offline)`
         : `held by ${quoteName(sessionNameOf(h.holder?.name))} (online)`;
-  return `#${r.channel.name} · ${threadName(r.thread)} — ${state}, ${r.why === "addressed" ? "addressed to you" : r.why === "participant" ? "you took part" : "new posts in a channel you follow"}${r.joinRequired ? ` -- join #${r.channel.name} to take it` : ""}`;
+  return `${channelRef(r.channel.name)} · ${threadName(r.thread)} — ${state}, ${r.why === "addressed" ? "addressed to you" : r.why === "participant" ? "you took part" : "new posts in a channel you follow"}${r.joinRequired ? ` -- join ${channelRef(r.channel.name)} to take it` : ""}`;
 }
 
 function errorText(res: ApiResult): string {
@@ -219,7 +214,10 @@ export function createHolds(deps: HoldsDeps) {
     const res = await deps.api("GET", `/api/agents/${encodeURIComponent(agentId)}/sessions`);
     if (res.status === 403) throw new Error("Only the agent itself and its managers can see its sessions.");
     if (res.status >= 400) throw new Error(`einweave API error ${res.status}: ${errorText(res)}`);
-    return (res.body?.sessions ?? []) as SessionRow[];
+    // The list is one session fact: null outside the agent's audience. That is "not yours to see", never "none".
+    const sessions = res.body?.sessions as SessionRow[] | null | undefined;
+    if (!Array.isArray(sessions)) throw new Error("This agent's sessions are not visible to you.");
+    return sessions;
   }
 
   /** The threads THIS session holds, newest activity first: one list read per page (bridge #351), never a read per thread. */
@@ -239,7 +237,11 @@ export function createHolds(deps: HoldsDeps) {
   }
 
   async function heldNow(): Promise<ListItem[]> {
-    return (await fetchHeld()).map((r) => ({ id: r.thread.id, label: `#${r.channel.name} · ${threadName(r.thread, r.thread.id)}` }));
+    return (await fetchHeld()).map((r) => ({
+      id: r.thread.id,
+      label: `${channelRef(r.channel.name)} · ${threadName(r.thread, r.thread.id)}`,
+      hay: `${r.thread.key ?? ""} ${r.thread.title} ${r.channel.name}`,
+    }));
   }
 
   /** Each thread's title (null when it has none or cannot be read). */
@@ -268,10 +270,10 @@ export function createHolds(deps: HoldsDeps) {
         kind: s.kind,
         online: s.online,
         name: sessionNameOf(s.name),
-        folder: s.details?.folder ?? null,
-        branch: s.details?.branch ?? null,
-        activity: s.activity ?? null,
-        holds: { title: s.heldThreads?.[0]?.title ?? null, count: s.holds.length + (s.hiddenHolds ?? 0) },
+        folder: s.details.folder,
+        branch: s.details.branch,
+        activity: s.activity,
+        holds: { title: s.heldThreads[0]?.title ?? null, count: s.holds.length + s.hiddenHolds },
       }))
       .sort((a, b) => Number(b.online) - Number(a.online));
     return { gateway: gw ? { online: true, name: sessionNameOf(gw.name) ?? "the gateway" } : { online: false, name: null }, siblings };
@@ -293,7 +295,7 @@ export function createHolds(deps: HoldsDeps) {
 
   function matches(items: ListItem[], text: string): ListItem[] {
     const words = text.toLowerCase().split(/\s+/).filter(Boolean);
-    return items.filter((i) => words.every((w) => i.label.toLowerCase().includes(w)));
+    return items.filter((i) => words.every((w) => (i.hay ?? i.label).toLowerCase().includes(w)));
   }
 
   /** Several matches: show them (they become THE list) and ask for one. */
@@ -338,7 +340,7 @@ export function createHolds(deps: HoldsDeps) {
       const { rows, next } = await fetchTakeable({ limit: SEARCH_PAGE_SIZE, ...(cursor ? { cursor } : {}) });
       const words = text.toLowerCase().split(/\s+/).filter(Boolean);
       for (const r of rows) {
-        const hay = `${threadName(r.thread)} ${r.channel.name}`.toLowerCase();
+        const hay = `${r.thread.key ?? ""} ${r.thread.title} ${r.channel.name}`.toLowerCase();
         if (words.every((w) => hay.includes(w))) found.push({ id: r.thread.id, label: describeTakeable(r) });
       }
       if (!next) break;
@@ -536,8 +538,8 @@ export function createHolds(deps: HoldsDeps) {
 
       const sessions = (await fetchSessions(deps.myAgentId())).filter((s) => s.id !== deps.mySessionId() && s.kind !== "observer");
       // Its short id beside the name: two sessions may share a name (derived from one checkout), and words pick by it.
-      const describe = (s: SessionRow) => `${rowName(s)} ${sessionTag(s.id)} — ${s.kind ?? "session"}, ${s.state === "live" ? (s.online ? "online" : "live") : "parked"}, holds ${s.holds.length}`;
-      const items = sessions.map((s): ListItem => ({ id: s.id, label: describe(s) }));
+      const describe = (s: SessionRow) => `${rowName(s)} ${sessionTag(s.id)} — ${s.kind ?? "session"}, ${s.state === "live" ? (s.online ? "online" : "live") : "parked"}, holds ${s.holds.length + s.hiddenHolds}`;
+      const items = sessions.map((s): ListItem => ({ id: s.id, label: describe(s), hay: `${s.name} ${sessionTag(s.id)} ${s.kind ?? "session"}` }));
       const named = new Map(sessions.map((s) => [s.id, rowName(s)] as const));
       const list = (lead: string) => {
         memory = { kind: "sessions", items, thread: thread! };
@@ -606,19 +608,48 @@ export function createHolds(deps: HoldsDeps) {
 
     sessionsView,
 
-    /** `list_sessions`: the agent's sessions (its own, or its managers' view). */
+    /** `list_sessions`: the agent's sessions (its own, or its managers' view) -- what each is doing (the session view). */
     async listSessions(p: { agentId?: string }): Promise<string> {
       const agentId = p.agentId || deps.myAgentId();
       const sessions = await fetchSessions(agentId);
       if (sessions.length === 0) return "No live or parked sessions.";
       const me = deps.mySessionId();
-      const lines = sessions.map(
-        (s) =>
-          `${rowName(s)}${s.id === me ? " (this session)" : ""} — id ${s.id}, ${s.kind ?? "kind unknown"}, ${s.state === "live" ? (s.online ? "online" : "live") : "parked"}, scope ${scopeShort(s.scope)}, holds ${s.holds.length}`
-      );
-      return numbered(lines);
+      const now = deps.now?.() ?? Date.now();
+      return numbered(sessions.map((s) => sessionView(s, s.id === me, now)));
     },
   };
+}
+
+/** A thread in model-visible text: its key, its title as quoted data (someone else's text), its channel. */
+function threadRef(t: { key: string | null; title: string | null; channelName: string }): string {
+  return [t.key, t.title ? titleRef(t.title) : t.key ? null : "a thread with no title", `in ${channelRef(t.channelName)}`].filter(Boolean).join(" ");
+}
+
+/**
+ * The session view (plan 2026-12-12 Phase 1b): one session as `list_sessions` shows it -- who, where, what its turn
+ * is doing and on which threads, and what it holds since when. Names, folders, branches and titles are other
+ * sessions' text: quoted data, never a line of their own.
+ */
+export function sessionView(s: SessionRow, isMe: boolean, now: number): string {
+  const state = s.state === "live" ? (s.online ? "online" : "live") : "parked";
+  const where = [s.details.folder ? `in ${JSON.stringify(s.details.folder)}` : null, s.details.branch ? `on branch ${JSON.stringify(s.details.branch)}` : null].filter(Boolean).join(" ");
+  const doing = s.online && s.activity ? `${turnWords(s.activity.state)} ${lasting(s.activity.since, now)}` : null;
+  const head = [`id ${s.id}`, s.kind ?? "kind unknown", state, doing, where || null, `scope ${scopeShort(s.scope)}`].filter(Boolean).join(", ");
+  const lines = [`${rowName(s)}${isMe ? " (this session)" : ""} — ${head}`];
+  const turn = s.turnThreads.map(threadRef);
+  if (s.hiddenTurnThreads > 0) turn.push(`${s.hiddenTurnThreads} you cannot read`);
+  if (turn.length > 0) lines.push(`   working on: ${turn.join("; ")}`);
+  const held = s.heldThreads.length + s.hiddenHolds;
+  if (held === 0) lines.push("   holds no thread");
+  else {
+    lines.push(`   holds ${held}:`);
+    for (const t of s.heldThreads) {
+      const moved = t.movedVia ? `, then ${holdHow(t.movedVia)} ${ago(t.movedAt, now)}` : "";
+      lines.push(`   - ${threadRef(t)}: held since ${ago(t.heldSince, now)} (${holdHow(t.via)})${moved}`);
+    }
+    if (s.hiddenHolds > 0) lines.push(`   - ${s.hiddenHolds} more you cannot read`);
+  }
+  return lines.join("\n");
 }
 
 function scopeShort(scope: { mode: string; channelIds: string[] }): string {
