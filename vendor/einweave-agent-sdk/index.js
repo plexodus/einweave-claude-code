@@ -34,7 +34,7 @@ import {
   tellsLoss,
   userAgent,
   wsHtu
-} from "./index-rk04hf9a.js";
+} from "./index-ejxj95zb.js";
 
 // src/runtime/runtime.ts
 function unref(handle) {
@@ -1278,7 +1278,7 @@ function withDetails(base, details) {
 }
 
 // src/runtime/sdk-version.generated.ts
-var SDK_VERSION = "0.52.0";
+var SDK_VERSION = "0.53.0";
 
 // src/runtime/api.ts
 var HTTP_TIMEOUT_MS = 20000;
