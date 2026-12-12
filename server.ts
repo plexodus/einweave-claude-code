@@ -90,6 +90,8 @@ import { localIso } from "./local-time";
 import { sanitizeChannelParams, stripControlChars } from "./control-chars";
 import { prepareDoc } from "./doc-view";
 import { procStartOf, procStartMatches } from "./proc-start";
+import { readLocal, localUi, localForModel, gitBranch, type LocalUi } from "./local-sessions";
+import { readSees, writeSees, seesLocal, sweepSees, writeHidden, readHidden, type WindowId } from "./local-share";
 import { resolveStateDir, migrateLegacyState, sweepMigrationTemps } from "./state-dir";
 import { WORK_TOOLS, callWorkTool, labelOf, type WorkDeps } from "./work-tools";
 import { resolveOptionalThreadArg, resolveThreadArg, THREAD_REF_DOC, type ResolveRef } from "./thread-ref";
@@ -1680,6 +1682,23 @@ const modRoutes: ModRoutes = {
     return { ok: true };
   },
   renameSeen: async () => (windowRenamed(), { ok: true }),
+  // 1b-2: the Sessions tab. One read: the agent's sessions (this one too) and this machine's windows joined to them.
+  machine: async () => {
+    uiGate();
+    const sessions = await holds.everySession();
+    return { sessions, local: machineView(new Set(sessions.map((s) => s.id))), seesLocal: seesNow() };
+  },
+  // A person's switch, over the mod server only: no MCP tool sets it. A consent setting, not a boundary: Claude has
+  // Bash (and a window it connects as the gateway takes the gateway's default, on).
+  machineSees: async (on) => {
+    if (!writeSees(STATE_DIR, myWindow(), on)) throw new ModHttpError(409, "This window has no Claude Code process to keep the setting for.");
+    refreshUi();
+    return { ok: true, seesLocal: seesNow() };
+  },
+  machineHide: async (path, hidden) => {
+    if (!writeHidden(STATE_DIR, path, hidden)) throw new ModHttpError(409, `The list of folders hidden from Claude (${join(STATE_DIR, "local-hidden.json")}) is from a newer einweave plugin, or unreadable: not changed.`);
+    return { ok: true };
+  },
   // RFC-038 D3: one post of the mod's ordered turn sender (never a model's call): kept, and sent while a Session exists.
   turn: async (body) => {
     const post = parseTurnPost(body);
@@ -1690,6 +1709,41 @@ const modRoutes: ModRoutes = {
     return { ok: true };
   },
 };
+// Plan 2026-12-12 Phase 1b (1b-2): the local layer. The window (Claude pid + its start) keys the switch, so a
+// /clear (a new einweave session) keeps it and a restart ends it.
+let windowSeen: { claudePid: number; window: WindowId | null } | null = null;
+function myWindow(): WindowId | null {
+  const pid = myIdentity().claudePid;
+  if (pid === null) return null;
+  // One `ps` per window, an answer or not: the snapshot asks on every rebuild.
+  if (windowSeen?.claudePid !== pid) {
+    const start = procStartOf(pid);
+    windowSeen = { claudePid: pid, window: start ? { claudePid: pid, start } : null };
+  }
+  return windowSeen.window;
+}
+/** "Claude sees other windows on this machine", as it stands for this window; null = no window to key it by. */
+function seesNow(): { on: boolean; set: boolean } | null {
+  const w = myWindow();
+  if (!w) return null;
+  const choice = readSees(STATE_DIR, w);
+  return { on: seesLocal(choice, connectionKind), set: choice !== null };
+}
+// A folder's branch, read with git at most every 30 s per folder: the Sessions tab reads every local window.
+const branchSeen = new Map<string, { at: number; branch: string | null }>();
+function branchOf(cwd: string): string | null {
+  const hit = branchSeen.get(cwd);
+  if (hit && Date.now() - hit.at < 30_000) return hit.branch;
+  const branch = gitBranch(cwd);
+  branchSeen.set(cwd, { at: Date.now(), branch });
+  return branch;
+}
+/** This machine's windows joined to `sessionIds`; null = this Claude Code cannot list them. */
+function machineView(sessionIds: ReadonlySet<string>): LocalUi[] | null {
+  const rows = readLocal(STATE_DIR, sessionIds);
+  return rows && localUi(rows, readHidden(STATE_DIR), branchOf);
+}
+
 /** requireBridge() as an HTTP refusal: its text says why (not configured, not connected). */
 function uiGate(): void {
   const gate = requireBridge();
@@ -2201,8 +2255,9 @@ function onStatus(st: SessionStatus): void {
       sessionEverAuthenticated = true;
       authenticatedAt = Date.now();
       if (uiWatch.subscribers() > 0) void refreshWaiting();
-      // "connected" means an authenticated socket, not merely having won the local lock.
-      updateProcState(STATE_DIR, process.pid, "connected");
+      // "connected" means an authenticated socket, not merely having won the local lock. One patch with the
+      // grant: a reader never sees a connected record carrying the previous connection's grant (none: the key goes).
+      patchProc(STATE_DIR, process.pid, { state: "connected", grantId: myContextId || undefined });
       lastServerError = "";
       reconnectAttempt = 0;
       nextReconnectAt = null;
@@ -3850,6 +3905,7 @@ const holds = createHolds({
   },
   mySessionId: () => myContextId,
   myAgentId: () => agentId,
+  local: (ids) => localForModel(seesNow()?.on ?? false, () => machineView(ids), () => readHidden(STATE_DIR) !== null),
   resolveChannelId: async (ref) => {
     try {
       return (await resolveChannelRef(ref)).channelId;
@@ -4180,6 +4236,7 @@ function uiSnapshot() {
     staleSince: staleSince !== null ? localIso(staleSince) : null,
     modSocket: ctlMgr?.companionPath() ?? null,
     boot: SERVER_BOOT,
+    seesLocal: seesNow(),
   });
 }
 
@@ -5679,6 +5736,8 @@ function watchForClaudePid(): void {
 {
   // Leftover temp files of a move that died hold credential bytes: remove those of dead processes.
   sweepMigrationTemps(STATE_DIR, pidAlive);
+  // Switches of windows that are gone (1b-2).
+  sweepSees(STATE_DIR, procStartOf);
   const claudePid = myIdentity().claudePid;
   if (claudePid !== null) await startCtl(claudePid);
   else if (ANCESTRY_WORKS && CLAUDE_PID_LATE_MS > 0) watchForClaudePid();

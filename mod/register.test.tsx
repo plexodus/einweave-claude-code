@@ -33,6 +33,12 @@ const PANE = {
   props: { title: 'einweave', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
 } as const
 
+/**
+ * A pane wide enough that the tab row stays one row with a thread tab open (five fixed tabs since the Sessions tab,
+ * 1b-2): the thread tests count the window's rows from a one-row tab line.
+ */
+const WIDE = 72
+
 type Call = { tool: string; args: Record<string, unknown> }
 
 /**
@@ -1379,7 +1385,7 @@ test('a held thread tab, docked: Hand over opens the picker in place of the post
   const { clock } = engine(on, { polled: HELD, answer: c => (c.tool === 'ui_thread' ? text(JSON.stringify(THREAD_A)) : undefined) })
   await start($, clock)
   // Pinned rows 9 (see layout A): 14 rows leave the posts' window 5.
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, scroll: { offset: 0, bodyRows: 14 } } })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: WIDE, scroll: { offset: 0, bodyRows: 14 } } })
   await ui.press({ key: 'tab:held' })
   await ui.press({ key: `open:${T_OLD}` })
   await clock.settle()
@@ -1598,6 +1604,105 @@ test('the Session tab is the canvas\'s label / value grid, with Disconnect and S
   await ui.unmount()
 })
 
+// 1b-2 (board "Session view, local layer", option A): the Sessions tab reads `GET /machine` on the mod server.
+const SOCKET = '/tmp/ew/m1.sock'
+const machineBody = (hiddenBy: string | null) => ({
+  sessions: [
+    { id: 'me1', name: 'coordinator', online: true, kind: 'gateway', folder: 'bridge', branch: 'main', activity: { state: 'working', since: '2026-10-30T09:59:00.000Z' }, holds: { title: null, count: 7 }, me: true },
+    { id: 's2', name: 'keyboard', online: true, folder: 'turbo', branch: 'kb', activity: { state: 'needs_you', since: '2026-10-30T06:00:00.000Z' }, holds: { title: null, count: 1 } },
+    { id: 's3', name: 'far away', online: true, folder: 'bridge', activity: { state: 'idle', since: '2026-10-30T09:00:00.000Z' }, holds: { title: null, count: 0 } },
+    { id: 's4', name: 'closed one', online: false, holds: { title: null, count: 2 } },
+  ],
+  local: [
+    { key: 'c1', title: 'coordinator', folder: 'bridge', path: '/w/bridge', branch: null, kind: 'interactive', status: 'busy', einweave: 'session', sessionId: 'me1', detail: null, hiddenBy: null },
+    { key: 'c2', title: 'csp review', folder: 'vacanz.web', path: '/w/vacanz.web', branch: '4629-csp', kind: 'interactive', status: 'idle', einweave: 'local', sessionId: null, detail: null, hiddenBy },
+    { key: 'c3', title: 'aios', folder: 'aios', path: '/w/aios', branch: null, kind: 'interactive', status: 'idle', einweave: 'older', sessionId: null, detail: '0.57.1', hiddenBy: null },
+  ],
+})
+
+test('1b-2: the Sessions tab reads /machine on the mod server: sessions by what they do (▪ on this machine), then the windows einweave cannot reach; Hide posts /machine-hide and reads again', async ($, on) => {
+  let hidden: string | null = null
+  const hides: unknown[] = []
+  const reads: string[] = []
+  on('http.fetch', (_$, e) => {
+    if (e.url === 'http://einweave/machine') {
+      reads.push(String(e.init?.socketPath))
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(machineBody(hidden)) } }
+    }
+    if (e.url === 'http://einweave/machine-hide') {
+      const b = JSON.parse(String(e.init?.body))
+      hides.push(b)
+      hidden = b.hidden ? b.path : null
+    }
+    return { value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } }
+  })
+  const { calls, clock, toasts } = engine(on, { polled: { ...WAITING, modSocket: SOCKET, sessions: [{ id: 's2', online: true }, { id: 's3', online: true }, { id: 's4', online: false }] }, now: Date.parse('2026-10-30T10:00:00.000Z') })
+  await start($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: WIDE, scroll: { offset: 0, bodyRows: 60 } } })
+  // The tab counts every session of the agent before it is read: the snapshot's others and this one.
+  expect(await ui.find({ key: 'tab:sessions' })).toMatchObject({ props: { label: ' Sessions 4 ' } })
+  await ui.press({ key: 'tab:sessions' })
+  await clock.settle()
+  expect(reads).toEqual([SOCKET])
+  // No MCP tool reads it: what Claude sees of this machine goes through list_sessions and its switch.
+  expect(calls.filter(c => c.tool.startsWith('ui_') && c.tool !== 'ui_state')).toEqual([])
+  for (const h of ['Needs you 1', 'Working 1', 'Idle 1', 'Offline 1', 'Not on einweave 1', 'On einweave, not matched 1']) expect(await findRun(ui, h), h).toBeDefined()
+  // Needs you first, as the Hand over picker orders them; this window marked; ▪ only where a window here runs it.
+  const marks = (await ui.findAll({ type: 'Box' })).map(b => String(b.key)).filter(k => k.startsWith('rec:'))
+  expect(marks).toEqual(['rec:s:s2', 'rec:s:me1', 'rec:s:s3', 'rec:s:s4', 'rec:l:c2', 'rec:l:c3'])
+  expect(await findRun(ui, '▪ ')).toMatchObject({ props: { color: '#4cc3ad' } })
+  expect((await ui.findAll({ type: 'Text' })).filter((t: any) => t.text === '▪ ')).toHaveLength(1)
+  expect(await findRun(ui, ' (this window)')).toBeDefined()
+  expect(await ui.find({ key: 'rec:l:c2' })).toMatchObject({ text: expect.stringContaining('vacanz.web · 4629-csp · idle · not on einweave') })
+  expect(await ui.find({ key: 'rec:l:c3' })).toMatchObject({ text: expect.stringContaining('older plugin 0.57.1') })
+  // Hide: the folder, over the mod server (never a tool); read again, the row says so.
+  await ui.press({ key: 'hide:l:c2' })
+  await clock.settle()
+  expect(hides).toEqual([{ path: '/w/vacanz.web', hidden: true }])
+  expect(calls.filter(c => c.tool !== 'ui_state')).toEqual([])
+  expect(toasts.at(-1)).toBe('Windows in this folder are hidden from Claude on this machine.')
+  expect(reads).toHaveLength(2)
+  expect(await findRun(ui, ' · hidden from Claude')).toMatchObject({ props: { color: '#e8b04a' } })
+  // Show names the folder that hides the row (here a parent, /w), not the row's own: else it would change nothing.
+  // Red: post `l.path` → { path: '/w/vacanz.web' }.
+  hidden = '/w'
+  await ui.press({ key: 'tab:sessions' })
+  await clock.settle()
+  await ui.press({ key: 'hide:l:c2' })
+  await clock.settle()
+  expect(hides.at(-1)).toEqual({ path: '/w', hidden: false })
+  expect(toasts.at(-1)).toBe('Claude can see windows in /w again.')
+  await ui.unmount()
+})
+
+test('1b-2: no mod server: the Sessions tab says it needs one, and the Session tab has no Others switch', async ($, on) => {
+  on('http.fetch', () => {
+    throw new Error('no fetch without a socket')
+  })
+  const { clock } = engine(on, { polled: { ...WAITING, seesLocal: { on: false, set: false } } })
+  await start($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'tab:sessions' })
+  await clock.settle()
+  expect(await findRun(ui, /^This window has no mod server yet/)).toBeDefined()
+  await ui.press({ key: 'tab:session' })
+  expect(await ui.find({ key: 'row:others' })).toBeUndefined()
+  await ui.unmount()
+})
+
+// Red: drop the row → no row:others; read `set` the wrong way → the note says "set here".
+test('1b-2: the Session tab\'s Others switch: on by default for a gateway, and the note says what it lets Claude see', async ($, on) => {
+  on('http.fetch', () => ({ value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } }))
+  const { clock } = engine(on, { polled: { ...WAITING, modSocket: SOCKET, seesLocal: { on: true, set: false }, session: { ...WAITING.session, kind: 'gateway' } } })
+  await start($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, scroll: { offset: 0, bodyRows: 60 } } })
+  await ui.press({ key: 'tab:session' })
+  const sw = (await ui.findAll({ type: 'Select' })).find((n: any) => n.props?.key === 'others') as any
+  expect(sw?.props).toMatchObject({ value: 'on', options: [{ value: 'on', label: 'Claude sees other windows on this machine' }, { value: 'off', label: "Claude doesn't see other windows on this machine" }] })
+  expect(await findRun(ui, /^Others: default for a gateway: on\./)).toBeDefined()
+  await ui.unmount()
+})
+
 /** Board ThreadTab, layout A: a root, a long post, a reply this agent sent, and two new ones. */
 const LONG = Array.from({ length: 10 }, (_, i) => `line ${i + 1}`).join('\n')
 const THREAD_A = {
@@ -1686,7 +1791,7 @@ test('layout A: opens at the first new post (else the newest); the wheel moves i
   const { calls, clock } = engine(on, { polled: WAITING, answer: c => (c.tool === 'ui_thread' ? text(JSON.stringify(c.args.before_seq ? { ...THREAD_A, messages: [THREAD_A.messages[0], { sender: 'Kevin', content: 'older one', type: 'text', ts: null, seq: 10 }], has_older: true, older_count: 5 } : THREAD_A)) : undefined) })
   await start($, clock)
   // Pinned: name 1, gap 1, tabs 1, rule 1, thread header 3, key bar 2 = 9; a 13-row body leaves 4.
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, scroll: { offset: 0, bodyRows: 13 } } })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: WIDE, scroll: { offset: 0, bodyRows: 13 } } })
   await ui.press({ key: `open:${T_OLD}` })
   await clock.settle()
   // Rows: root 2, gap 2, s30 9, s31 3, s32 3, s33 3 = 22; s32's sender row is row 17: 22 - 4 - 17 up from the end.
@@ -1714,7 +1819,7 @@ test('layout A: opens at the first new post (else the newest); the wheel moves i
 test('layout A: × forgets the place: View opens the tab again where it lands, not where it was left', async ($, on) => {
   const { clock } = engine(on, { polled: WAITING, answer: c => (c.tool === 'ui_thread' ? text(JSON.stringify(THREAD_A)) : undefined) })
   await start($, clock)
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, scroll: { offset: 0, bodyRows: 13 } } })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: WIDE, scroll: { offset: 0, bodyRows: 13 } } })
   await ui.press({ key: `open:${T_OLD}` })
   await clock.settle()
   expect(await offOf(ui)).toBe(1)
@@ -1731,7 +1836,7 @@ test('layout A: × forgets the place: View opens the tab again where it lands, n
 test('layout A: "more" opens a capped post in place; inline (or on a desktop) the posts flow and the surface scrolls them', async ($, on) => {
   const { clock } = engine(on, { polled: WAITING, answer: c => (c.tool === 'ui_thread' ? text(JSON.stringify(THREAD_A)) : undefined) })
   await start($, clock)
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: WIDE } })
   await ui.press({ key: `open:${T_OLD}` })
   await clock.settle()
   await ui.press({ key: `more:${T_OLD}:s30` })
@@ -1740,14 +1845,14 @@ test('layout A: "more" opens a capped post in place; inline (or on a desktop) th
   await ui.unmount()
   // Inline the frame fits the tree: while everything fits it flows (no window, no spare rows); once it does not,
   // the same window as docked, the head and key bar pinned (one shell).
-  const inline = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, placement: 'inline', scroll: { offset: 0, bodyRows: 40 } } })
+  const inline = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: WIDE, placement: 'inline', scroll: { offset: 0, bodyRows: 40 } } })
   expect((await inline.find({ key: 'pane' }))?.props).not.toHaveProperty('height')
   expect((await inline.find({ key: `body:${T_OLD}` }))?.props).not.toHaveProperty('height')
   expect(await inline.find({ key: `ln:${T_OLD}:root:0` })).toBeDefined()
   await inline.unmount()
   // Inline the tree is exactly the frame: rows past it the engine draws as its own "n more" (live 2026-11-04),
   // so no spare rows there.
-  const short = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, placement: 'inline', scroll: { offset: 0, bodyRows: 14 } } })
+  const short = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: WIDE, placement: 'inline', scroll: { offset: 0, bodyRows: 14 } } })
   expect(await short.find({ key: 'pane' })).toMatchObject({ props: { height: 14 } })
   expect(await short.find({ key: 'spacer:end' })).toBeUndefined()
   expect(await short.find({ key: `body:${T_OLD}` })).toMatchObject({ props: { height: 14 - 9 } })
@@ -1755,7 +1860,7 @@ test('layout A: "more" opens a capped post in place; inline (or on a desktop) th
   await short.unmount()
   // Shorter than the pinned parts (9) and 3 rows of body: it flows, and the engine scrolls all of it, docked or not.
   for (const placement of ['inline', 'dock'] as const) {
-    const tiny = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, placement, scroll: { offset: 0, bodyRows: 11 } } })
+    const tiny = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: WIDE, placement, scroll: { offset: 0, bodyRows: 11 } } })
     expect((await tiny.find({ key: 'pane' }))?.props, placement).not.toHaveProperty('height')
     expect((await tiny.find({ key: `body:${T_OLD}` }))?.props, placement).not.toHaveProperty('height')
     expect(await tiny.find({ key: `keys:${T_OLD}` }), placement).toBeDefined()
@@ -1813,6 +1918,7 @@ test('every tab, docked, draws through the one shell: chrome and its head pinned
     ['tab:inbox', 'inbox', 4],
     ['tab:held', 'held', 2],
     ['tab:channels', 'channels', 2],
+    ['tab:sessions', 'sessions', 2],
     ['tab:session', 'session', 2],
   ]
   for (const [press, id, head] of tabs) {
@@ -1828,7 +1934,8 @@ test('every tab, docked, draws through the one shell: chrome and its head pinned
   await ui.press({ key: `open:ch:${CH_OPS}` })
   await clock.settle()
   expect(await shellOrder(ui, CH_OPS)).toEqual(['rule:tabs', 'rule:head', `body:${CH_OPS}`, 'rule:foot', `keys:${CH_OPS}`])
-  expect(await ui.find({ key: `body:${CH_OPS}` })).toMatchObject({ props: { height: rows - (4 + 2 + 1 + 2) } })
+  // One opened tab already wraps the five fixed ones at 58 cells (53 + 1 + #ops 7 = 61): the chrome takes 5.
+  expect(await ui.find({ key: `body:${CH_OPS}` })).toMatchObject({ props: { height: rows - (5 + 2 + 1 + 2) } })
   await ui.press({ key: 'tab:held' })
   await ui.press({ key: `open:${T_OLD}` })
   await clock.settle()
@@ -1836,8 +1943,7 @@ test('every tab, docked, draws through the one shell: chrome and its head pinned
   // A thread's #channel and its stamp keep their cells; the title gives way (live 2026-11-04: "#einweave-bac").
   expect(await ui.find({ key: 'head:thread:lead:0' })).toMatchObject({ props: { flexShrink: 0 } })
   expect(await ui.find({ key: 'head:thread:right' })).toMatchObject({ props: { flexShrink: 0 } })
-  // Two opened tabs wrap the tab row to two rows at 58 cells (Inbox 29, Held 1, Channels, Session, #ops ×,
-  // Older ask × = 63): the chrome takes 5, and the window one row less.
+  // Two opened tabs: still two rows at 58 cells (Older ask × 13 joins #ops on the second): the chrome takes 5.
   expect(await ui.find({ key: `body:${T_OLD}` })).toMatchObject({ props: { height: rows - (5 + 2 + 1 + 2) } })
   await ui.unmount()
 })
@@ -2032,17 +2138,17 @@ test('a new search starts its list at the top again; the thread tab\'s cue sits 
 test('free text wrapped in a narrow pane counts every row it takes: the window and its cue stay exact', async ($, on) => {
   const { clock } = engine(on, { answer: c => (c.tool === 'ui_channels' ? text(JSON.stringify(CHANNELS)) : undefined) })
   await start($, clock)
-  // 30 columns, 28 inside: the tabs wrap to 2 rows (chrome 5), head 2, rule, key bar 2 = 10 pinned; 14 rows leave 4.
+  // 30 columns, 28 inside: the five tabs wrap to 3 rows (chrome 6), head 2, rule, key bar 2 = 11 pinned; 14 rows leave 3.
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 30, scroll: { offset: 0, bodyRows: 14 } } })
   await ui.press({ key: 'tab:channels' })
   await clock.settle()
-  expect(await ui.find({ key: 'body:channels' })).toMatchObject({ props: { height: 4 } })
-  // Records 2 + 3 + 3 (a blank above each after the first), the outro wrapped to 2 rows + its blank = 11: 7 hidden.
-  expect(await findRun(ui, '↓ 7')).toBeDefined()
-  // At the end the outro shows, in its two rows, and the cue counts all 7 above.
+  expect(await ui.find({ key: 'body:channels' })).toMatchObject({ props: { height: 3 } })
+  // Records 2 + 3 + 3 (a blank above each after the first), the outro wrapped to 2 rows + its blank = 11: 8 hidden.
+  expect(await findRun(ui, '↓ 8')).toBeDefined()
+  // At the end the outro shows, in its two rows, and the cue counts all 8 above.
   await $.ui.scroll({ component: 'Pane', requestId: 'einweave', offset: 2, by: 100, bodyRows: 14, contentRows: 16, origin: { kind: 'person' } } as never)
   expect((await ui.findAll({ type: 'Box' })).filter(b => String(b.key).startsWith('prose:outro:'))).toHaveLength(2)
-  expect(await findRun(ui, '↑ 7')).toBeDefined()
+  expect(await findRun(ui, '↑ 8')).toBeDefined()
   await ui.unmount()
 })
 

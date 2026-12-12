@@ -67,6 +67,34 @@ export interface UiSnapshot {
   modSocket?: string | null
   /** The plugin server process; another one is a restarted server (RFC-038 D3). Absent from an older one. */
   boot?: string
+  /** 1b-2: "Claude sees other windows on this machine" for this window; null: no window to key it by. Absent before 0.60. */
+  seesLocal?: { on: boolean; set: boolean } | null
+}
+
+/** 1b-2: one Claude Code window on this machine, joined to its einweave session (local-sessions.ts LocalUi). */
+export interface UiLocal {
+  key: string
+  title: string | null
+  folder: string
+  path: string
+  branch: string | null
+  kind: 'interactive' | 'background'
+  status: string | null
+  einweave: 'session' | 'local' | 'older' | 'offline' | 'elsewhere'
+  sessionId: string | null
+  detail: string | null
+  /** The hidden folder this window is in (Show posts it); null = Claude may see it. */
+  hiddenBy: string | null
+}
+
+/** 1b-2: the Sessions tab's read (`GET /machine`): every session of the agent, this machine's windows. */
+export interface MachineView {
+  sessions: (UiSession & { me?: boolean; kind?: string | null })[]
+  /** Null: this Claude Code cannot list its windows. */
+  local: UiLocal[] | null
+  error: string | null
+  loading: boolean
+  at?: number
 }
 
 /** What the mod draws from: the last snapshot and how it arrived. */
@@ -286,6 +314,7 @@ declare module 'claude-code' {
       handed: Shaped<{ threadId: string; title: string; channel: string; place: string; at: number; until: number }>
       scrolls: Shaped<Record<string, PaneScroll>>
       search: Shaped<SearchState>
+      machine: Shaped<MachineView>
     }
   }
 }

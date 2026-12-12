@@ -42,6 +42,14 @@ export interface ProcInfo {
   /** `CLAUDE_PROJECT_DIR` — NEVER `process.cwd()`, which is the plugin root (D2). */
   cwd: string;
   state: ProcState;
+  /**
+   * The einweave session (grant) this process is on, patched on every `authenticated` (plan 2026-12-12
+   * Phase 1b [B2]): how a window on this machine is joined to its row on `/sessions`. Additive -- older
+   * builds never write it, so absent means "an older plugin", never "not on einweave"; no PROC_FORMAT bump
+   * (a bump hides the record from older builds). Stale once the socket drops: read it only while
+   * `state === "connected"`.
+   */
+  grantId?: string;
 }
 
 export interface ProcRecord extends ProcInfo {
@@ -123,7 +131,7 @@ export function updateProcState(stateDir: string, pid: number, state: ProcState)
  * is the only one whose `state` is current (every transition patches the file, not an in-memory copy),
  * so a late fact (the Claude pid, found after startup) must patch, never rewrite the whole record.
  */
-export function patchProc(stateDir: string, pid: number, fields: Partial<Pick<ProcInfo, "state" | "claudePid" | "tty">>): void {
+export function patchProc(stateDir: string, pid: number, fields: Partial<Pick<ProcInfo, "state" | "claudePid" | "tty" | "grantId">>): void {
   const target = procFile(stateDir, pid);
   try {
     const existing = JSON.parse(__io.readFileSync(target, "utf8"));

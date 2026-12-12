@@ -61,10 +61,16 @@ export interface ModRoutes {
   root(path: string): Promise<unknown>;
   /** RFC-039 D7: a `/rename` ran in this window (the args are not authoritative: the transcript is). */
   renameSeen(): Promise<unknown>;
+  /** 1b-2: the Sessions tab -- every session of the agent and this machine's windows, joined; the window's switch. */
+  machine(): Promise<unknown>;
+  /** 1b-2: a person sets "Claude sees other windows on this machine" for this window (null: back to the default). */
+  machineSees(on: boolean | null): Promise<unknown>;
+  /** 1b-2: a person hides a folder from every Claude on this machine, or shows it again. */
+  machineHide(path: string, hidden: boolean): Promise<unknown>;
 }
 
 /** POSTs, by route head. Everything else is a GET. */
-const POST_HEADS = new Set(["tool", "turn", "root", "rename-seen"]);
+const POST_HEADS = new Set(["tool", "turn", "root", "rename-seen", "machine-sees", "machine-hide"]);
 
 /** `/root`'s body: `{ path }`, absolute, one line, no NUL. Null = refuse it (400). Shared with the mod's sender. */
 export function parseRootPost(text: string): string | null {
@@ -171,6 +177,25 @@ export function modHandler(routes: ModRoutes): (req: Request) => Promise<Respons
           return json(200, await routes.root(path));
         }
         if (head === "rename-seen" && rest === undefined) return json(200, await routes.renameSeen());
+        if (head === "machine" && rest === undefined) return json(200, await routes.machine());
+        if ((head === "machine-sees" || head === "machine-hide") && rest === undefined) {
+          const text = await req.text();
+          if (text.length > MAX_BODY) return json(413, { error: "body too large" });
+          let body: Record<string, unknown> | null = null;
+          try {
+            const b = JSON.parse(text);
+            if (b && typeof b === "object" && !Array.isArray(b)) body = b;
+          } catch {}
+          if (head === "machine-sees") {
+            const on = body?.on;
+            if (on !== true && on !== false && on !== null) return json(400, { error: "body must be {\"on\": true | false | null}" });
+            return json(200, await routes.machineSees(on));
+          }
+          const path = body?.path;
+          if (typeof path !== "string" || !path.startsWith("/") || /[\0\n\r]/.test(path) || typeof body?.hidden !== "boolean")
+            return json(400, { error: "body must be {\"path\": an absolute path, \"hidden\": true | false}" });
+          return json(200, await routes.machineHide(path, body.hidden));
+        }
         if (head === "search" && rest === undefined) {
           const q = url.searchParams;
           const query = q.get("q") ?? "";

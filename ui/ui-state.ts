@@ -93,6 +93,11 @@ export interface UiState {
   modSocket: string | null;
   /** This server process: another one is a restarted server, which has none of the window's turn (RFC-038 D3). */
   boot?: string;
+  /**
+   * Plan 2026-12-12 Phase 1b (1b-2): the switch "Claude sees other windows on this machine" for this window -- `on`
+   * as it stands, `set` when a person chose it (else the kind decides). Null: no window to key it by (headless).
+   */
+  seesLocal?: { on: boolean; set: boolean } | null;
 }
 
 export interface UiInputs {
@@ -122,6 +127,7 @@ export interface UiInputs {
   staleSince: string | null;
   modSocket?: string | null;
   boot?: string;
+  seesLocal?: { on: boolean; set: boolean } | null;
 }
 
 /** Which window has the session, for a person to find it; the close code and the tool advice stay in `status`. */
@@ -152,6 +158,7 @@ export function buildUiState(i: UiInputs): UiState {
     staleSince: i.staleSince,
     modSocket: i.modSocket ?? null,
     ...(i.boot ? { boot: i.boot } : {}),
+    ...(i.seesLocal !== undefined ? { seesLocal: i.seesLocal } : {}),
   };
 }
 

@@ -3,7 +3,7 @@
  * (test/mod-model.test.ts): what a relay line means, which state the indicator shows, and what each
  * `/einweave` verb calls. mod/register.tsx only wires these to `$`.
  */
-import type { ChannelCounts, ChannelsView, ChannelThread, ChannelView, OpenTab, PaneTabs, SearchHit, SearchRefused, SearchSort, SearchState, ThreadMessage, PaneScroll, ThreadView, ThreadWork, UiHeld, UiSnapshot, UiWaitingItem, View } from '../types'
+import type { ChannelCounts, ChannelsView, MachineView, UiLocal, ChannelThread, ChannelView, OpenTab, PaneTabs, SearchHit, SearchRefused, SearchSort, SearchState, ThreadMessage, PaneScroll, ThreadView, ThreadWork, UiHeld, UiSnapshot, UiWaitingItem, View } from '../types'
 import { cellWidth, docLines, plainLines, type Line } from './text'
 import { senderHueIndex } from '../vendor/einweave-agent-sdk/core/index.js'
 
@@ -617,7 +617,7 @@ export function fold<T extends { old: boolean }>(rows: T[]): { recent: T[]; olde
 
 /** The record a pane element belongs to: `mark:<id>`, `open:<id>`, `take:<id>` ... → `<id>`; '' for any other element. */
 export function recordOf(element: string | undefined): string {
-  const m = element && /^(mark|open|take|new|release|join|handover|undo):(.+)$/.exec(element)
+  const m = element && /^(mark|open|take|new|release|join|handover|undo|hide):(.+)$/.exec(element)
   return m ? m[2]! : ''
 }
 
@@ -958,7 +958,7 @@ export function openTab(t: PaneTabs, kind: OpenTab['kind'], id: string, title: s
   return { tab: id, open: t.open.some(x => x.id === id) ? t.open : [...t.open, { kind, id, title }] }
 }
 
-const FIXED_TABS = ['inbox', 'held', 'channels', 'session']
+const FIXED_TABS = ['inbox', 'held', 'channels', 'sessions', 'session']
 
 /** The tab to draw: an opened tab that is gone from the list (closed meanwhile) falls back to the Inbox. */
 export function shownTab(t: PaneTabs): string {
@@ -1151,4 +1151,104 @@ export function searchText(raw: string, words: string): string {
 /** The command a second window starts with to take this thread there. */
 export function newSessionCommand(threadId: string): string {
   return `claude "/einweave:take ${threadId}"`
+}
+
+export const NO_MACHINE: MachineView = { sessions: [], local: null, error: null, loading: true }
+
+/** `GET /machine`'s JSON → the Sessions tab; anything else is an error to show. */
+export function machineView(text: string): MachineView {
+  try {
+    const o = JSON.parse(text) as { sessions?: MachineView['sessions']; local?: UiLocal[] | null }
+    if (!o || !Array.isArray(o.sessions)) throw new Error('no sessions')
+    return { sessions: o.sessions, local: Array.isArray(o.local) ? o.local : null, error: null, loading: false }
+  } catch {
+    return { ...NO_MACHINE, loading: false, error: text || 'the sessions read answered nothing' }
+  }
+}
+
+/** One row of the Sessions tab: a session of the agent, or a window on this machine. */
+export interface SessionsRow {
+  id: string
+  label: string
+  title: Seg[]
+  meta: Seg[]
+  dim: boolean
+  /** A window on this machine: its folder, and whether it is hidden from Claude (the row's Hide / Show). */
+  hide: { path: string; hidden: boolean } | null
+}
+
+export interface SessionsSection {
+  key: string
+  title: string
+  note: string
+  rows: SessionsRow[]
+}
+
+const LOCAL_WORDS: Record<Exclude<UiLocal['einweave'], 'session'>, string> = {
+  local: 'not on einweave',
+  older: 'older plugin',
+  offline: 'einweave not connected',
+  elsewhere: 'another agent or profile',
+}
+
+/**
+ * The Sessions tab (plan 2026-12-12 Phase 1b, 1b-2; board "Session view, local layer", option A): every session of
+ * the agent by what it is doing -- needs you, working, idle, offline, the way the Hand over picker orders them -- a
+ * ▪ on the ones running on this machine; then this machine's windows einweave cannot reach: not on einweave, and on
+ * einweave but not matched (an older plugin, not connected, another agent). Empty sections are left out.
+ */
+export function sessionsTab(m: MachineView, now: number): SessionsSection[] {
+  const here = new Set((m.local ?? []).filter(l => l.sessionId).map(l => l.sessionId!))
+  const since = (s: MachineView['sessions'][number]) => {
+    const t = s.activity ? Date.parse(s.activity.since) : NaN
+    return Number.isFinite(t) ? t : -Infinity
+  }
+  const group = (state: string | null) => (s: MachineView['sessions'][number]) => (state === null ? !s.online : s.online && (s.activity?.state ?? 'idle') === state)
+  const sessionRow = (s: MachineView['sessions'][number]): SessionsRow => {
+    const p = pickerRow(s, now)
+    const place = s.folder ? (s.branch && s.branch !== s.folder ? `${s.folder} · ${s.branch}` : s.folder) : null
+    const name = s.name || place || s.tag || 'a session'
+    const kind = s.kind && s.kind !== 'session' ? s.kind : null
+    const meta: Seg[] = [{ text: [place && place !== name ? place : null, kind].filter(Boolean).join(' · '), tone: 'dim' }]
+    if (s.online && p.state) meta.push(...(meta[0]!.text ? [{ text: ' · ', tone: 'dim' as const }] : []), p.state)
+    meta.push({ text: `${meta.some(x => x.text) ? ' · ' : ''}${p.holds}`, tone: 'dim' })
+    return {
+      id: `s:${s.id}`,
+      label: name,
+      title: [...(here.has(s.id) ? [{ text: '▪ ', tone: 'brand' as const }] : []), { text: name, weight: 'semibold' as const }, ...(s.me ? [{ text: ' (this window)', tone: 'dim' as const }] : [])],
+      meta: meta.filter(x => x.text),
+      dim: !s.online,
+      hide: null,
+    }
+  }
+  const byRecent = (a: MachineView['sessions'][number], b: MachineView['sessions'][number]) => since(b) - since(a)
+  const sections: SessionsSection[] = [
+    { key: 'needs', title: 'Needs you', note: '', state: 'needs_you' },
+    { key: 'working', title: 'Working', note: '', state: 'working' },
+    { key: 'idle', title: 'Idle', note: 'latest first', state: 'idle' },
+    { key: 'offline', title: 'Offline', note: 'parked or closed', state: null },
+  ].map(g => {
+    const rows = m.sessions.filter(group(g.state)).sort(byRecent).map(sessionRow)
+    return { key: g.key, title: `${g.title} ${rows.length}`, note: g.note, rows }
+  })
+  const localRow = (l: UiLocal): SessionsRow => {
+    const where = [l.folder, l.branch && l.branch !== l.folder ? l.branch : null].filter(Boolean).join(' · ')
+    const word = l.einweave === 'session' ? '' : LOCAL_WORDS[l.einweave]
+    const detail = l.einweave === 'older' && l.detail ? `${word} ${l.detail}` : l.detail ? `${word} (${l.detail})` : word
+    return {
+      id: `l:${l.key}`,
+      label: l.title || l.folder,
+      title: [{ text: l.title || l.folder, weight: 'semibold' }],
+      meta: [{ text: [where, l.kind === 'background' ? 'background' : null, l.status].filter(Boolean).join(' · '), tone: 'dim' }, { text: ` · ${l.hiddenBy ? 'hidden from Claude' : detail}`, tone: l.hiddenBy ? 'amber' : 'dim' }],
+      dim: !!l.hiddenBy,
+      // Show posts the folder that hides it (a parent's, for a subfolder or a worktree), else Show would change nothing.
+      hide: { path: l.hiddenBy ?? l.path, hidden: !!l.hiddenBy },
+    }
+  }
+  const local = m.local ?? []
+  sections.push(
+    { key: 'local', title: `Not on einweave ${local.filter(l => l.einweave === 'local').length}`, note: 'only this machine sees these', rows: local.filter(l => l.einweave === 'local').map(localRow) },
+    { key: 'unmatched', title: `On einweave, not matched ${local.filter(l => l.einweave !== 'local' && l.einweave !== 'session').length}`, note: 'update or connect to see them above', rows: local.filter(l => l.einweave !== 'local' && l.einweave !== 'session').map(localRow) },
+  )
+  return sections.filter(x => x.rows.length > 0)
 }

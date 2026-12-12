@@ -55,6 +55,15 @@ const ROUTES: ModRoutes = {
     seen.push("rename-seen");
     return { ok: true };
   },
+  machine: async () => ({ sessions: [], local: [] }),
+  machineSees: async (on) => {
+    seen.push(`sees ${on}`);
+    return { ok: true };
+  },
+  machineHide: async (path, hidden) => {
+    seen.push(`hide ${path} ${hidden}`);
+    return { ok: true };
+  },
 };
 
 function open(path: string, routes: ModRoutes = ROUTES): ModServer {
@@ -150,6 +159,28 @@ describe("mod server", () => {
     expect((await get(path, "/rename-seen", { method: "POST", body: "{}" })).status).toBe(400);
     expect((await get(path, "/rename-seen")).status).toBe(405);
     expect((await get(path, "/root/x", { method: "POST", body: JSON.stringify({ path: "/x" }) })).status).toBe(404);
+  });
+
+  // 1b-2: the person's switch and hide go over the mod server only (no MCP tool sets them). Red: drop a head from
+  // POST_HEADS → 405; loosen a body check → a bad body is 200.
+  test("1b-2: GET /machine; POST /machine-sees {on: true|false|null}; POST /machine-hide {path, hidden}; bad bodies 400", async () => {
+    const path = join(privateDir(), "m1.sock");
+    open(path);
+    expect(await (await get(path, "/machine")).json()).toEqual({ sessions: [], local: [] });
+    expect((await get(path, "/machine", { method: "POST" })).status).toBe(405);
+    for (const on of [true, false, null]) {
+      expect((await get(path, "/machine-sees", { method: "POST", body: JSON.stringify({ on }) })).status).toBe(200);
+      expect(seen.at(-1)).toBe(`sees ${on}`);
+    }
+    for (const body of ["", "{", "[]", "{}", JSON.stringify({ on: "yes" }), JSON.stringify({ on: 1 })]) {
+      expect((await get(path, "/machine-sees", { method: "POST", body })).status, body).toBe(400);
+    }
+    expect((await get(path, "/machine-sees")).status).toBe(405);
+    expect((await get(path, "/machine-hide", { method: "POST", body: JSON.stringify({ path: "/w/client", hidden: true }) })).status).toBe(200);
+    expect(seen.at(-1)).toBe("hide /w/client true");
+    for (const body of ["{}", JSON.stringify({ path: "/w/x" }), JSON.stringify({ path: "rel", hidden: true }), JSON.stringify({ path: "/a\nb", hidden: false }), JSON.stringify({ path: "/a", hidden: "no" })]) {
+      expect((await get(path, "/machine-hide", { method: "POST", body })).status, body).toBe(400);
+    }
   });
 
   test("a failing route answers { error } with its status (a plain throw is 500); the server stays up", async () => {

@@ -10,7 +10,7 @@
 import { atom, read, update } from 'claude-code'
 import type { ButtonProps, EngineInterface, Register, RenderElement } from 'claude-code'
 
-import type { ChannelView, OpenTab, PaneScroll, PaneTabs, ThreadView, UiSnapshot } from '../types'
+import type { ChannelView, MachineView, OpenTab, PaneScroll, PaneTabs, ThreadView, UiSnapshot } from '../types'
 import {
   applySnapshot, arrowTarget, bindKeys, channelMeta, paneChord, PANE_ACTION, PANE_CHORD, unbindKeys, claudeCodeTooOld, MIN_CLAUDE_CODE, channelRows, channelsView, channelView, closeTab, EMPTY_TABS, EMPTY_VIEW, searchText, focusTarget, fold, fromTool, holdBadge, inbox,
   indicator, needsBand, newestKey, newSessionCommand, NO_CHANNELS, OLDER_PAGE, olderCursor, openTab, PALETTE, parseCommand, parseLine, quietFor, recordOf, refreshed, scopeText, senderColor,
@@ -19,8 +19,11 @@ import {
   applySuggestion, fitSnippet, NO_SEARCH, oneLine, SEARCH_DEBOUNCE_MS, searchPlaceholder, SEARCH_FIELD, SEARCH_FILL, searchAnswer,
   type InboxRow, type SearchHit, type SearchState, type Seg, type Tone,
   heldRow,
+  machineView,
+  NO_MACHINE,
   pickerRows,
   refocusTarget,
+  sessionsTab,
 } from './model'
 import { deliveredEntryId } from '../delivery/tags'
 import { handBackChild, TurnLoops } from './turn-loops'
@@ -48,6 +51,8 @@ const tabs = atom({ plugin: 'einweave', key: 'tabs' } as const, EMPTY_TABS, { sh
 const threads = atom({ plugin: 'einweave', key: 'threads' } as const, {} as Record<string, ThreadView>, { shape: 'threads-1' })
 const channels = atom({ plugin: 'einweave', key: 'channels' } as const, NO_CHANNELS, { shape: 'channels-1' })
 const channel = atom({ plugin: 'einweave', key: 'channel' } as const, {} as Record<string, ChannelView>, { shape: 'channel-1' })
+/** 1b-2: the Sessions tab's read (`GET /machine`), loaded each time it is shown, as the Channels tab. */
+const machine = atom({ plugin: 'einweave', key: 'machine' } as const, NO_MACHINE as MachineView, { shape: 'machine-1' })
 /** Which record the keyboard is on (or was, when Escape handed the keyboard back): its mark, its title lit, its actions in the footer. */
 const focused = atom({ plugin: 'einweave', key: 'focused' } as const, '', { shape: 'focused-1' })
 /** Set as the pane opens or closes, so the band redraws; its Show / Hide reads the engine's own record. */
@@ -454,6 +459,50 @@ async function loadChannels($: EngineInterface): Promise<void> {
   await update($, channels, () => ({ ...got, at }))
 }
 
+/**
+ * Read the Sessions tab (1b-2): every session of the agent and this machine's windows, joined. Over the mod server
+ * only: no MCP tool reads it -- what Claude may see of this machine goes through `list_sessions` and its switch.
+ */
+async function loadMachine($: EngineInterface): Promise<void> {
+  await update($, machine, m => ({ ...m, loading: true }))
+  const socketPath = (await read($, view)).snap?.modSocket
+  let got: MachineView
+  if (!socketPath) got = { ...NO_MACHINE, loading: false, error: 'This window has no mod server yet: the Sessions tab needs it.' }
+  else {
+    try {
+      const r = await $.http.fetch('http://einweave/machine', { socketPath })
+      let error = ''
+      if (!r.ok) {
+        try {
+          error = String((JSON.parse(r.text) as { error?: unknown }).error ?? '')
+        } catch {}
+      }
+      got = r.ok ? machineView(r.text) : { ...NO_MACHINE, loading: false, error: error || `the sessions read failed (HTTP ${r.status})` }
+    } catch (err) {
+      got = { ...NO_MACHINE, loading: false, error: String(err).slice(0, 200) }
+    }
+  }
+  const at = await $.clock.now()
+  await update($, machine, () => ({ ...got, at }))
+}
+
+/** 1b-2: a person's switch or hide, over the mod server (never a tool: Claude cannot set what it sees). */
+async function machinePost($: EngineInterface, path: '/machine-sees' | '/machine-hide', body: object): Promise<string | null> {
+  const socketPath = (await read($, view)).snap?.modSocket
+  if (!socketPath) return 'No mod server in this window: not changed.'
+  try {
+    const r = await $.http.fetch(`http://einweave${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), socketPath })
+    if (r.ok) return null
+    try {
+      return String((JSON.parse(r.text) as { error?: unknown }).error ?? '') || `not changed (HTTP ${r.status})`
+    } catch {
+      return `not changed (HTTP ${r.status})`
+    }
+  } catch (err) {
+    return `not changed: ${String(err).slice(0, 120)}`
+  }
+}
+
 /** Read a channel tab with `ui_channel`: its threads and their holds, nothing marked. */
 async function loadChannel($: EngineInterface, id: string): Promise<void> {
   await update($, channel, m => ({ ...m, [id]: { ...(m[id] ?? NO_CHANNEL), loading: true } }))
@@ -563,7 +612,7 @@ type Press = Parameters<NonNullable<ButtonProps['onPress']>>[0]
 
 /** One action of a record: drawn on hover, and in the footer, on its hotkey, while the keyboard is on the record. */
 interface Act {
-  key: 'take' | 'new' | 'release' | 'join' | 'handover' | 'undo'
+  key: 'take' | 'new' | 'release' | 'join' | 'handover' | 'undo' | 'hide'
   label: string
   hotkey: string
   onPress: (press: Press) => void
@@ -1088,8 +1137,12 @@ export const register: Register = on => {
     const show = (to: string) => () => detach(setTabs($, x => ({ ...x, tab: to })))
     // Channels and channel tabs load each time they are shown: nothing pushes them.
     const showChannels = () => detach(setTabs($, x => ({ ...x, tab: 'channels' })).then(() => loadChannels($)))
+    const showSessions = () => detach(setTabs($, x => ({ ...x, tab: 'sessions' })).then(() => loadMachine($)))
+    // Every session of the agent: the snapshot's others and this one (the tab's own read may know more).
+    const sessionsLabel = `Sessions ${(s?.sessions?.length ?? 0) + 1}`
     const showOpen = (o: OpenTab) => () => detach(setTabs($, x => ({ ...x, tab: o.id })).then(() => (o.kind === 'channel' ? loadChannel($, o.id) : loadThread($, o.id))))
     const ch = await read($, channels)
+    const mv = await read($, machine)
     const st = await read($, search)
     // Every tab's window place, read with the rest of the state before anything is drawn.
     const places = await read($, scrolls)
@@ -1468,6 +1521,7 @@ export const register: Register = on => {
         {tabButton('tab:inbox', `Inbox ${connected ? total : 0}`, 'inbox', show('inbox'))}
         {tabButton('tab:held', `Held ${s.holds.length}`, 'held', show('held'))}
         {tabButton('tab:channels', 'Channels', 'channels', showChannels)}
+        {tabButton('tab:sessions', sessionsLabel, 'sessions', showSessions)}
         {tabButton('tab:session', 'Session', 'session', show('session'))}
         {t.open.map(o => {
           const label = tabLabel(o.title)
@@ -1790,7 +1844,7 @@ export const register: Register = on => {
     // The pane's chrome, the same on every tab: its header (the name, what is wrong and the way back, wrapping as
     // flex-wrap does; the detail under it while down), the gap, the tabs (wrapping) and their rule.
     const headerRows = headRowsOf + detailLines.length
-    const tabsW = gated ? [tabWidth('Session', false)] : [`Inbox ${connected ? total : 0}`, `Held ${s.holds.length}`, 'Channels', 'Session'].map(l => tabWidth(l, false))
+    const tabsW = gated ? [tabWidth('Session', false)] : [`Inbox ${connected ? total : 0}`, `Held ${s.holds.length}`, 'Channels', sessionsLabel, 'Session'].map(l => tabWidth(l, false))
     const openW = gated ? [] : t.open.map(o => tabWidth(tabLabel(o.title), true))
     const chromeRows = headerRows + 1 + tabRows([...tabsW, ...openW], width) + 1
 
@@ -1929,6 +1983,43 @@ export const register: Register = on => {
         keys: null,
         anchor: 'top',
       }
+    } else if (tab === 'sessions') {
+      // 1b-2 (board "Session view, local layer", option A): every session of the agent, this machine's windows.
+      const who = s.session.agent ? `@${s.session.agent}` : 'this agent'
+      const sections = sessionsTab(mv, now)
+      const n = mv.sessions.length
+      const hideAct = (path: string, hidden: boolean): Act => ({
+        key: 'hide',
+        label: hidden ? 'Show to Claude' : 'Hide from Claude',
+        hotkey: 'x',
+        onPress: () =>
+          detach(
+            machinePost($, '/machine-hide', { path, hidden: !hidden }).then(async err => {
+              $.ui.toast(err ?? (hidden ? `Claude can see windows in ${path} again.` : 'Windows in this folder are hidden from Claude on this machine.'))
+              if (!err) await loadMachine($)
+            }),
+          ),
+      })
+      frame = {
+        id: 'sessions',
+        head: [
+          titleRow('head:sessions', { title: <Text key="t" weight="bold" wrap="truncate-end">{mv.loading && !n ? 'Sessions' : `Sessions ${n}`}</Text>, right: updated('stamp', mv.at) }),
+          headLine(
+            'head:sessions:line',
+            mv.loading && !n ? 'Loading…' : mv.local === null ? `${who} · every session · this Claude Code can't list its windows` : `${who} · every session · ▪ on this machine`,
+            { dimColor: true },
+          ),
+        ],
+        blocks: spaced([
+          ...(mv.error ? [prose('error', mv.error, 'red')] : []),
+          ...sections.flatMap(sec => [
+            section(`sec:${sec.key}`, sec.title, sec.note),
+            ...sec.rows.map(r => recordBlock({ id: r.id, label: r.label, title: r.title, dim: r.dim, onOpen: () => {}, meta: r.meta, acts: r.hide ? [hideAct(r.hide.path, r.hide.hidden)] : [] })),
+          ]),
+        ]),
+        keys: null,
+        anchor: 'top',
+      }
     } else if (tab === 'session') {
       const sess = s.session
       // Board Main: a label / value grid, the labels dim; each one row.
@@ -1971,6 +2062,25 @@ export const register: Register = on => {
           : sess.scope
             ? row('scope', 'Scope', <Text>{scopeText(sess.scope)}</Text>)
             : null,
+        // 1b-2: a person's switch (the mod server only): what list_sessions tells Claude about this machine.
+        s.seesLocal && Select && s.modSocket
+          ? row(
+              'others',
+              'Others',
+              <Select
+                key="others"
+                value={s.seesLocal.on ? 'on' : 'off'}
+                options={[
+                  { value: 'on', label: 'Claude sees other windows on this machine' },
+                  { value: 'off', label: "Claude doesn't see other windows on this machine" },
+                ]}
+                onSelect={(to: string) => {
+                  if ((to === 'on') === s.seesLocal!.on) return
+                  detach(machinePost($, '/machine-sees', { on: to === 'on' }).then(err => $.ui.toast(err ?? (to === 'on' ? 'Claude sees the other windows on this machine.' : "Claude doesn't see the other windows on this machine."))))
+                }}
+              />,
+            )
+          : null,
         row(
           'plugin',
           'Plugin',
@@ -1989,7 +2099,7 @@ export const register: Register = on => {
             key: 'grid',
             rows: grid.length,
             stop: true,
-            focus: ['label', 'scope'],
+            focus: ['label', 'scope', 'others'],
             draw: () => (
               <Box key="grid" flexDirection="column" flexShrink={0}>
                 {grid}
@@ -1998,6 +2108,15 @@ export const register: Register = on => {
           },
           // Said once here, not on every thread tab (Jörgen 2026-11-01).
           prose('note', 'Thread tabs are read-only and cost no tokens. new stays new until it reaches Claude.'),
+          // 1b-2: what the switch means, beside it. The default follows the kind until a person sets it.
+          ...(s.seesLocal && s.modSocket
+            ? [
+                prose(
+                  'others-note',
+                  `Others: ${s.seesLocal.set ? 'set here' : `default for a ${sess.kind === 'gateway' ? 'gateway: on' : 'session: off'}`}. When on, list_sessions also lists this machine's windows einweave can't reach. Claude can then mention them in a thread or a note, which the server and the agent's managers can read. Hide a folder in the Sessions tab to leave it out of what einweave tells Claude.`,
+                ),
+              ]
+            : []),
           {
             ...one(
               'session-acts',
