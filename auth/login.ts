@@ -107,7 +107,10 @@ export function describeCredential(e: unknown, clientVersion: string): string {
     case "not_enrolled":
       return "signed out of einweave — run /einweave:login";
     case "installation_gone":
-      return goneMessage(e.reason ?? "installation_unknown");
+      // The SDK sets a gone reason on this code (its `reason` also carries suspended ones, for `suspended`).
+      return goneMessage((e.reason as InstallationGoneReason | undefined) ?? "installation_unknown");
+    case "suspended":
+      return suspendedMessage(e.reason);
     case "clock":
       return "einweave refused this machine's signature (assertion_invalid) even after correcting for clock skew — check the system clock, then /einweave:connect";
     case "session_revoked":
@@ -168,6 +171,8 @@ export function waitFor(e: unknown): null | "files" | "stop-lift" {
     case "session_revoked":
     case "network":
     case "rate_limited":
+    // BD-18: never terminal — the Session retries after Retry-After and comes back by itself on a restore.
+    case "suspended":
     case "aborted":
     case "declined":
       return null;
@@ -810,6 +815,15 @@ function stillEnrolled(labels: string[]): string {
 }
 
 /** What the person is told when Bridge says this installation is gone for good (§3.3, §5.4). */
+/**
+ * BD-18: the machine stays signed in while its workspace is archived (or the agent suspended) — nothing to do but
+ * wait for a restore, or retry at once.
+ */
+export function suspendedMessage(reason: string | undefined): string {
+  const what = reason === "agent_suspended" ? "this agent is suspended in einweave" : "this agent's einweave workspace is archived";
+  return `${what} — this window stays signed in and reconnects by itself once it is restored; /einweave:connect to retry now`;
+}
+
 function goneMessage(reason: InstallationGoneReason): string {
   switch (reason) {
     case "installation_locked":

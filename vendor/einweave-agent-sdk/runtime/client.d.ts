@@ -80,6 +80,7 @@ export type RevokeSessionResult = "ended" | "kept" | "not_enrolled" | "installat
  * nothing is sent, and the next read sees the new one.
  * `installation_gone`: revoked, expired, locked, unknown or its agent deactivated — the host drops what it cached;
  * the store is left as it is (a read writes nothing; the next mint meets the same refusal and clears it).
+ * `suspended` (BD-18): refused for now (the workspace is archived), the key kept — the host keeps what it cached.
  * `unsupported`: the server does not offer the read.
  */
 export type ReadNamingResult = {
@@ -88,7 +89,7 @@ export type ReadNamingResult = {
     naming: SessionNaming;
 } | {
     ok: false;
-    reason: "not_enrolled" | "installation_gone" | "unsupported";
+    reason: "not_enrolled" | "installation_gone" | "suspended" | "unsupported";
 };
 export interface RevokeSessionOptions {
     /**
@@ -119,6 +120,11 @@ export declare class AgentClient {
     private reconnectNext;
     /** §3.3 429: no mint before this instant. */
     private mintNotBefore;
+    /** BD-18: the last `suspended` refusal and when it may be asked again (its Retry-After). Until then a mint
+     * answers it locally — the ticker and every `current()` stay off the network. A deadline: past it, the next
+     * mint asks the server. Cleared early by `requestSessionReconnect()` and an enrolment (a logout leaves no
+     * installation to mint for; the enrolment after it clears it). */
+    private suspended;
     private resourceNonce;
     /** A stop-class refusal (§3.3 P5) — nothing mints while it stands; cleared by `requestSessionReconnect()`
      * or a fresh enrolment/logout, mirroring the plugin's `stopped` gate. */

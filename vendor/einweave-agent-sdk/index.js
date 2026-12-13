@@ -34,7 +34,7 @@ import {
   tellsLoss,
   userAgent,
   wsHtu
-} from "./index-ejxj95zb.js";
+} from "./index-ypxnkfww.js";
 
 // src/runtime/runtime.ts
 function unref(handle) {
@@ -789,16 +789,16 @@ class Session {
       return;
     }
     const code = isAgentClientError(err) ? err.code : undefined;
-    if (code === "rate_limited" || code === "not_enrolled") {
+    if (code === "rate_limited" || code === "suspended" || code === "not_enrolled") {
       this.lastClose = { cls: "credential" };
-      const minDelayMs = code === "rate_limited" && isAgentClientError(err) && typeof err.retryAfterS === "number" ? Math.max(0, err.retryAfterS) * 1000 : 0;
-      this.scheduleReconnect(false, minDelayMs);
+      const minDelayMs = code !== "not_enrolled" && isAgentClientError(err) && typeof err.retryAfterS === "number" ? Math.max(0, err.retryAfterS) * 1000 : 0;
+      this.scheduleReconnect(false, minDelayMs, err);
       return;
     }
     this.lastClose = { cls: "transient" };
     this.scheduleReconnect();
   }
-  scheduleReconnect(immediate = false, minDelayMs = 0) {
+  scheduleReconnect(immediate = false, minDelayMs = 0, credential) {
     if (this.draining || this.stopped)
       return;
     if (this.reconnectTimer)
@@ -810,7 +810,7 @@ class Session {
       return;
     if (minDelayMs > delayMs)
       delayMs = minDelayMs;
-    this.emitStatus({ kind: "reconnecting", attempt: this.reconnectAttempt, delayMs, cls: this.lastClose.cls });
+    this.emitStatus({ kind: "reconnecting", attempt: this.reconnectAttempt, delayMs, cls: this.lastClose.cls, ...credential ? { credential } : {} });
     this.reconnectTimer = this.rt.timer.setTimeout(() => {
       this.reconnectTimer = null;
       this.connectOrStandby();
@@ -1278,7 +1278,7 @@ function withDetails(base, details) {
 }
 
 // src/runtime/sdk-version.generated.ts
-var SDK_VERSION = "0.53.0";
+var SDK_VERSION = "0.55.0";
 
 // src/runtime/api.ts
 var HTTP_TIMEOUT_MS = 20000;
@@ -1428,7 +1428,8 @@ function createApi(rt, client) {
       receipts: (ids) => req("GET", `/api/messages/receipts?ids=${ids.map(encodeURIComponent).join(",")}`)
     },
     threads: {
-      list: (p) => req("GET", `/api/threads${qs({ channel: p.channel, q: p.query })}`),
+      list: (p) => req("GET", `/api/threads${qs({ channel: p.channel })}`),
+      similar: (p) => req("GET", `/api/threads${qs({ channel: p.channel, similar: p.title })}`),
       keys: (p) => req("GET", `/api/threads/keys${qs({ workspace: p.workspace, keys: p.keys.join(",") })}`),
       resolveRef: async (input, workspace) => {
         const ws = workspace ?? await req("GET", "/api/me/workspace");
@@ -1478,28 +1479,7 @@ function createApi(rt, client) {
       children: (threadId) => req("GET", `/api/threads/${encodeURIComponent(threadId)}/children`)
     },
     work: {
-      list: (p = {}) => {
-        const list = (v) => Array.isArray(v) ? v.join(",") : v;
-        return req("GET", `/api/threads${qs({
-          scope: "work",
-          channel: p.channel,
-          q: p.query,
-          kind: list(p.kind),
-          status: list(p.status),
-          assignee: p.assignee,
-          label: p.label,
-          parent: p.parent,
-          severity: list(p.severity),
-          dueBefore: p.dueBefore,
-          resolvedIn: p.resolvedIn,
-          withoutReview: p.withoutReview ? "true" : undefined,
-          attention: list(p.attention),
-          updatedAfter: p.updatedAfter,
-          sort: p.sort,
-          limit: p.limit,
-          cursor: p.cursor
-        })}`);
-      },
+      list: (p = {}) => req("GET", `/api/threads${qs({ scope: "work", channel: p.channel, q: p.q, sort: p.sort, limit: p.limit, cursor: p.cursor })}`),
       schema: (p = {}) => req("GET", `/api/work-schema${qs({ channel: p.channel })}`)
     },
     agents: {
@@ -1575,6 +1555,7 @@ async function pollDeviceCode(rt, poll, auth, opts = {}) {
         case "aborted":
           return { ok: false, error: "cancelled" };
         case "installation_gone":
+        case "suspended":
         case "clock":
         case "session_revoked":
         case "session_limit":
@@ -1612,6 +1593,7 @@ function readRefused(e, a) {
     case "new_proof":
       return new AgentClientError({ code: "network", message: e instanceof Error ? e.message : String(e), cause: e });
     case "installation_gone":
+    case "suspended":
     case "refused":
     case "session_revoked":
     case "session_limit":
@@ -1636,6 +1618,7 @@ class AgentClient {
   sessionBlocked = false;
   reconnectNext = false;
   mintNotBefore = 0;
+  suspended = null;
   resourceNonce;
   stopped = null;
   rotateOnNextMint = false;
@@ -1725,6 +1708,7 @@ class AgentClient {
   }
   requestSessionReconnect() {
     this.stopped = null;
+    this.suspended = null;
     if (this.sessionBlocked)
       this.reconnectNext = true;
   }
@@ -1771,6 +1755,11 @@ class AgentClient {
     const waitS = Math.ceil((this.mintNotBefore - this.rt.clock.now()) / 1000);
     if (waitS > 0)
       throw new AgentClientError({ code: "rate_limited", retryAfterS: waitS, message: `rate-limited — retry in ${waitS}s` });
+    if (this.suspended) {
+      const leftS = Math.ceil((this.suspended.until - this.rt.clock.now()) / 1000);
+      if (leftS > 0)
+        throw new AgentClientError({ code: "suspended", reason: this.suspended.reason, retryAfterS: leftS, message: `${this.suspended.reason} — retry in ${leftS}s` });
+    }
     return this.opts.store.withLock((signal) => this.mintInside(signal), this.lockOpts());
   }
   async mintInside(signal) {
@@ -1844,6 +1833,9 @@ class AgentClient {
       case "installation_gone":
         await this.opts.store.clear();
         return new AgentClientError({ code: "installation_gone", reason: a.reason, cause: e });
+      case "suspended":
+        this.suspended = { reason: a.reason, until: this.rt.clock.now() + a.retryAfterS * 1000 };
+        return new AgentClientError({ code: "suspended", reason: a.reason, retryAfterS: a.retryAfterS, cause: e });
       case "clock":
         return new AgentClientError({ code: "clock", cause: e });
       case "session_revoked":
@@ -2083,6 +2075,7 @@ class AgentClient {
     }
     this.access = null;
     this.stopped = null;
+    this.suspended = null;
     this.sessionBlocked = false;
     this.reconnectNext = false;
     this.mintNotBefore = 0;
@@ -2183,6 +2176,8 @@ class AgentClient {
         return { ok: true, installationId: record.installation.installationId, naming };
       } catch (e) {
         const a = classifyTokenError(e);
+        if (a.kind === "suspended")
+          return { ok: false, reason: "suspended" };
         if (a.kind !== "installation_gone")
           throw readRefused(e, a);
         if (!switched) {

@@ -12,8 +12,10 @@
  * `classifyTokenError` and wraps the result here without inventing a second
  * table that could drift from the first.
  */
-import type { InstallationGoneReason } from "../core";
-export type AgentClientErrorCode = "not_enrolled" | "installation_gone" | "clock" | "session_revoked" | "session_limit" | "corrupt_state" | "update_required" | "rate_limited" | "too_old" | "refused" | "network" | "aborted"
+import type { InstallationGoneReason, SuspendedReason } from "../core";
+export type AgentClientErrorCode = "not_enrolled" | "installation_gone"
+/** BD-18: refused for now, key kept (the workspace is archived) — no mint before `retryAfterS`; never terminal. */
+ | "suspended" | "clock" | "session_revoked" | "session_limit" | "corrupt_state" | "update_required" | "rate_limited" | "too_old" | "refused" | "network" | "aborted"
 /** The person declined binding this machine to the approved agent (device flow `confirm`). */
  | "declined"
 /** The store's installation was enrolled against a DIFFERENT server than this client's
@@ -26,9 +28,9 @@ export interface AgentClientErrorInit {
     code: AgentClientErrorCode;
     message?: string;
     cause?: unknown;
-    /** `installation_gone` only — RFC-016 §3.3/§5.4's reason table. */
-    reason?: InstallationGoneReason;
-    /** `rate_limited` only — seconds, already clamped positive (`token-errors.ts`'s `retryAfter`). */
+    /** `installation_gone` / `suspended` — the protocol's refusal token (`AUTH_REFUSALS`). */
+    reason?: InstallationGoneReason | SuspendedReason;
+    /** `rate_limited` / `suspended` — seconds, already clamped positive (`token-errors.ts`'s `retryAfter`). */
     retryAfterS?: number;
     /** `too_old` only, when the server's description named one (`>= x.y.z`) — data, not a sentence. */
     minimum?: string;
@@ -41,7 +43,7 @@ export interface AgentClientErrorInit {
 export declare class AgentClientError extends Error {
     readonly name = "AgentClientError";
     readonly code: AgentClientErrorCode;
-    readonly reason?: InstallationGoneReason;
+    readonly reason?: InstallationGoneReason | SuspendedReason;
     readonly retryAfterS?: number;
     readonly minimum?: string;
     readonly installedApiUrl?: string;

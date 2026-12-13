@@ -54,13 +54,18 @@ function startStub() {
   const sockets = new Set<any>();
   const acks: { ids: string[]; how: string }[] = [];
   const calls: string[] = [];
-  const state = { owed: [] as Owed[], status: 200, delayMs: 0, agentId: "bellman", authDelayMs: 0, channels: [{ id: CHANNEL_ID, name: "general" }] as { id: string; name: string }[], channelsStatus: 200 };
+  const state = { owed: [] as Owed[], status: 200, delayMs: 0, agentId: "bellman", authDelayMs: 0, channels: [{ id: CHANNEL_ID, name: "general" }] as { id: string; name: string }[], channelsStatus: 200, archived: false, mints: 0 };
   const agentAuth = createAgentAuthRoutes();
   agentAuth.addEnrolmentKey(ENROLMENT_KEY);
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     async fetch(req, srv) {
+      // BD-18: while "archived", every session mint is refused the way the server refuses it (the key stays valid).
+      if (new URL(req.url).pathname === "/api/agent-auth/token" && /client_credentials/.test(await req.clone().text())) {
+        state.mints++;
+        if (state.archived) return Response.json({ error: "invalid_client", error_description: "workspace_archived" }, { status: 401, headers: { "retry-after": "2" } });
+      }
       const auth = await agentAuth.handle(req);
       if (auth) return auth;
       const url = new URL(req.url);
@@ -114,7 +119,7 @@ function startStub() {
     calls,
     state,
     connected: () => sockets.size > 0,
-    dropSockets: () => { for (const ws of [...sockets]) ws.close(1011, "test drop"); },
+    dropSockets: (code = 1011, reason = "test drop") => { for (const ws of [...sockets]) ws.close(code, reason); },
     /** The server pushes an owed entry as a live frame. */
     push(e: Owed) {
       for (const ws of sockets) ws.send(JSON.stringify({ v: 2, type: e.kind, seq: ++seq, payload: e.payload }));
@@ -346,6 +351,25 @@ describe("read_deliveries", () => {
     await waitFor(() => stub.acks.length > 0, 10_000, "the held ack to be flushed once authenticated");
     expect(stub.acks).toEqual([{ ids: [id(1)], how: "model" }]); // same agent: delivered
   }, 40_000);
+
+  test("BD-18: an archived workspace — the window says so ONCE (not per retry), stays signed in, and reconnects by itself once restored", async () => {
+    stub.state.archived = true;
+    await boot(true, { __noWait: "1", EINWEAVE_TEST_BACKOFF_SCALE: "0.02" });
+    const notices = () =>
+      lines().filter((m) => m.method === "notifications/claude/channel" && /workspace is archived/.test(String(m.params?.content ?? "")));
+    await waitFor(() => notices().length > 0, 15_000, "the archived notice");
+    expect(String(notices()[0].params.content)).toContain("reconnects by itself once it is restored; /einweave:connect to retry now");
+    await waitFor(() => stub.state.mints >= 3, 20_000, "two more refused mints (the window retries on its own)");
+    expect(notices().length, "said once per episode, not per retry").toBe(1);
+    expect(stub.connected()).toBe(false);
+    stub.state.archived = false; // restored
+    await waitFor(() => stub.connected(), 20_000, "the reconnect after the restore");
+    expect(notices().length).toBe(1);
+    // A second archive is a new episode: said again (the authenticate in between ended the first).
+    stub.state.archived = true;
+    stub.dropSockets(4001, "invalid token"); // the token died with the archive: the window mints again
+    await waitFor(() => notices().length === 2, 20_000, "the second episode's notice");
+  }, 60_000);
 
   test("M2: read_deliveries refuses while RECONNECTING — it would return the same page forever", async () => {
     stub.state.owed = [message(1)];

@@ -85,7 +85,8 @@ describe("credential errors in this plugin's words", () => {
     expect(waitFor(e("installation_gone"))).toBe("files");
     expect(waitFor(e("server_mismatch"))).toBe("files");
     for (const c of ["refused", "session_limit", "too_old", "corrupt_state", "update_required", "clock"] as const) expect(waitFor(e(c))).toBe("stop-lift");
-    for (const c of ["session_revoked", "network", "rate_limited", "aborted", "declined"] as const) expect(waitFor(e(c))).toBeNull();
+    // `suspended` (BD-18): never a stop — the Session retries after Retry-After and comes back on a restore.
+    for (const c of ["session_revoked", "network", "rate_limited", "suspended", "aborted", "declined"] as const) expect(waitFor(e(c))).toBeNull();
     expect(waitFor(new Error("not ours"))).toBeNull();
   });
 
@@ -96,6 +97,11 @@ describe("credential errors in this plugin's words", () => {
     );
     expect(describeCredential(new AgentClientError({ code: "refused", message: "this einweave server does not support key credentials (RFC-016)" }), "1.0.0")).toMatch(/must be upgraded/);
     expect(describeCredential(new AgentClientError({ code: "clock" }), "1.0.0")).toMatch(/check the system clock/);
+    // BD-18: an archive keeps the machine signed in — the person is told it waits, and how to retry now; never "log in".
+    const archived = describeCredential(new AgentClientError({ code: "suspended", reason: "workspace_archived", retryAfterS: 300 }), "1.0.0");
+    expect(archived).toBe("this agent's einweave workspace is archived — this window stays signed in and reconnects by itself once it is restored; /einweave:connect to retry now");
+    expect(describeCredential(new AgentClientError({ code: "suspended", reason: "agent_suspended" }), "1.0.0")).toStartWith("this agent is suspended in einweave");
+    expect(archived).not.toMatch(/login/);
   });
 });
 

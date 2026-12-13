@@ -109,11 +109,15 @@ export type SessionStatus = {
     code?: number;
     reason?: string;
     cls: CloseClass;
-} | {
+}
+/** `credential`: the refusal that is being waited out (a `rate_limited`, `suspended` or `not_enrolled` mint) —
+ * a host names it (BD-18: "workspace archived — reconnects by itself once restored"). */
+ | {
     kind: "reconnecting";
     attempt: number;
     delayMs: number;
     cls: CloseClass;
+    credential?: AgentClientError;
 } | {
     kind: "standby";
     holder?: LockHolderInfo;
