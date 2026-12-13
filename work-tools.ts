@@ -15,6 +15,7 @@
 
 import { principalLabel } from "./vendor/einweave-agent-sdk/core/index.js";
 import { resolveOptionalThreadArg, resolveThreadArg, THREAD_REF_DOC, type ResolveRef } from "./thread-ref";
+import { stripControlChars } from "./control-chars";
 
 export type ApiCall = (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any; text: string }>;
 
@@ -333,27 +334,20 @@ export const WORK_TOOLS = [
   {
     name: "list_items",
     description:
-      "List work items across the channels this agent reads — open ones by default. assignee: me lists your work. query searches titles. parent lists an item's sub-items. " +
-      "Page with cursor: next. Rows are compact; read_thread(thread_id) shows an item in full.",
+      "List work items across the channels this agent reads, in the search language (the same as `search`). Filters alone list; " +
+      "words also match titles. Every item matches by default, resolved ones too — open only is status:open. " +
+      "Keys: kind:task|bug|feature|request · status:open|resolved|todo|in_progress|in_review|… · assignee:me|none|@handle · in:#channel · " +
+      "label:name · severity:critical|major|minor · parent:BD-12 (sub-items) · attention:not_picked_up|quiet|stuck|any · " +
+      "due:<YYYY-MM-DD · updated:>YYYY-MM-DD · resolved-in:component[@version] · no:assignee|review|due · is:unread. " +
+      "A comma means any of (kind:bug,task); label:a label:b means both. Examples: `status:open assignee:me`, `kind:bug status:open label:flake`. " +
+      "The answer's `query` says how it was read. Page with cursor: next. Rows are compact; read_thread(thread_id) shows an item in full.",
     inputSchema: {
       type: "object",
       properties: {
-        kind: { type: "string", description: "task | bug | feature | request (comma list)." },
-        status: { type: "string", description: "Comma list (default: the open side: triage, todo, in_progress, needs_input, in_review); resolved for closed ones." },
-        assignee: { type: "string", description: "me | none | a handle | an id." },
-        channel: { type: "string", description: "One channel (id or name)." },
-        parent: { type: "string", description: `A parent item: ${THREAD_REF_DOC}.` },
-        label: { type: "string" },
-        severity: { type: "string", description: "Bugs: comma list." },
-        due_before: { type: "string", description: "YYYY-MM-DD." },
-        resolved_in: { type: "string", description: "component[@version]." },
-        without_review: { type: "boolean" },
-        attention: { type: "string", description: "not_picked_up | quiet | stuck (comma list)." },
-        query: { type: "string", description: "Search titles." },
+        query: { type: "string", description: "Filters and words, as above. Empty: every work item." },
         sort: { type: "string", enum: ["updated", "created", "due", "severity"] },
-        updated_after: { type: "string", description: "ISO timestamp." },
         limit: { type: "number", minimum: 1, maximum: 50 },
-        cursor: { type: "string", description: "The `next` of the previous page." },
+        cursor: { type: "string", description: "The `next` of the previous page, with the same query." },
       },
     },
   },
@@ -542,24 +536,13 @@ export async function callWorkTool(name: string, args: Args, deps: WorkDeps, tou
     }
 
     case "list_items": {
+      // RFC-031: one query, read by the server exactly as `search` reads it (no hidden open-only default).
       const p = new URLSearchParams({ scope: "work" });
       const set = (k: string, v: unknown) => {
         if (v === undefined || v === null || v === "") return;
-        p.set(k, Array.isArray(v) ? v.join(",") : String(v));
+        p.set(k, String(v));
       };
-      set("channel", args.channel);
-      set("q", args.query);
-      set("kind", args.kind);
-      set("status", args.status);
-      set("assignee", args.assignee);
-      set("label", args.label);
-      set("parent", await resolveOptionalThreadArg(args.parent, "parent", deps.resolveThread));
-      set("severity", args.severity);
-      set("dueBefore", args.due_before);
-      set("resolvedIn", args.resolved_in);
-      if (args.without_review === true) p.set("withoutReview", "true");
-      set("attention", args.attention);
-      set("updatedAfter", args.updated_after);
+      set("q", isStr(args.query) ? String(args.query).trim() : undefined);
       set("sort", args.sort);
       const limit = Number(args.limit);
       if (Number.isInteger(limit) && limit > 0) p.set("limit", String(Math.min(limit, 50)));
@@ -583,7 +566,17 @@ export async function callWorkTool(name: string, args: Args, deps: WorkDeps, tou
           ["updated_at", i.updatedAt],
         ])
       );
-      return json({ count: rows.length, next: r?.next ?? null, ...(r?.next ? { hint: `More: list_items(..., cursor: ${JSON.stringify(r.next)})` } : {}), items: rows });
+      return json({
+        // What the server read: each filter resolved (a pasteable token), the words, the sort.
+        // Tokens carry names people chose (a channel, a handle): control characters stripped, as `search` does.
+        ...(r?.query
+          ? { query: { text: stripControlChars(String(r.query.text ?? "")), filters: (r.query.filters ?? []).map((f: any) => stripControlChars(String(f?.token ?? ""))), sort: r.query.sort } }
+          : {}),
+        count: rows.length,
+        next: r?.next ?? null,
+        ...(r?.next ? { hint: `More: list_items(..., cursor: ${JSON.stringify(r.next)})` } : {}),
+        items: rows,
+      });
     }
 
     case "item_schema": {

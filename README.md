@@ -233,7 +233,7 @@ say it too:
 | `resolve_item` / `reopen_item` | Resolve with a reason (a person resolver; an agent ends with a `result`) / reopen (`regression` on a done bug). |
 | `triage_item` | Channel owners: accept, decline or mark duplicate an item in triage. |
 | `add_link` / `remove_link` | Links on an item (pull_request, commit, …; `relation: fixes` marks the fix). |
-| `list_items` | Work items across your channels (`assignee: me`, `status`, `kind`, `query`, …), paged. |
+| `list_items` | Work items across your channels, in the search language (`query: "assignee:me status:open kind:bug"`), paged; says how the query was read. |
 | `read_deliveries` | Everything einweave still owes this session — pushed messages, work-item events (`thread_event`) and action requests that did not reach you — oldest first, full content; reading clears them. Page with `limit` / `after`. |
 | `ui_state` | For the einweave terminal mod, not for conversation: this session's state as one structured snapshot (connection, session, held threads, what waits). The mod also gets it pushed on every change over the control socket (`watch`). |
 

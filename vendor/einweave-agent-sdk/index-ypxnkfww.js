@@ -1312,6 +1312,43 @@ function joinStateSeq(s) {
   const m = JOIN_STATE.exec(s);
   return m ? Number(m[1]) : null;
 }
+// ../protocol/src/v2/auth.ts
+var AUTH_REFUSALS = {
+  installation_locked: { error: "invalid_client", class: "installation_gone" },
+  installation_revoked: { error: "invalid_client", class: "installation_gone" },
+  installation_expired: { error: "invalid_client", class: "installation_gone" },
+  installation_unknown: { error: "invalid_client", class: "installation_gone" },
+  agent_deactivated: { error: "invalid_client", class: "installation_gone" },
+  workspace_archived: { error: "invalid_client", class: "suspended" },
+  agent_suspended: { error: "invalid_client", class: "suspended" },
+  assertion_invalid: { error: "invalid_client", class: "clock" },
+  session_revoked: { error: "invalid_grant", class: "session_revoked" },
+  session_limit: { error: "invalid_grant", class: "session_limit" },
+  corrupt_state: { error: "invalid_request", class: "corrupt_state" },
+  attempt_invalid: { error: "invalid_request", class: "refused" },
+  key_storage_invalid: { error: "invalid_request", class: "refused" },
+  scope_invalid: { error: "invalid_request", class: "refused" },
+  session_key_invalid: { error: "invalid_request", class: "refused" },
+  supersede_invalid: { error: "invalid_request", class: "refused" },
+  key_already_enrolled: { error: "invalid_dpop_proof", class: "refused" },
+  rfc014_retired: { error: "invalid_grant", class: "update_required", prefixed: true },
+  dpop_proof_required: { error: "invalid_dpop_proof", class: "update_required", prefixed: true },
+  client_too_old: { error: "unauthorized_client", class: "too_old", prefixed: true },
+  client_blocked: { error: "unauthorized_client", class: "too_old", prefixed: true }
+};
+function authRefusalOf(error, description) {
+  if (!description)
+    return null;
+  const colon = description.indexOf(":");
+  const token = colon === -1 ? description : description.slice(0, colon);
+  if (!Object.prototype.hasOwnProperty.call(AUTH_REFUSALS, token))
+    return null;
+  const r = AUTH_REFUSALS[token];
+  if (r.error !== error)
+    return null;
+  return colon !== -1 === (r.prefixed === true) ? token : null;
+}
+
 // src/core/token-errors.ts
 class OAuthError extends Error {
   name = "OAuthError";
@@ -1353,10 +1390,9 @@ function isCallerAbort(e) {
   const name = e?.name;
   return name === "AbortedError" || name === "AbortError";
 }
-var GONE_REASONS = ["installation_locked", "installation_revoked", "installation_expired", "installation_unknown", "agent_deactivated"];
-function isGoneReason(d) {
-  return GONE_REASONS.includes(d);
-}
+var ofClass = (c) => Object.keys(AUTH_REFUSALS).filter((k) => AUTH_REFUSALS[k].class === c);
+var GONE_REASONS = ofClass("installation_gone");
+var SUSPENDED_REASONS = ofClass("suspended");
 function assertNever(x) {
   throw new Error(`unhandled case: ${JSON.stringify(x)}`);
 }
@@ -1364,6 +1400,17 @@ var DEFAULT_RETRY_AFTER_S = 30;
 function retryAfter(s) {
   return typeof s === "number" && Number.isFinite(s) && s >= 0 ? Math.max(1, Math.ceil(s)) : DEFAULT_RETRY_AFTER_S;
 }
+var ACTION_OF_CLASS = {
+  installation_gone: (r) => ({ kind: "installation_gone", reason: r }),
+  suspended: (r, e) => ({ kind: "suspended", reason: r, retryAfterS: retryAfter(e.retryAfterS) }),
+  clock: () => ({ kind: "clock" }),
+  session_revoked: () => ({ kind: "session_revoked" }),
+  session_limit: () => ({ kind: "session_limit" }),
+  corrupt_state: () => ({ kind: "corrupt_state" }),
+  update_required: () => ({ kind: "update_required" }),
+  too_old: () => ({ kind: "too_old" }),
+  refused: () => ({ kind: "refused" })
+};
 function classifyTokenError(e) {
   if (!isOAuthError(e))
     return isTransportFailure(e) ? { kind: "transient" } : isCallerAbort(e) ? { kind: "aborted" } : { kind: "refused" };
@@ -1371,31 +1418,13 @@ function classifyTokenError(e) {
     return { kind: "rate_limited", retryAfterS: retryAfter(e.retryAfterS) };
   if (e.status >= 500)
     return { kind: "transient" };
+  const r = authRefusalOf(e.error, e.description);
+  if (r !== null) {
+    const cls = AUTH_REFUSALS[r].class;
+    return ACTION_OF_CLASS[cls](r, e);
+  }
   switch (e.error) {
-    case "unauthorized_client":
-      if (e.description?.startsWith("client_too_old:") || e.description?.startsWith("client_blocked:"))
-        return { kind: "too_old" };
-      return { kind: "refused" };
-    case "invalid_client":
-      if (isGoneReason(e.description))
-        return { kind: "installation_gone", reason: e.description };
-      if (e.description === "assertion_invalid")
-        return { kind: "clock" };
-      return { kind: "refused" };
-    case "invalid_grant":
-      if (e.description?.startsWith("rfc014_retired:"))
-        return { kind: "update_required" };
-      if (e.description === "session_revoked")
-        return { kind: "session_revoked" };
-      if (e.description === "session_limit")
-        return { kind: "session_limit" };
-      return { kind: "refused" };
-    case "invalid_request":
-      return e.description === "corrupt_state" ? { kind: "corrupt_state" } : { kind: "refused" };
     case "invalid_dpop_proof":
-      if (e.description?.startsWith("dpop_proof_required:"))
-        return { kind: "update_required" };
-      return e.description === "key_already_enrolled" ? { kind: "refused" } : { kind: "new_proof" };
     case "use_dpop_nonce":
       return { kind: "new_proof" };
     case "unsupported_grant_type":
@@ -1723,4 +1752,4 @@ var SESSION_NAMING_UNSUPPORTED = "session_naming_unsupported";
 function isKeyAlreadyEnrolled(e) {
   return isOAuthError(e) && e.error === "invalid_dpop_proof" && e.description === "key_already_enrolled";
 }
-export { ADDRESSED_REASONS2 as ADDRESSED_REASONS, BROADCAST_REASONS2 as BROADCAST_REASONS, isAddressed2 as isAddressed, PROTOCOL_VERSION2 as PROTOCOL_VERSION, CONTROL_FRAME_TYPES2 as CONTROL_FRAME_TYPES, CONNECTION_KINDS2 as CONNECTION_KINDS, TURN_STATES2 as TURN_STATES, TURN_THREADS_KEPT2 as TURN_THREADS_KEPT, SESSION_DETAIL_KEYS2 as SESSION_DETAIL_KEYS, CLIENT_CAPABILITIES2 as CLIENT_CAPABILITIES, TITLE_SOURCES2 as TITLE_SOURCES, AGENT_SERVER_CAPABILITIES2 as AGENT_SERVER_CAPABILITIES, MESSAGE_TYPES2 as MESSAGE_TYPES, MAX_ACK_IDS2 as MAX_ACK_IDS, ENTRY_KINDS2 as ENTRY_KINDS, WS_CLOSE_CODES, WS_CLOSE_REASONS, classifyClose, reconnectDelay, closeOutcome, DEFAULT_HOLDER_VERSION, decideLock, KNOWN_FORMAT, classifyVersioned, isNewerFormat, userAgent, identityTokenClientOptions, DOC_V2 as DOC_V, docText2 as docText, docToRender2 as docToRender, allowedLink2 as allowedLink, allowedImage2 as allowedImage, fence2 as fence, messageText2 as messageText, DOC_CORPUS2 as DOC_CORPUS, DOC_FORWARD_CASES2 as DOC_FORWARD_CASES, Dedupe, stripControlChars, principalLabel, expandLink, threadUrl, messageUrl, ITEM_PREFIX_MIN2 as ITEM_PREFIX_MIN, ITEM_PREFIX_MAX2 as ITEM_PREFIX_MAX, ITEM_PREFIX_FALLBACK2 as ITEM_PREFIX_FALLBACK, validateItemPrefix2 as validateItemPrefix, deriveItemPrefix2 as deriveItemPrefix, formatItemKey2 as formatItemKey, parseItemKey2 as parseItemKey, matchItemKeys2 as matchItemKeys, parseThreadRef, sessionTag2 as sessionTag, SENDER_HUE_COUNT2 as SENDER_HUE_COUNT, senderHueIndex2 as senderHueIndex, SEARCH_MARK_START, SEARCH_MARK_END, snippetParts, tellsLoss, lossNote, randomB64url, isP256PublicJwk, isP256PrivateJwk, jwkThumbprint, softwareSigner, generateSoftwareKey, deadline, normalizeHtu, apiOrigin, httpHtu, wsHtu, dpopProof, CLIENT_ASSERTION_TYPE, ASSERTION_TTL_S, clientAssertion, SUPERSEDE_ASSERTION_TYP, supersedeAssertion, MAX_CLOCK_OFFSET_MS, Clock, isJoinState, joinStateSeq, OAuthError, isOAuthError, TransportError, DiscoveryError, AbortedError, GONE_REASONS, assertNever, classifyTokenError, MINT_TIMEOUT_MS, MINT_BUDGET_MS, METADATA_TTL_MS, supportsKeyCredentials, TokenClient, SESSION_NAMING_UNSUPPORTED, isKeyAlreadyEnrolled };
+export { ADDRESSED_REASONS2 as ADDRESSED_REASONS, BROADCAST_REASONS2 as BROADCAST_REASONS, isAddressed2 as isAddressed, PROTOCOL_VERSION2 as PROTOCOL_VERSION, CONTROL_FRAME_TYPES2 as CONTROL_FRAME_TYPES, CONNECTION_KINDS2 as CONNECTION_KINDS, TURN_STATES2 as TURN_STATES, TURN_THREADS_KEPT2 as TURN_THREADS_KEPT, SESSION_DETAIL_KEYS2 as SESSION_DETAIL_KEYS, CLIENT_CAPABILITIES2 as CLIENT_CAPABILITIES, TITLE_SOURCES2 as TITLE_SOURCES, AGENT_SERVER_CAPABILITIES2 as AGENT_SERVER_CAPABILITIES, MESSAGE_TYPES2 as MESSAGE_TYPES, MAX_ACK_IDS2 as MAX_ACK_IDS, ENTRY_KINDS2 as ENTRY_KINDS, WS_CLOSE_CODES, WS_CLOSE_REASONS, classifyClose, reconnectDelay, closeOutcome, DEFAULT_HOLDER_VERSION, decideLock, KNOWN_FORMAT, classifyVersioned, isNewerFormat, userAgent, identityTokenClientOptions, DOC_V2 as DOC_V, docText2 as docText, docToRender2 as docToRender, allowedLink2 as allowedLink, allowedImage2 as allowedImage, fence2 as fence, messageText2 as messageText, DOC_CORPUS2 as DOC_CORPUS, DOC_FORWARD_CASES2 as DOC_FORWARD_CASES, Dedupe, stripControlChars, principalLabel, expandLink, threadUrl, messageUrl, ITEM_PREFIX_MIN2 as ITEM_PREFIX_MIN, ITEM_PREFIX_MAX2 as ITEM_PREFIX_MAX, ITEM_PREFIX_FALLBACK2 as ITEM_PREFIX_FALLBACK, validateItemPrefix2 as validateItemPrefix, deriveItemPrefix2 as deriveItemPrefix, formatItemKey2 as formatItemKey, parseItemKey2 as parseItemKey, matchItemKeys2 as matchItemKeys, parseThreadRef, sessionTag2 as sessionTag, SENDER_HUE_COUNT2 as SENDER_HUE_COUNT, senderHueIndex2 as senderHueIndex, SEARCH_MARK_START, SEARCH_MARK_END, snippetParts, tellsLoss, lossNote, randomB64url, isP256PublicJwk, isP256PrivateJwk, jwkThumbprint, softwareSigner, generateSoftwareKey, deadline, normalizeHtu, apiOrigin, httpHtu, wsHtu, dpopProof, CLIENT_ASSERTION_TYPE, ASSERTION_TTL_S, clientAssertion, SUPERSEDE_ASSERTION_TYP, supersedeAssertion, MAX_CLOCK_OFFSET_MS, Clock, isJoinState, joinStateSeq, OAuthError, isOAuthError, TransportError, DiscoveryError, AbortedError, GONE_REASONS, SUSPENDED_REASONS, assertNever, classifyTokenError, MINT_TIMEOUT_MS, MINT_BUDGET_MS, METADATA_TTL_MS, supportsKeyCredentials, TokenClient, SESSION_NAMING_UNSUPPORTED, isKeyAlreadyEnrolled };

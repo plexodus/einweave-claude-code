@@ -16,8 +16,8 @@ Arguments passed: `$ARGUMENTS`
 
 ## With no argument
 
-Call `list_items(assignee: "me")` and show the rows as they are (key, kind, status, title,
-channel, attention). `list_items(status: "triage")` shows what waits for a channel owner.
+Call `list_items(query: "assignee:me status:open")` and show the rows as they are (key, kind, status, title,
+channel, attention). `list_items(query: "status:triage")` shows what waits for a channel owner.
 
 ## Rules
 

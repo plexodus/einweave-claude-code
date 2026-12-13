@@ -134,7 +134,7 @@ describe("work tools → SDK 0.8.0 routes and bodies", () => {
     expect(JSON.parse(await callWorkTool("reopen_item", { thread_id: T }, f.deps)).assignee).toBe("you");
     expect(JSON.parse(await callWorkTool("triage_item", { thread_id: T, action: "accept" }, f.deps)).assignee).toBe("you");
     const list = fake(() => ({ status: 200, body: { items: [{ threadId: T, assignee: { id: "agent-me", name: "Me", handle: "me", kind: "agent" } }] } }));
-    expect(JSON.parse(await callWorkTool("list_items", { assignee: "me" }, list.deps)).items[0].assignee).toBe("you");
+    expect(JSON.parse(await callWorkTool("list_items", { query: "assignee:me" }, list.deps)).items[0].assignee).toBe("you");
   });
 
   test("add_link names who added it (added_by)", async () => {
@@ -228,15 +228,22 @@ describe("work tools → SDK 0.8.0 routes and bodies", () => {
     expect(out).toMatchObject({ event_id: "ev7", status: "in_progress" });
   });
 
-  test("list_items: GET /api/threads?scope=work with camelCase filters; compact rows; next", async () => {
+  test("list_items: GET /api/threads?scope=work&q=<the search language>; what the server read; compact rows; next", async () => {
     const f = fake(() => ({
       status: 200,
-      body: { scope: "work", next: "cur2", items: [{ threadId: T, kind: "bug", status: "todo", title: "x", channelId: "c1", channelName: "dev", assignee: { id: "a", handle: "alpha", kind: "agent", name: "A" }, attention: "quiet", updatedAt: "2026-10-17T00:00:00Z", labels: [], resolvedReason: null, dueAt: null, unreadCount: 0 }, { threadId: "t2", kind: "task", status: "todo", title: "y", channelId: "c1", channelName: "dev", assignee: null, attention: "quiet", updatedAt: "2026-10-17T00:00:00Z", labels: [], resolvedReason: null, dueAt: null, unreadCount: 3 }] },
+      body: {
+        scope: "work",
+        next: "cur2",
+        query: { text: "login", filters: [{ key: "kind", value: "bug", label: "Bug", token: "kind:bug" }, { key: "in", value: "c1", label: "#dev", token: "in:#de\u0007v" }], sort: "updated" },
+        items: [{ threadId: T, kind: "bug", status: "todo", title: "x", channelId: "c1", channelName: "dev", assignee: { id: "a", handle: "alpha", kind: "agent", name: "A" }, attention: "quiet", updatedAt: "2026-10-17T00:00:00Z", labels: [], resolvedReason: null, dueAt: null, unreadCount: 0 }, { threadId: "t2", kind: "task", status: "todo", title: "y", channelId: "c1", channelName: "dev", assignee: null, attention: "quiet", updatedAt: "2026-10-17T00:00:00Z", labels: [], resolvedReason: null, dueAt: null, unreadCount: 3 }] },
     }));
-    const out = JSON.parse(await callWorkTool("list_items", { assignee: "me", status: ["todo", "in_progress"], kind: "bug", due_before: "2026-11-01", without_review: true, query: "login", limit: 99 }, f.deps));
+    // The old per-filter args are gone from the schema; one a stale caller still sends is NOT forwarded (the server refuses them).
+    const out = JSON.parse(await callWorkTool("list_items", { query: "  kind:bug in:#dev login  ", sort: "due", limit: 99, kind: "task", assignee: "me" } as any, f.deps));
     const url = new URL(`http://x${f.sent[0]!.path}`);
     expect(url.pathname).toBe("/api/threads");
-    expect(Object.fromEntries(url.searchParams)).toEqual({ scope: "work", q: "login", kind: "bug", status: "todo,in_progress", assignee: "me", dueBefore: "2026-11-01", withoutReview: "true", limit: "50" });
+    expect(Object.fromEntries(url.searchParams)).toEqual({ scope: "work", q: "kind:bug in:#dev login", sort: "due", limit: "50" });
+    // What the server read, its tokens free of control characters (they carry names people chose).
+    expect(out.query).toEqual({ text: "login", filters: ["kind:bug", "in:#dev"], sort: "updated" });
     // #301 unread: shown when there is any, omitted at 0 (the common case).
     expect(out.items).toEqual([
       { thread_id: T, kind: "bug", status: "todo", title: "x", channel: "#dev", assignee: "@alpha", attention: "quiet", updated_at: "2026-10-17T00:00:00Z" },
@@ -429,7 +436,7 @@ describe("PR K: work item keys", () => {
     await callWorkTool("reopen_item", { thread_id: "EW-7" }, f.deps);
     await callWorkTool("add_link", { thread_id: "EW-7", type: "pr", url: "https://x/1" }, f.deps);
     await callWorkTool("remove_link", { thread_id: "EW-7", link_id: "l1" }, f.deps);
-    await callWorkTool("list_items", { parent: "EW-11" }, f.deps);
+    await callWorkTool("list_items", { query: "parent:EW-11" }, f.deps);
     await callWorkTool("create_item", { channel_id: "dev", kind: "task", title: "t", parent_thread_id: "EW-12" }, f.deps);
     expect(f.sent.map((s) => `${s.method} ${s.path}`)).toEqual([
       `PUT /api/threads/${KEYED(7)}/work`,
@@ -439,7 +446,7 @@ describe("PR K: work item keys", () => {
       `POST /api/threads/${KEYED(7)}/reopen`,
       `POST /api/threads/${KEYED(7)}/links`,
       `DELETE /api/threads/${KEYED(7)}/links/l1`,
-      `GET /api/threads?scope=work&parent=${encodeURIComponent(KEYED(11))}`,
+      `GET /api/threads?scope=work&q=${encodeURIComponent("parent:EW-11")}`, // the server resolves the key (RFC-031)
       "POST /api/messages",
     ]);
     expect((f.sent[1]!.body as any).duplicateOf).toBe(KEYED(8));

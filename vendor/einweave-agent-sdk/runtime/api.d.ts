@@ -824,31 +824,26 @@ export interface WorkChildren {
     open: number;
 }
 export interface WorkListQuery {
-    /** One channel (id or name); omitted = every channel the caller reads. */
+    /** One channel (id or name), as a built-in narrowing; omitted = every channel the caller reads. `in:#name` in `q` says the same. */
     channel?: string;
-    /** Title / text search. */
-    query?: string;
-    kind?: WorkKind | readonly WorkKind[];
-    /** Default: the open side. */
-    status?: WorkStatus | readonly WorkStatus[];
-    /** A handle, an id or `me`. */
-    assignee?: string;
-    label?: string;
-    /** A parent item's thread id. */
-    parent?: string;
-    severity?: string | readonly string[];
-    /** `YYYY-MM-DD`. */
-    dueBefore?: string;
-    /** `component[@version]`. */
-    resolvedIn?: string;
-    withoutReview?: boolean;
-    attention?: AttentionState | readonly AttentionState[];
-    /** ISO timestamp. */
-    updatedAfter?: string;
+    /**
+     * The RFC-031 query (`kind:bug status:open assignee:me crash`) — the language `search` takes, with the
+     * same meaning. No hidden default: empty = every work item, resolved too; open only = `status:open`.
+     * A refusal is a 422 `ApiRequestError` with the server's code (`unknown_filter`, `unresolved_filter`
+     * with `suggestions`, `bad_value`, …).
+     */
+    q?: string;
     sort?: "updated" | "created" | "due" | "severity";
     /** ≤ 50. */
     limit?: number;
     cursor?: string;
+}
+/** One filter the server read from `q`: `value` is the id for a value that names something, `label` and `token` are pasteable. */
+export interface WorkQueryEchoFilter {
+    key: string;
+    value: string;
+    label: string;
+    token: string;
 }
 export interface WorkListItem {
     threadId: string;
@@ -877,6 +872,12 @@ export interface WorkListItem {
 }
 export interface WorkListResult {
     scope: "work";
+    /** What the server read from `q`: its words, each filter resolved, and the sort. */
+    query: {
+        text: string;
+        filters: WorkQueryEchoFilter[];
+        sort: string;
+    };
     items: WorkListItem[];
     /** Opaque cursor for the next page; null on the last one. */
     next: string | null;
@@ -1018,7 +1019,14 @@ export declare function createApi(rt: Runtime, client: AgentClient): {
     threads: {
         list: (p: {
             channel: string;
-            query?: string;
+        }) => Promise<{
+            channelId: string | null;
+            threads: ThreadSummary[];
+        }>;
+        /** Threads in a channel whose TITLE is like `title` (≤ 200 chars), ranked — "is there a thread on this already?". */
+        similar: (p: {
+            channel: string;
+            title: string;
         }) => Promise<{
             channelId: string | null;
             threads: ThreadSummary[];
@@ -1168,9 +1176,8 @@ export declare function createApi(rt: Runtime, client: AgentClient): {
     work: {
         /**
          * `list_items` — `GET /api/threads?scope=work`: work items across every channel the caller
-         * reads, keyset-paged (`next` → `cursor`). Lists are comma-joined. `withoutReview` /
-         * `resolvedIn` imply `status=resolved` when no status is named; `sort: "due"` lists only
-         * dated items; `sort: "severity"` needs `kind: "bug"` (400 `sort_needs_kind`).
+         * reads, keyset-paged (`next` → `cursor`), filtered by one RFC-031 query `q`. `sort: "due"`
+         * lists only dated items; `sort: "severity"` needs `kind:bug` in `q` (400 `sort_needs_kind`).
          */
         list: (p?: WorkListQuery) => Promise<WorkListResult>;
         /** `item_schema` — the work vocabulary (kinds, fields as JSON Schema, templates, statuses, reasons, link types, labels); `channel` adds its settings. Once per session. */

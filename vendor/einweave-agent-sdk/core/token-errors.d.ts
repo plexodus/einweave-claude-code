@@ -1,20 +1,3 @@
-/**
- * SOURCE: Claude Code plugin `claude-channel-bridge` 0.26.2 (commit c8b0db6),
- * `auth/core/token-errors.ts`. Extracted unchanged from the plugin (RFC-018 D1/D10: "move into
- * @einweave/agent-sdk unchanged"); provenance only — this package owns the code now, and the
- * byte-identity guard against the plugin copy was retired in RFC-028 A3b.
- */
-/**
- * RFC-016 §3.3 error table → what the client does. Pure, so the whole table is
- * one unit test. The server's `error` is the RFC 6749 §5.2 code; its
- * `error_description` is a TOKEN the client switches on (never prose) — or, for
- * the two stale-client answers, a `<token>: <hint>` string (`rfc014_retired: …`,
- * `dpop_proof_required: …`), matched by its token prefix.
- *
- * Errors are recognised by BRAND (`name` + fields), never `instanceof`: once this
- * lives in `@einweave/agent-sdk`, two copies of the package (the dual-package hazard)
- * would each have their own class.
- */
 export interface OAuthErrorInit {
     error: string;
     status: number;
@@ -44,13 +27,27 @@ export declare class DiscoveryError extends Error {
 export declare class AbortedError extends Error {
     readonly name = "AbortedError";
 }
-export declare const GONE_REASONS: readonly ["installation_locked", "installation_revoked", "installation_expired", "installation_unknown", "agent_deactivated"];
-export type InstallationGoneReason = (typeof GONE_REASONS)[number];
+/** The refusals that end the installation (the class rule: row facts only — revoked or expired). */
+export type InstallationGoneReason = "installation_locked" | "installation_revoked" | "installation_expired" | "installation_unknown" | "agent_deactivated";
+/** The refusals of an UNREVOKED installation a person can undo (a workspace archive): keep the key, retry later. */
+export type SuspendedReason = "workspace_archived" | "agent_suspended";
+export declare const GONE_REASONS: readonly InstallationGoneReason[];
+export declare const SUSPENDED_REASONS: readonly SuspendedReason[];
 export type TokenAction = 
 /** Terminal for the installation: stop, delete key + state, tell the human to re-enrol. */
 {
     kind: "installation_gone";
     reason: InstallationGoneReason;
+}
+/**
+ * BD-18: the installation is UNREVOKED but refused for now (its workspace is archived): keep
+ * the key and the state, mint nothing before `retryAfterS` (the server's Retry-After), then try
+ * again. It recovers by itself when a person undoes the state (a restore). Never terminal.
+ */
+ | {
+    kind: "suspended";
+    reason: SuspendedReason;
+    retryAfterS: number;
 }
 /**
  * `assertion_invalid` that survived one clock-corrected retry (C13: stop, KEEP the
