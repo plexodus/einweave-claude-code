@@ -54,7 +54,7 @@ function startStub() {
   const sockets = new Set<any>();
   const acks: { ids: string[]; how: string }[] = [];
   const calls: string[] = [];
-  const state = { owed: [] as Owed[], status: 200, delayMs: 0, agentId: "bellman", authDelayMs: 0, channels: [{ id: CHANNEL_ID, name: "general" }] as { id: string; name: string }[], channelsStatus: 200, archived: false, mints: 0 };
+  const state = { owed: [] as Owed[], status: 200, delayMs: 0, agentId: "bellman", authDelayMs: 0, channels: [{ id: CHANNEL_ID, name: "general" }] as { id: string; name: string }[], channelsStatus: 200, archived: false, suspendReason: "workspace_archived", mints: 0 };
   const agentAuth = createAgentAuthRoutes();
   agentAuth.addEnrolmentKey(ENROLMENT_KEY);
   const server = Bun.serve({
@@ -64,7 +64,7 @@ function startStub() {
       // BD-18: while "archived", every session mint is refused the way the server refuses it (the key stays valid).
       if (new URL(req.url).pathname === "/api/agent-auth/token" && /client_credentials/.test(await req.clone().text())) {
         state.mints++;
-        if (state.archived) return Response.json({ error: "invalid_client", error_description: "workspace_archived" }, { status: 401, headers: { "retry-after": "2" } });
+        if (state.archived) return Response.json({ error: "invalid_client", error_description: state.suspendReason }, { status: 401, headers: { "retry-after": "2" } });
       }
       const auth = await agentAuth.handle(req);
       if (auth) return auth;
@@ -102,6 +102,8 @@ function startStub() {
           if (frame.how === "model") for (const i of frame.ids) acked.add(i);
         }
         if (frame.type === "auth") {
+          // BD-18: while paused the token the window kept is refused too — the window mints again (and is refused).
+          if (state.archived) return ws.close(4001, "invalid token");
           sockets.add(ws);
           const reply = JSON.stringify({ v: 2, type: "authenticated", payload: { agentId: state.agentId, agentName: state.agentId, contextId: "ctx-under-test" } });
           if (state.authDelayMs) setTimeout(() => ws.send(reply), state.authDelayMs);
@@ -370,6 +372,36 @@ describe("read_deliveries", () => {
     stub.dropSockets(4001, "invalid token"); // the token died with the archive: the window mints again
     await waitFor(() => notices().length === 2, 20_000, "the second episode's notice");
   }, 60_000);
+
+  // BD-18 live check 2026-12-15: an archive closes the socket 4003 "workspace archived" FIRST (the window keeps its
+  // token), and the refused mint that names the pause comes a retry later. Both must be ONE notice, and the window
+  // must say when it is back — the live window got two notices (the first said "run /einweave:login") and never the second.
+  for (const c of [
+    { reason: "workspace archived", suspendReason: "workspace_archived", paused: /workspace is archived/, back: /workspace was restored — this window is connected again/ },
+    { reason: "deregistered", suspendReason: "agent_suspended", paused: /agent is suspended in einweave/, back: /agent is active again in einweave — this window is connected again/ },
+  ]) {
+    test(`BD-18: a live socket closed 4003 "${c.reason}" — ONE notice across the close and the refused mints, then one "back" note`, async () => {
+      stub.state.suspendReason = c.suspendReason;
+      await boot(true, { EINWEAVE_TEST_BACKOFF_SCALE: "0.02" });
+      const notices = () => lines().filter((m) => m.method === "notifications/claude/channel").map((m) => String(m.params?.content ?? ""));
+      const before = notices().length;
+      const mints = stub.state.mints;
+      stub.state.archived = true;
+      stub.dropSockets(4003, c.reason);
+      await waitFor(() => notices().length > before, 15_000, "the paused notice");
+      await waitFor(() => stub.state.mints >= mints + 2, 30_000, "two refused mints after the close (their notice is the same episode's)");
+      const during = notices().slice(before);
+      expect(during, "one notice for the whole pause").toHaveLength(1);
+      expect(during[0]).toMatch(c.paused);
+      expect(during[0]).not.toMatch(/login|disconnected this session/);
+      stub.state.archived = false; // restored / reactivated
+      await waitFor(() => stub.connected(), 30_000, "the reconnect after the restore");
+      await waitFor(() => notices().length > before + 1, 10_000, "the back note");
+      const after = notices().slice(before);
+      expect(after).toHaveLength(2);
+      expect(after[1]).toMatch(c.back);
+    }, 90_000);
+  }
 
   test("M2: read_deliveries refuses while RECONNECTING — it would return the same page forever", async () => {
     stub.state.owed = [message(1)];

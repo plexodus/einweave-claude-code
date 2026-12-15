@@ -55,7 +55,7 @@ import { describeClose, type CloseClass, type HolderIdentity } from "./reconnect
 import { writeProc, removeProc, updateProcState, patchProc, listProcs, type ProcInfo } from "./proc-registry";
 import { readOrphanedAt, decideStaleNotice, staleNoticeText, findInstalledVersion, INITIAL_STALE_WATCH_STATE, type StaleWatchState } from "./stale-watcher";
 import { resolveProfile, profileLabel } from "./auth/profile";
-import { SignIn, describeCredential, suspendedMessage, waitFor } from "./auth/login";
+import { SignIn, describeCredential, resumedMessage, suspendedMessage, waitFor } from "./auth/login";
 import { PLUGIN_CLIENT_ID } from "./auth/client-id";
 import { Session, createRuntime, isApiRequestError, lossNote, tellsLoss, type Api, type MyWorkspace, type SearchRefusal, type SearchResponse, type SearchThreadRow, type SearchMessageRow, type ReadOutcome, type DeliveryAdapter, type Entry, type PendingEntry, type ThreadBrief, type SessionStatus, type SessionStop, type MessageRefPreview } from "./vendor/einweave-agent-sdk/index.js";
 import { deadline, snippetParts, type SnippetPart, type ReceivedThread, type ReleasedThread } from "./vendor/einweave-agent-sdk/core/index.js";
@@ -1532,8 +1532,20 @@ setInterval(() => void refreshDetails(), DETAILS_REFRESH_MS).unref?.();
 let authenticatedAt: number | null = null;
 let reconnectAttempt = 0;
 let nextReconnectAt: number | null = null;
-/** BD-18: the "workspace archived" notice was said in this reconnect episode (reset on authenticate). */
-let suspendedSaid = false;
+/**
+ * BD-18: the pause this episode was told as (`workspace_archived` / `agent_suspended`), or null. Said ONCE per
+ * episode, by whichever reaches us first: the 4003 close or a refused mint. The authenticate that ends the
+ * episode says the window is back, so the model does not keep believing it is paused.
+ */
+let pausedFor: string | null = null;
+/** The server's 4003 reason for an archive (@einweave/protocol `CLOSE_REASONS.workspaceArchived`). */
+const CLOSE_REASON_WORKSPACE_ARCHIVED = "workspace archived";
+
+function tellPaused(reason: string): void {
+  if (pausedFor !== null) return;
+  pausedFor = reason;
+  notifyModel(`einweave: ${suspendedMessage(reason)}`, "status");
+}
 // Why the last socket closed, for `status` and the notices. Cleared by a completed auth.
 let lastClose: { cls: CloseClass; code?: number; reason?: string; keyDeleted?: boolean; supersededBy?: HolderIdentity } = { cls: "transient" };
 /** RFC-017 D3: another window took this session over. Only a person (`connect takeover`, `disconnect`) clears it. */
@@ -2224,7 +2236,8 @@ function onStatus(st: SessionStatus): void {
       onChange(st.change);
       return;
     case "authenticated": {
-      suspendedSaid = false;
+      if (pausedFor !== null) notifyModel(`einweave: ${resumedMessage(pausedFor)}`, "status");
+      pausedFor = null;
       agentId = st.agentId ?? "";
       agentName = st.agentName ?? "";
       agentHandle = st.handle ?? "";
@@ -2303,7 +2316,11 @@ function onStatus(st: SessionStatus): void {
         last4001At = Date.now();
         if (repeat) notifyConnectionRefused(st.cls, st.code, st.reason, { myVersion: PLUGIN_VERSION });
       } else if (st.code === 4003) {
-        notifyConnectionRefused(st.cls, st.code, st.reason, { myVersion: PLUGIN_VERSION });
+        // BD-18: a 4003 is a pause someone else undoes (an archive, a deactivated agent: "deregistered"). The
+        // window keeps its token, so the refused mint that names the pause can come minutes later: say it now,
+        // once — the mint's own notice is then the same episode's and stays quiet. A deleted agent's mint is
+        // `gone`, which says so (and what to do) by itself.
+        tellPaused(st.reason === CLOSE_REASON_WORKSPACE_ARCHIVED ? "workspace_archived" : "agent_suspended");
       } else if (st.cls === "gateway-in-use") {
         // RFC-028 D2: retried by the SDK (5-60 s), but the person is the one who can end it. Said once per
         // holder per episode (notifyConnectionRefused keys on code:reason, and the reason names the holder).
@@ -2318,10 +2335,7 @@ function onStatus(st: SessionStatus): void {
       const suspended = st.credential?.code === "suspended";
       process.stderr.write(`einweave channel: reconnecting in ${(delayMs / 1000).toFixed(1)}s (attempt ${st.attempt})${suspended ? ` — ${st.credential!.reason}` : ""}\n`);
       // BD-18: said once per episode (a successful authenticate ends it) — the retries are quiet.
-      if (suspended && !suspendedSaid) {
-        suspendedSaid = true;
-        notifyModel(`einweave: ${suspendedMessage(st.credential!.reason)}`, "status");
-      }
+      if (suspended) tellPaused(st.credential!.reason ?? "workspace_archived");
       return;
     }
     case "standby": {

@@ -865,7 +865,8 @@ describe("plugin on key credentials (RFC-016)", () => {
         stub.rejectNextWsAuths(1, 4003, "deregistered"); // the slow retry's auth: 4003 → told too
         stub.closeAll(4001, "Invalid token");
         expect(await until(() => notices().some((n) => n.includes("einweave refused this session's access token")), 5_000)).toBe(true);
-        expect(await until(() => notices().some((n) => n.includes("agent deactivated")), 5_000)).toBe(true);
+        // BD-18: a 4003 is a pause — told as one (never "run /einweave:login").
+        expect(await until(() => notices().some((n) => n.includes("agent is suspended in einweave")), 5_000)).toBe(true);
       },
       enrolledIn(stub)
     );
@@ -878,7 +879,7 @@ describe("plugin on key credentials (RFC-016)", () => {
       { EINWEAVE_TEST_BACKOFF_SCALE: "0.02" }, // the slow 4003 retry in ~1 s
       async (client, _dir, notices) => {
         const connected = async () => (await status(client)).websocket === "connected";
-        const told = () => notices().filter((n) => n.includes("agent deactivated")).length;
+        const told = () => notices().filter((n) => n.includes("agent is suspended in einweave")).length; // BD-18: a 4003 is a pause
         expect(await until(connected, 5_000)).toBe(true);
         stub.closeAll(4003, "deregistered");
         expect(await until(() => told() === 1, 5_000)).toBe(true);

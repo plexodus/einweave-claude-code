@@ -824,6 +824,12 @@ export function suspendedMessage(reason: string | undefined): string {
   return `${what} — this window stays signed in and reconnects by itself once it is restored; /einweave:connect to retry now`;
 }
 
+/** BD-18: the pause a suspended notice told of is over — said once, when the window authenticates again. */
+export function resumedMessage(reason: string): string {
+  const what = reason === "agent_suspended" ? "this agent is active again in einweave" : "this agent's einweave workspace was restored";
+  return `${what} — this window is connected again`;
+}
+
 function goneMessage(reason: InstallationGoneReason): string {
   switch (reason) {
     case "installation_locked":

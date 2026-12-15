@@ -15,7 +15,7 @@ import { withInstallationLock, STALE_MS, LOCK_DIR_NAME } from "../vendor/einweav
 import { joinStateSeq } from "../vendor/einweave-agent-sdk/core/index.js";
 import { startAuthStub } from "./agent-auth-stub";
 import { enrolledProfile, readInstallation, readKey, readState, readAttempt, agentClientOn, writeState } from "./key-fixtures";
-import { SignIn, describeCredential, waitFor, type SignInDeps } from "../auth/login";
+import { SignIn, describeCredential, resumedMessage, waitFor, type SignInDeps } from "../auth/login";
 import { resolveProfile } from "../auth/profile";
 
 const cleanups: (() => void)[] = [];
@@ -102,6 +102,9 @@ describe("credential errors in this plugin's words", () => {
     expect(archived).toBe("this agent's einweave workspace is archived — this window stays signed in and reconnects by itself once it is restored; /einweave:connect to retry now");
     expect(describeCredential(new AgentClientError({ code: "suspended", reason: "agent_suspended" }), "1.0.0")).toStartWith("this agent is suspended in einweave");
     expect(archived).not.toMatch(/login/);
+    // …and when it is back, says so — once a notice said "paused", the model must not keep believing it.
+    expect(resumedMessage("workspace_archived")).toBe("this agent's einweave workspace was restored — this window is connected again");
+    expect(resumedMessage("agent_suspended")).toBe("this agent is active again in einweave — this window is connected again");
   });
 });
 
