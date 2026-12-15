@@ -74,7 +74,7 @@ export function describeClose(
         case 4001:
           return `einweave refused this session's access token (${tail}) — a new one is minted; if this keeps happening, run /einweave:login`;
         case 4003:
-          return `agent deactivated or workspace archived (${tail}) — retrying slowly; an admin can reactivate it, otherwise run /einweave:login`;
+          return `agent deactivated or workspace archived (${tail}) — this window stays signed in and reconnects by itself once it is restored`;
         default:
           return `einweave refused this session's credential (${tail}) — retrying slowly; if this keeps happening, run /einweave:login`;
       }

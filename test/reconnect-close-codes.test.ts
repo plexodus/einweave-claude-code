@@ -164,8 +164,10 @@ describe("close codes", () => {
       expect((await status(client)).websocket).toContain("agent deactivated");
       await Bun.sleep(5_000);
       expect(stub.auths()).toBe(1);
-      // 4003 carries no error frame — the close notice is the ONLY way the model hears of it. Once.
-      expect(notices().filter((c) => c.includes("einweave disconnected this session"))).toHaveLength(1);
+      // 4003 carries no error frame — the close notice is the ONLY way the model hears of it. Once, as the pause it
+      // is (BD-18): the window waits signed in, so no "disconnected… run /einweave:login".
+      expect(notices().filter((c) => c.includes("agent is suspended in einweave"))).toHaveLength(1);
+      expect(notices().some((c) => c.includes("einweave disconnected this session"))).toBe(false);
     });
   }, 40_000);
 

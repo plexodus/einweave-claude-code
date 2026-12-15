@@ -77,6 +77,8 @@ describe("describeClose", () => {
     expect(t).toContain("/einweave:login");
     expect(t).not.toContain("/einweave:configure");
     expect(describeClose("credential", 4003, undefined)).not.toContain("/einweave:configure");
+    // BD-18: a 4003 is a pause (archive, deactivation) the window waits out signed in — logging in is never the fix.
+    expect(describeClose("credential", 4003, "workspace archived")).not.toContain("/einweave:login");
   });
 
   test("session-in-use (RFC-027: the grant is held by another live socket) says how to move it here", () => {
