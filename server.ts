@@ -1677,7 +1677,11 @@ const modRoutes: ModRoutes = {
   state: () => uiState(),
   tool: async (name, args) => {
     if (!PERSON_TOOLS.has(name)) throw new ModHttpError(403, `${name} is not run from the pane`);
-    return runTool(name, args);
+    // A person's take never takes the brief: the brief acks what it shows and marks the read run, as evidence that
+    // the MODEL has it (RFC-027 D4), but its text goes to the pane, which shows one line. Without it the thread's
+    // open messages are pushed to the model and acked by its receipt. Forced here, whatever the pane sent
+    // (plan 2026-12-17-hold-arrivals step 0; the model is told of a person's take by the hold change, later).
+    return runTool(name, name === "take" ? { ...args, brief: false } : args);
   },
   channels: async () => (uiGate(), await uiChannels()),
   // Read now, not the snapshot's (refreshed each minute): the picker shows what each window is doing as it opens.
