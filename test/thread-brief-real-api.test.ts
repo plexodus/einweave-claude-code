@@ -331,6 +331,34 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("thread brief: take against the real A
     expect(notices.slice(before).filter((n) => n.id === live.id)).toHaveLength(1);
   }, 60_000);
 
+  test("a take from the pane (a person's action on the mod socket) hands the model nothing, so it acks and marks nothing: the owed reply is pushed", async () => {
+    // Plan 2026-12-17 step 0: the brief went to the PANE (which shows its first line), its rows were acked `seen`
+    // and the run marked, and the model never got them. A person's press is not evidence the model has anything.
+    let modSocket: unknown = null;
+    for (const end = Date.now() + 15_000; Date.now() < end && typeof modSocket !== "string"; await Bun.sleep(200)) {
+      modSocket = JSON.parse((await call("ui_state", {})).text).modSocket;
+    }
+    expect(typeof modSocket, "ui_state never carried a modSocket").toBe("string");
+    const root = await human("POST", "/api/messages", { channelId, content: "Pane take thread", title: "Pane take" });
+    const tid = root.threadId as string;
+    const owed = await human("POST", `/api/threads/${tid}/messages`, { content: "@me please look at this" });
+    expect(await until(async () => (await q("SELECT state FROM deliveries WHERE message_id = $1 AND agent_id = $2", [owed.id, seed.agentId]))[0]?.state === "pending", 5_000)).toBe(true);
+    const before = notices.length;
+
+    const res = await fetch(`http://einweave/tool/take`, { method: "POST", body: JSON.stringify({ ref: tid }), unix: modSocket as string } as RequestInit);
+    expect(res.status).toBe(200);
+    const text = ((await res.json()) as { content: { text: string }[] }).content[0]!.text;
+    expect(text).toStartWith("This session now holds");
+    expect(text).not.toContain("Its brief");
+
+    // The model gets the owed reply as a channel message, by its id; nothing acked it for the model.
+    expect(await until(() => notices.slice(before).some((n) => n.id === owed.id), 15_000), log.slice(-2000)).toBe(true);
+    const state = (await q("SELECT state FROM deliveries WHERE message_id = $1 AND agent_id = $2", [owed.id, seed.agentId]))[0]?.state;
+    expect(state).not.toBe("seen");
+    const cursor = await q("SELECT last_read_seq FROM thread_cursors WHERE thread_id = $1 AND principal_id = $2", [tid, seed.agentId]);
+    expect(cursor[0]?.last_read_seq ?? null).toBeNull();
+  }, 60_000);
+
   test("brief: false takes as before; read_thread marks what it returned", async () => {
     const root = await human("POST", "/api/messages", { channelId, content: "Second thread", title: "Second" });
     const tid = root.threadId as string;
