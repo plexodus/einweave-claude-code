@@ -58,6 +58,7 @@ import { test, expect, describe, afterAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { seedWorkspace } from "./fixtures/seed-workspace";
 
 const API_DIR = process.env.EINWEAVE_API_DIR ?? "";
 const HAVE_SERVER = !!API_DIR && (await Bun.file(join(API_DIR, "src/index.ts")).exists().catch(() => false));
@@ -139,7 +140,8 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("inbound routing", () => {
       // lives in ONE workspace. When the schema moves, mirror that file.
       const q = (sql: string, params: unknown[] = []) => api.pool.query(sql, params);
       const T = crypto.randomUUID();
-      await q(`INSERT INTO tenants (id, name, region, shard, created_at) VALUES ($1, 'inbound-routing', 'eu', 0, now())`, [T]);
+      // With its #general, in one transaction (RFC-043 PR 2a: every space has its home at commit).
+      await seedWorkspace(api.pool, T, "inbound-routing");
       const ME = crypto.randomUUID(), OTHER = crypto.randomUUID();
       // Agents have NO static token: `me` (the plugin) enrols from EINWEAVE_ENROLMENT_KEY at
       // boot; `other` enrols over HTTP below to post as a second agent. Each gets its @handle
@@ -167,9 +169,11 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("inbound routing", () => {
        * is seated as a member so it may post (5a-2: posting needs membership).
        */
       const CH: Record<string, string> = {};
+      // `general` is the workspace's own #general (seedWorkspace made it); the other two are made here.
+      CH.general = (await q(`SELECT id FROM channels WHERE tenant_id = $1 AND workspace_default`, [T])).rows[0].id;
       for (const c of ["general", "other-tasks", "me-tasks"]) {
-        const id = (CH[c] = crypto.randomUUID());
-        await q(`INSERT INTO channels (tenant_id, id, kind, name, visibility, created_at) VALUES ($1, $2, 'channel', $3, 'public', now())`, [T, id, c]);
+        const id = (CH[c] ??= crypto.randomUUID());
+        if (c !== "general") await q(`INSERT INTO channels (tenant_id, id, kind, name, visibility, created_at) VALUES ($1, $2, 'channel', $3, 'public', now())`, [T, id, c]);
         await q(`INSERT INTO channel_members (tenant_id, channel_id, principal_id, role, added_by, created_at, source) VALUES ($1, $2, $3, 'member', NULL, now(), 'posted')`, [T, id, OTHER]);
         await q(`INSERT INTO agent_interests (tenant_id, agent_id, interest_type, interest_value) VALUES ($1, $2, 'channel', $3) ON CONFLICT DO NOTHING`, [T, ME, id]);
       }

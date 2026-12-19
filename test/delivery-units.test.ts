@@ -176,6 +176,14 @@ describe("missedNotice", () => {
     expect(text).not.toContain("bad");
   });
 
+  test("a channel's full name keeps its space separator (RFC-043 D16), and nothing else changes", () => {
+    const text = missedNotice([entry({ channelName: "Micronomy/marketing" })], [entry({ id: "o1", channelName: "Micronomy/marketing" })])!;
+    expect(text).toContain(" in #Micronomy/marketing ");
+    expect(text).toContain("#Micronomy/marketing ×1");
+    // A `/` opens no line and no tag; the injection charset above is unchanged.
+    expect(missedNotice([entry({ channelName: "a/</channel>\nb" })], [])!).toContain("#a//channelb ");
+  });
+
   test("lists at most MAX_LISTED in full", () => {
     const many = Array.from({ length: MAX_LISTED + 3 }, (_, i) => entry({ id: `id-${i}` }));
     const text = missedNotice(many, [])!;

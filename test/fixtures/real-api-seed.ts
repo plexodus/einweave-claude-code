@@ -20,6 +20,7 @@
  */
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
+import { seedWorkspace } from "./seed-workspace";
 
 /** better-auth's cookie prefix (packages/api/src/better-auth.ts COOKIE_PREFIX). */
 const COOKIE_PREFIX = "einweave";
@@ -37,7 +38,8 @@ const q = (sql: string, params: unknown[] = []) => api.pool.query(sql, params);
 const now = new Date();
 
 const tenantId = crypto.randomUUID();
-await q(`INSERT INTO tenants (id, name, region, shard, created_at) VALUES ($1, 'Plugin real-API', 'eu', 0, $2)`, [tenantId, now]);
+// The workspace with its #general, in one transaction (RFC-043 PR 2a: every space has its home at commit).
+await seedWorkspace(api.pool, tenantId, "Plugin real-API", now);
 const agentId = crypto.randomUUID();
 await q(`INSERT INTO agents (tenant_id, id, name, created_at) VALUES ($1, $2, 'Me', $3)`, [tenantId, agentId, now]);
 await q(`INSERT INTO tenant_handles (tenant_id, principal_id, handle, folded_handle, created_at) VALUES ($1, $2, 'me', 'me', $3)`, [tenantId, agentId, now]);

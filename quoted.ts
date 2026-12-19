@@ -4,8 +4,11 @@
  * neither: JSON already quotes it.
  */
 
-/** A channel name the way people write it, `#general`; one that could read as words or punctuation is JSON-quoted. */
-const PLAIN_CHANNEL = /^[\p{L}\p{N}._-]+$/u;
+/**
+ * A channel name the way people write it, `#general` or `#Micronomy/marketing` (RFC-043 D16: a channel in a space is
+ * named with it); one that could read as words or punctuation is JSON-quoted.
+ */
+const PLAIN_CHANNEL = /^[\p{L}\p{N}._-]+(?:\/[\p{L}\p{N}._-]+)?$/u;
 export function channelRef(name: string): string {
   return `#${PLAIN_CHANNEL.test(name) ? name : JSON.stringify(name)}`;
 }
