@@ -374,6 +374,56 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("thread brief: take against the real A
     expect(JSON.parse(r.text).marked_read_up_to).toBe(Number(reply.seq));
   }, 60_000);
 
+  // Query bar PR 5b: the stubs say what this plugin believes the server does; this is what it does.
+  test("list_threads and the pane's channel tab against the server: the language, paging, channel-wide counts, similar titles, a refusal", async () => {
+    const channel = "threads-list";
+    const cid = (await human("POST", "/api/channels", { name: channel, visibility: "public" })).id as string;
+    const ids: string[] = [];
+    for (const title of ["Picker double fetch", "Nightly deploy fails", "Colour of the band"]) {
+      ids.push((await human("POST", "/api/messages", { channelId: cid, content: `about: ${title}`, title })).threadId);
+    }
+    await human("POST", `/api/threads/${ids[2]}/resolve`, { reason: "done" });
+    const list = async (args: Record<string, unknown>) => {
+      const r = await call("list_threads", { channel_id: channel, ...args });
+      expect(r.isError, r.text).toBe(false);
+      return JSON.parse(r.text);
+    };
+    const got = (b: any) => b.threads.map((t: any) => t.thread_id).sort();
+
+    const all = await list({});
+    expect(all.channel_id).toBe(cid);
+    expect(got(all)).toEqual([...ids].sort());
+    expect(all.counts).toEqual({ open: 2, resolved: 1, unread: 3 });
+    expect(all.hint).toContain("3 thread(s) in this channel have unread");
+
+    const p1 = await list({ limit: 2 });
+    expect(p1.next_cursor).toBeString();
+    const p2 = await list({ limit: 2, cursor: p1.next_cursor });
+    expect([...got(p1), ...got(p2)].sort()).toEqual([...ids].sort());
+    expect([p2.next_cursor, "counts" in p2]).toEqual([null, false]);
+
+    const open = await list({ query: "status:open deploy" });
+    expect(got(open)).toEqual([ids[1]!]);
+    expect(open.query).toMatchObject({ text: "deploy", filters: ["status:open"] });
+    expect(open.hint).toContain("`similar`");
+
+    // Read one: unread_only leaves the other two, ANDed with a query.
+    expect((await call("read_thread", { thread_id: ids[0] })).isError).toBe(false);
+    expect(got(await list({ unread_only: true }))).toEqual([ids[1]!, ids[2]!].sort());
+    expect(got(await list({ unread_only: true, query: "status:open" }))).toEqual([ids[1]!]);
+
+    // The same title both ways: words must all match, a title need only be like it.
+    expect(got(await list({ query: "picker double fetching twice" }))).toEqual([]);
+    expect((await list({ similar: "picker double fetching" })).threads[0].thread_id).toBe(ids[0]);
+
+    const refused = await call("list_threads", { channel_id: channel, query: "-kind:bug" });
+    expect([refused.isError, refused.text]).toEqual([true, expect.stringContaining("A filter cannot be negated: -kind:bug")]);
+
+    const pane = JSON.parse((await call("ui_channel", { channel_id: cid })).text);
+    expect(pane.threads.map((t: any) => t.status)).toEqual(["open", "open", "resolved"]);
+    expect(pane.counts).toEqual({ open: 2, resolved: 1 });
+  }, 60_000);
+
   test("a page read from the middle counts; the replies before it stay unread, for read_thread, the pane and the next brief", async () => {
     const root = await human("POST", "/api/messages", { channelId, content: "Third thread", title: "Third" });
     const tid = root.threadId as string;

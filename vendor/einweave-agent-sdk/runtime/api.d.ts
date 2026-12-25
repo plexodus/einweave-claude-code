@@ -12,7 +12,7 @@
  * ("callers MUST call clear() … skipping it leaks both") rather than the
  * plugin's caller-specific workaround.
  */
-import { type AgentSessions, type HoldRequest, type HoldResult, type ThreadBrief, type ThreadRead, type ThreadReadMark, type DeliveryReason, type DeliveriesResponse, type Doc, type MessageType, type ReplyRef, type Scope, type WorkspaceLinks, type WorkspaceSpace } from "../core";
+import { type AgentSessions, type ChannelThreadList, type HoldRequest, type HoldResult, type ThreadBrief, type ThreadRead, type ThreadReadMark, type DeliveryReason, type DeliveriesResponse, type Doc, type MessageType, type QueryRefusal, type ReplyRef, type Scope, type WorkspaceLinks, type WorkspaceSpace } from "../core";
 import type { Runtime } from "./ports";
 import type { AgentClient } from "./client";
 export declare class ApiRequestError extends Error {
@@ -40,7 +40,7 @@ export interface ChannelSummary {
     [k: string]: unknown;
 }
 /** Open threads in a channel and how many wait for this agent (server #329). `waiting` = `unheld` + `parked`. */
-export interface ChannelThreadCounts {
+export interface ChannelWaitingCounts {
     open: number;
     unheld: number;
     parked: number;
@@ -212,27 +212,7 @@ export interface SearchJumpResponse {
  */
 export type SearchRefusal = {
     error: string;
-} & ({
-    code: "query_too_long";
-    limit: {
-        chars: number;
-        filters: number;
-        words: number;
-    };
-} | {
-    code: "empty_query";
-} | {
-    code: "unknown_filter";
-    token: string;
-    keys: string[];
-} | {
-    code: "unresolved_filter";
-    token: string;
-    suggestions: string[];
-} | {
-    code: "bad_date";
-    token: string;
-} | {
+} & (QueryRefusal | {
     code: "invalid_param";
     param: string;
     message: string;
@@ -269,7 +249,7 @@ export interface MyChannel {
     /** Someone else wrote something this caller has not read. */
     unread: boolean;
     /** Agents only. */
-    threads?: ChannelThreadCounts;
+    threads?: ChannelWaitingCounts;
     [k: string]: unknown;
 }
 export interface MarkReadResult {
@@ -464,6 +444,8 @@ export interface TakeableResult {
 export type { HoldRequest, HoldResult, HoldRefusal } from "../core";
 /** `GET /api/agents/:id/sessions` (RFC-028 D8): `AgentSession` / `AgentSessions` come from the protocol (`core/http.ts`). */
 export type { AgentSession, AgentSessionDetails, AgentSessions } from "../core";
+/** `GET /api/threads?channel=&q=` (`threads.list`): from the protocol (`core/http.ts`). */
+export type { ChannelThreadCounts, ChannelThreadList, ChannelThreadRow } from "../core";
 export interface ThreadSummary {
     id: string;
     /** PR K: the work item key (`EW-112`); null for a thread that never was a work item. Absent from an older server. */
@@ -1031,18 +1013,27 @@ export declare function createApi(rt: Runtime, client: AgentClient): {
         }>;
     };
     threads: {
+        /**
+         * One page of a channel's threads (id or name) in the query language, newest activity first. `q` is required: `""`
+         * is every thread, `status:open` / `is:unread` / `kind:question crash` narrow it. `limit` 1–50 (default 50); pass
+         * `nextCursor` back as `cursor`, with the same `q`. A `q` the server cannot read is a 422 `ApiRequestError` whose
+         * `body` is a `SearchRefusal`; an unknown or unreadable channel is a 404.
+         */
         list: (p: {
             channel: string;
-        }) => Promise<{
-            channelId: string | null;
-            threads: ThreadSummary[];
-        }>;
-        /** Threads in a channel whose TITLE is like `title` (≤ 200 chars), ranked — "is there a thread on this already?". */
+            q: string;
+            cursor?: string;
+            limit?: number;
+        }) => Promise<ChannelThreadList>;
+        /**
+         * Threads in a channel whose TITLE is like `title` (≤ 200 chars), ranked — "is there a thread on this already?".
+         * ⚠️ Under 3 characters the server answers an empty list: not searched, not "none".
+         */
         similar: (p: {
             channel: string;
             title: string;
         }) => Promise<{
-            channelId: string | null;
+            channelId: string;
             threads: ThreadSummary[];
         }>;
         /**

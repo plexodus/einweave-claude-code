@@ -422,6 +422,11 @@ describe("the Inbox and thread tabs", () => {
     const many = channelRows(Array.from({ length: CHANNEL_CAP + 7 }, (_, n) => t(`t${n}`, "open")));
     expect(many.rows.length).toBe(CHANNEL_CAP);
     expect(many.more).toBe(7);
+    // With the channel's counts, `more` is everything not shown: the read itself stops at the cap.
+    const page = Array.from({ length: CHANNEL_CAP }, (_, n) => t(`t${n}`, "open"));
+    expect(channelRows(page, { open: 900, resolved: 100 }).more).toBe(950);
+    expect(channelRows(page).more).toBe(0);
+    expect(channelRows([t("o", "open")], { open: 0, resolved: 0 }).more).toBe(0);
   });
 
   test("ui_channels / ui_channel JSON → views; anything else is an error to show", () => {
@@ -429,6 +434,9 @@ describe("the Inbox and thread tabs", () => {
     expect(channelsView(JSON.stringify({ agent: "bellman", channels: rows }))).toEqual({ agent: "bellman", channels: rows, error: null, loading: false });
     expect(channelsView("This einweave server is too old")).toMatchObject({ channels: [], error: "This einweave server is too old", loading: false });
     expect(channelView(JSON.stringify({ channel_id: "c", threads: [] }))).toEqual({ threads: [], error: null, loading: false });
+    expect(channelView(JSON.stringify({ channel_id: "c", threads: [], counts: { open: 2, resolved: 1 } })).counts).toEqual({ open: 2, resolved: 1 });
+    // Counts that are not there are unknown: absent, never 0.
+    expect("counts" in channelView(JSON.stringify({ threads: [], counts: {} }))).toBe(false);
     expect(channelView("")).toMatchObject({ error: "ui_channel answered nothing", loading: false });
   });
 

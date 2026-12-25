@@ -246,6 +246,8 @@ export interface ChannelThread {
 /** `ui_channel`'s answer for one channel tab, or why it is missing. Name and membership come from its Channels row. */
 export interface ChannelView {
   threads: ChannelThread[]
+  /** The whole channel's, beyond the rows shown. Absent when the plugin process did not say: unknown, never 0. */
+  counts?: { open: number; resolved: number }
   error: string | null
   loading: boolean
   /** When it was read (ms): the head's "Updated HH:MM". */

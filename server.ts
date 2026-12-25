@@ -57,7 +57,7 @@ import { readOrphanedAt, decideStaleNotice, staleNoticeText, findInstalledVersio
 import { resolveProfile, profileLabel } from "./auth/profile";
 import { SignIn, describeCredential, resumedMessage, suspendedMessage, waitFor } from "./auth/login";
 import { PLUGIN_CLIENT_ID } from "./auth/client-id";
-import { Session, createRuntime, isApiRequestError, lossNote, tellsLoss, type Api, type MyWorkspace, type SearchRefusal, type SearchResponse, type SearchThreadRow, type SearchMessageRow, type ReadOutcome, type ThreadReadMark, type DeliveryAdapter, type Entry, type PendingEntry, type ThreadBrief, type SessionStatus, type SessionStop, type MessageRefPreview } from "./vendor/einweave-agent-sdk/index.js";
+import { Session, createRuntime, isApiRequestError, lossNote, tellsLoss, type Api, type MyWorkspace, type SearchResponse, type SearchThreadRow, type SearchMessageRow, type ReadOutcome, type ThreadReadMark, type DeliveryAdapter, type Entry, type PendingEntry, type ThreadBrief, type SessionStatus, type SessionStop, type MessageRefPreview } from "./vendor/einweave-agent-sdk/index.js";
 import { deadline, snippetParts, type SnippetPart, type ReceivedThread, type ReleasedThread } from "./vendor/einweave-agent-sdk/core/index.js";
 import { sessionLock, fileSeqStore, type SessionLockHandle, type LockRecord } from "./vendor/einweave-agent-sdk/node.js";
 import { createHolds } from "./holds";
@@ -95,6 +95,8 @@ import { readLocal, localUi, localForModel, gitBranch, type LocalUi } from "./lo
 import { readSees, writeSees, seesLocal, sweepSees, writeHidden, readHidden, type WindowId } from "./local-share";
 import { resolveStateDir, migrateLegacyState, sweepMigrationTemps } from "./state-dir";
 import { WORK_TOOLS, callWorkTool, labelOf, type WorkDeps } from "./work-tools";
+import { listAnswer, refuseWithTakeable, similarAnswer, threadListAsk, THREADS_PAGE_MAX } from "./thread-list";
+import { queryRefusalError, queryRefusalText } from "./query-refusal";
 import { resolveOptionalThreadArg, resolveThreadArg, THREAD_REF_DOC, type ResolveRef } from "./thread-ref";
 import { sendMessage, isSendRefusal } from "./send-refusals";
 import { TurnList } from "./turn/list";
@@ -2377,7 +2379,7 @@ function onStatus(st: SessionStatus): void {
       lastInvalidSession = { frames: st.lost.frames, from: st.lost.from, at: new Date().toISOString() };
       process.stderr.write(`einweave channel: resume refused — ${st.lost.frames} frame(s) not resumable; continuing as a fresh session\n`);
       notifyModel(
-        `einweave could not resume this session where it left off (${st.lost.frames} update(s) not replayable). Anything addressed to you is redelivered; list_threads shows what else is unread.`,
+        `einweave could not resume this session where it left off (${st.lost.frames} update(s) not replayable). Anything addressed to you is redelivered; list_threads(channel_id, unread_only: true) shows what else is unread in a channel.`,
         "status"
       );
       return;
@@ -3053,6 +3055,8 @@ function apiErrorText(e: unknown): string {
     if (e.status === 429) {
       return `einweave API rate-limited this agent (429) — wait ${e.retryAfterS ?? "a few"} second(s) before retrying; do not retry immediately.`;
     }
+    const refused = queryRefusalError(e.status, e.body);
+    if (refused) return refused;
     return `einweave API error ${e.status}: ${typeof e.body === "string" ? e.body : JSON.stringify(e.body)}`;
   }
   return e instanceof Error ? e.message : String(e);
@@ -3350,12 +3354,12 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           thread_id: {
             type: "string",
             description:
-              "Thread to reply into: its id, a thread link, or a work item key (EW-112). Use the thread_id from the inbound message (or from read_messages) — every message carries the id of the thread it belongs to. Omit to start a new thread — but first check list_threads(channel_id, query) for an existing thread on the same topic and reply into that instead.",
+              "Thread to reply into: its id, a thread link, or a work item key (EW-112). Use the thread_id from the inbound message (or from read_messages) — every message carries the id of the thread it belongs to. Omit to start a new thread — but first check list_threads(channel_id, similar: <its title>) for an existing thread on the same topic and reply into that instead.",
           },
           title: {
             type: "string",
             description:
-              "The new thread's title (root only; ignored on thread replies) — how it is named in the channel's thread list and found by list_threads(query). Pass one whenever you start a thread. Omitted, the server derives one from the first line.",
+              "The new thread's title (root only; ignored on thread replies) — how it is named in the channel's thread list and found by list_threads(similar). Pass one whenever you start a thread. Omitted, the server derives one from the first line.",
           },
           reply_to: {
             type: "string",
@@ -3612,11 +3616,11 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         "A comma means any of (kind:bug,task); label:a label:b means both. " +
         "Filters alone list newest first; list_items lists work items in this same language. Each thread row says where it matched and a snippet " +
         "(hits in **bold**); read_thread(thread_id) reads it. A refused query says why and what " +
-        "would work. Before starting a thread, list_threads(query) is still the duplicate check.",
+        "would work. Before starting a thread, list_threads(similar) is still the duplicate check.",
       inputSchema: {
         type: "object",
         properties: {
-          query: { type: "string", description: "Words, \"phrases\" and filters, as above (max 256 characters)." },
+          query: { type: "string", description: "Words, \"phrases\" and filters, as above (max 8 words, 1024 characters)." },
           type: { type: "string", enum: ["threads", "messages"], description: "threads (default): one row per thread, best message shown; messages: every matching message." },
           sort: { type: "string", enum: ["relevance", "newest"], description: "relevance (default with words) or newest." },
           cursor: { type: "string", description: "The `next` of the previous page, same query." },
@@ -3629,10 +3633,11 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
       name: "list_threads",
       description:
         "List a channel's threads, most recently active first, with each thread's kind, reply " +
-        "count and how many of its messages you have not read. Use it to find which threads need " +
-        "attention, then read_thread(thread_id) to read (and mark read) one. With `query`, it " +
-        "SEARCHES instead: the few threads whose titles are most similar (open ones first) — " +
-        "call it before starting a new thread, and continue a match rather than duplicating it.",
+        "count and how many of its messages you have not read. Every thread by default, resolved ones too, " +
+        "50 at a time; `query` narrows it, `unread_only` leaves those with something new for you. " +
+        "read_thread(thread_id) reads (and marks read) one. BEFORE starting a new thread, call it with " +
+        "`similar`: the few threads whose titles are most like yours (open ones first); continue a match " +
+        "rather than duplicating it.",
       inputSchema: {
         type: "object",
         properties: {
@@ -3642,20 +3647,25 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           },
           unread_only: {
             type: "boolean",
-            description: "Only threads with unread messages (default false).",
+            description: "Only threads with unread messages (default false); combines with query.",
           },
           query: {
             type: "string",
             description:
-              "Search for similar threads by title (at least 3 characters) — what the thread you are about to start would be called.",
+              "Words and filters in the search language (the same as `search`), within this channel: `status:open`, `kind:question status:open deploy`. Words match titles and messages. Not the duplicate check: that is `similar`.",
+          },
+          similar: {
+            type: "string",
+            description:
+              "The title of the thread you are about to start (3 to 200 characters): answers the threads with the most similar titles. Pass it alone with channel_id.",
           },
           takeable: {
             type: "boolean",
             description:
               "RFC-028: instead list the open threads THIS SESSION could take -- addressed to this agent or ones it posted in, then ones with unread posts in channels it follows; not held by this session -- within each, unheld first, then parked, then held by another live session. Numbered; `take N` refers to this list. channel_id is optional with takeable (default: all this agent's channels).",
           },
-          limit: { type: "number", description: "With takeable: page size (default 10, max 50)." },
-          cursor: { type: "string", description: "With takeable: the `next` cursor of the previous page." },
+          limit: { type: "number", description: "Threads per page (default 50, max 50; with takeable: default 10)." },
+          cursor: { type: "string", description: "The previous page's `next_cursor` (with takeable: its `next`), with the same other arguments." },
         },
       },
     },
@@ -4121,30 +4131,10 @@ type SearchRefused = { code: string; token: string | null; suggestions: string[]
 const SEARCH_LIMIT_MAX = 50;
 type SearchView = { query: { text: string; filters: (string | null)[]; sort: string }; type: "threads" | "messages"; results: ({ snippet_parts: SnippetPart[] } & Record<string, unknown>)[]; next: string | null; total: { count: number; capped: boolean } };
 
-/** The server's refusal, phrased: what was wrong, and what would work. */
+/** The server's refusal, phrased: what was wrong, and what would work (`query-refusal.ts`). */
 function searchRefusalText(a: Record<string, unknown> & { code: string }): string {
-  const token = typeof a.token === "string" ? stripControlChars(a.token) : "";
-  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").map(stripControlChars) : []);
-  switch (a.code as SearchRefusal["code"]) {
-    case "unresolved_filter": {
-      const s = list(a.suggestions);
-      // A key with nothing after it yet (`is:`, `in:`): not a miss, a question.
-      if (token.endsWith(":")) return `Pick a value for ${token}`;
-      return `Nothing you can read matches ${token}.` + (s.length ? ` Did you mean: ${s.join(", ")}?` : "");
-    }
-    case "unknown_filter":
-      return `${token} is not a filter. Filters: ${list(a.keys).map((k) => `${k}:`).join(" ")}`;
-    case "bad_date":
-      return `${token} is not a date: use YYYY-MM-DD.`;
-    case "empty_query":
-      return "Type a word or a filter to search.";
-    case "query_too_long":
-      return "That query is too long: use fewer words or filters.";
-    case "invalid_param":
-      return `Bad ${typeof a.param === "string" ? a.param : "parameter"}: ${typeof a.message === "string" ? stripControlChars(a.message) : "refused"}.`;
-    default:
-      return `Search refused (${a.code}).`;
-  }
+  if (a.code === "invalid_param") return `Bad ${typeof a.param === "string" ? stripControlChars(a.param) : "parameter"}: ${typeof a.message === "string" ? stripControlChars(a.message) : "refused"}.`;
+  return queryRefusalText(a) ?? `Search refused (${stripControlChars(a.code)}).`;
 }
 
 /**
@@ -4233,18 +4223,25 @@ const boldParts = (ps: SnippetPart[]) => ps.map((p) => (p.hit ? `**${p.text}**` 
 async function uiChannel(channelIdArg: string) {
   const channelId = channelIdArg.trim();
   if (!channelId) throw new Error("channel_id is required.");
-  const data = await sdkApi((api) => api.threads.list({ channel: channelId }), `Channel ${channelId} not found, or not visible to this agent.`);
-  const threads = data.threads.map((t) => ({
+  const read = (q: string, limit: number) => sdkApi((api) => api.threads.list({ channel: channelId, q, limit }), `Channel ${channelId} not found, or not visible to this agent.`);
+  // Open first, then resolved in what room is left. A failed second read fails the tab: never a list silently missing them.
+  const open = await read("status:open", THREADS_PAGE_MAX);
+  const room = THREADS_PAGE_MAX - open.threads.length;
+  const resolved = room > 0 ? (await read("status:resolved", room)).threads : [];
+  // Two reads are not one moment: a thread resolved in between is in both.
+  const seen = new Set(open.threads.map((t) => t.id));
+  const threads = [...open.threads, ...resolved.filter((t) => !seen.has(t.id))].map((t) => ({
     id: t.id,
-    title: stripControlChars(String(t.title ?? "")),
-    status: t.status ?? null,
-    kind: t.kind ?? null,
-    lastActivityAt: t.lastActivityAt ?? null,
+    title: stripControlChars(t.title),
+    status: t.status,
+    kind: t.kind,
+    lastActivityAt: t.lastActivityAt,
     ...(t.hold
       ? { hold: { state: t.hold.state, holder: t.hold.holder ? { id: t.hold.holder.id, name: cleanOrNull(t.hold.holder.name), online: t.hold.holder.online, parked: t.hold.holder.parked } : null } }
       : {}),
   }));
-  return { channel_id: channelId, threads };
+  // The whole channel's, so the pane can say how many it does not show.
+  return { channel_id: channelId, threads, ...(open.counts ? { counts: { open: open.counts.open, resolved: open.counts.resolved } } : {}) };
 }
 
 function uiSnapshot() {
@@ -5220,6 +5217,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
       case "list_threads": {
         { const gate = requireBridge(); if (gate) return gate; }
         if (args.takeable === true) {
+          refuseWithTakeable(args);
           const limit = Number(args.limit);
           const text = await holds.listTakeable({
             ...(typeof args.channel_id === "string" && args.channel_id ? { channel: args.channel_id } : {}),
@@ -5230,54 +5228,14 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
         }
         const channelArg = args.channel_id as string;
         if (typeof channelArg !== "string" || !channelArg) throw new Error("channel_id is required (omit it only with takeable: true).");
-        // The server resolves a name or an id (as the channel view does).
-        // RFC-015 D5 — `query` turns the list into a similar-titles check (the server ranks and caps it): `similar=`
-        // since RFC-031 web plan PR 2 (a channel's `q` becomes the search language). Sent only when given.
-        const query = typeof args.query === "string" ? args.query.trim() : "";
-        const res = await apiFetch(
-          `/api/threads?channel=${encodeURIComponent(channelArg)}${query ? `&similar=${encodeURIComponent(query)}` : ""}`
-        );
-        if (res.status === 404) throw new Error(`Channel ${channelArg} not found, or not visible to this agent.`);
-        if (!res.ok) throw new Error(`einweave API error ${res.status}: ${await res.text()}`);
-        const data = (await res.json()) as any;
-        // ⚠️ An unknown channel is a 200 with no threads — indistinguishable from
-        // a quiet channel except by `channelId: null`. Reporting it as "No unread
-        // threads." would be a false all-read.
-        if (data.channelId === null) throw new Error(`Unknown channel: ${channelArg}. list_channels shows the valid ones.`);
-        if (typeof data.channelId !== "string") {
-          throw new Error("This einweave server does not support list_threads by name — upgrade the server.");
-        }
-        const channelId: string = data.channelId;
-        const all = (data.threads ?? []).map((t: any) => ({
-          thread_id: t.id,
-          ...(typeof t.key === "string" ? { key: t.key } : {}),
-          title: t.title,
-          // RFC-015 D3 / RFC-029 D2 — discussion | question | task | bug | feature | request.
-          ...(typeof t.kind === "string" ? { kind: t.kind } : {}),
-          status: t.status,
-          replies: t.replyCount ?? 0,
-          // ⚠️ `unread` absent, never defaulted to 0, when the server did not say:
-          // a made-up 0 is a claim that everything is read (see list_channels).
-          ...(typeof t.unreadCount === "number" ? { unread: t.unreadCount } : {}),
-          last_activity: t.lastActivityAt,
-        }));
-        const threads = args.unread_only === true ? all.filter((t: any) => (t.unread ?? 0) > 0) : all;
-        const unreadThreads = all.filter((t: any) => (t.unread ?? 0) > 0).length;
-        const hint = query
-          ? threads.length > 0
-            ? `${threads.length} similar thread(s) — if one is the same topic, continue it with reply(thread_id) instead of starting a new thread.`
-            : "No similar threads — starting a new thread is fine (give it a title)."
-          : unreadThreads > 0
-            ? `${unreadThreads} thread(s) with unread messages — read_thread(thread_id) reads one and marks it read.`
-            : "No unread threads.";
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify({ channel_id: channelId, count: threads.length, hint, threads }, null, 2),
-            },
-          ],
-        };
+        // The server resolves a name or an id, and echoes the id.
+        const ask = threadListAsk(args);
+        const notFound = `Channel ${channelArg} not found, or not visible to this agent. list_channels shows the valid ones.`;
+        const answer =
+          ask.mode === "similar"
+            ? similarAnswer(await sdkApi((api) => api.threads.similar({ channel: channelArg, title: ask.title }), notFound))
+            : listAnswer(await sdkApi((api) => api.threads.list({ channel: channelArg, q: ask.q, cursor: ask.cursor, limit: ask.limit }), notFound), ask);
+        return { content: [{ type: "text", text: JSON.stringify(answer, null, 2) }] };
       }
 
       case "mark_answer": {

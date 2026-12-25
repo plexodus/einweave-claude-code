@@ -63,8 +63,12 @@ type State = {
   threadStatus: number; // status for GET /api/threads/:id/messages
   readStatus: number; // status for POST .../read
   threads: Row[];
-  /** Server shape that predates name resolution: no `channelId` echo. */
-  legacyList: boolean;
+  /** The channel list's `counts` (page 1) and `nextCursor`; `listRefusal` answers its `q` with a 422. */
+  counts: { open: number; resolved: number; unread: number };
+  nextCursor: string | null;
+  listRefusal: Row | null;
+  /** The status:resolved read alone fails (the channel tab's second read). */
+  resolvedFails: boolean;
   /** PUT/DELETE /api/threads/:id/answer — status + `{error}` on refusal. */
   answerStatus: number;
   answerError: string;
@@ -83,7 +87,7 @@ function startStub(): Stub {
   const readBodies: { path: string; body: any }[] = [];
   const answerBodies: any[] = [];
   const acks: { ids: string[]; how: string }[] = [];
-  let st: State = { root: null, replies: [], threadStatus: 200, readStatus: 200, threads: [], legacyList: false, answerStatus: 200, answerError: "", events: [], eventsStatus: 200, work: null, myChannels: [] };
+  let st: State = { root: null, replies: [], threadStatus: 200, readStatus: 200, threads: [], counts: { open: 0, resolved: 0, unread: 0 }, nextCursor: null, listRefusal: null, resolvedFails: false, answerStatus: 200, answerError: "", events: [], eventsStatus: 200, work: null, myChannels: [] };
   let answer: string | null = null; // the thread's accepted answer
   let cursor = 0; // the stored thread read position
   const seen: [number, number][] = []; // the runs that reached this agent
@@ -119,12 +123,27 @@ function startStub(): Stub {
         return st.myChannels === null ? new Response("no", { status: 404 }) : Response.json({ channels: st.myChannels });
       }
       if (url.pathname === "/api/threads" && req.method === "GET") {
-        // Models threads.ts: resolves a name OR an id; an unknown channel is a
-        // 200 with `channelId: null` (NOT a 404 — the real server never 404s it).
+        // Models threads.ts: resolves a name OR an id (unknown = 404); `similar=` is the title check, `q` a page in the
+        // search language with the whole channel's counts on page 1. Neither = the deprecated bare list: refused here,
+        // so nothing in the plugin can lean on it.
         const c = url.searchParams.get("channel");
-        const known = c === CHANNEL_ID || c === CHANNEL_NAME;
-        if (st.legacyList) return Response.json({ threads: known ? st.threads : [] });
-        return Response.json({ channelId: known ? CHANNEL_ID : null, threads: known ? st.threads : [] });
+        if (c !== CHANNEL_ID && c !== CHANNEL_NAME) return Response.json({ error: "Not found" }, { status: 404 });
+        if (url.searchParams.has("similar")) return Response.json({ channelId: CHANNEL_ID, threads: st.threads });
+        const q = url.searchParams.get("q");
+        if (q === null) return Response.json({ error: "the bare list is gone" }, { status: 400 });
+        if (st.listRefusal) return Response.json(st.listRefusal, { status: 422 });
+        const status = q.match(/status:(open|resolved)/)?.[1];
+        if (st.resolvedFails && status === "resolved") return new Response("boom", { status: 500 });
+        const rows = st.threads.filter((t) => (!status || (status === "resolved") === (t.status === "resolved")) && (!q.includes("is:unread") || Number(t.unreadCount) > 0));
+        const tokens = q.split(" ").filter((w) => w.includes(":"));
+        return Response.json({
+          channelId: CHANNEL_ID,
+          threads: rows.slice(0, Number(url.searchParams.get("limit") ?? 50)),
+          nextCursor: st.nextCursor,
+          ...(url.searchParams.has("cursor") ? {} : { counts: st.counts }),
+          query: { text: q.split(" ").filter((w) => w && !w.includes(":")).join(" "), filters: tokens.flatMap((token) => token.split(":")[1]!.split(",").map((value) => ({ key: token.split(":")[0], value, label: token, token }))), sort: "activity" },
+          agent: "Bellman",
+        });
       }
       const ev = url.pathname.match(/^\/api\/threads\/([^/]+)\/events$/);
       if (ev && req.method === "GET") {
@@ -671,20 +690,41 @@ describe("read_thread / list_threads", () => {
     stub.set({
       threads: [
         { id: "t1", title: "Fix \x1b[1mthe\x1b[0m build", status: "open", kind: "task", lastActivityAt: "2026-10-30T09:00:00.000Z", hold: { state: "held", holder: { id: "s1", name: "Bell\x07man", online: true, parked: false } } },
-        { id: "t2", title: "Old", status: "resolved", replyCount: 2 },
+        { id: "t2", title: "Old", status: "resolved", kind: "discussion", lastActivityAt: "2026-10-01T09:00:00.000Z", replyCount: 2 },
       ],
+      counts: { open: 1, resolved: 61, unread: 1 },
     });
     const view = await ok("ui_channel", { channel_id: CHANNEL_ID });
     expect(view).toEqual({
       channel_id: CHANNEL_ID,
       threads: [
         { id: "t1", title: "Fix the build", status: "open", kind: "task", lastActivityAt: "2026-10-30T09:00:00.000Z", hold: { state: "held", holder: { id: "s1", name: "Bellman", online: true, parked: false } } },
-        // An older server sends no hold: absent, not "unheld".
-        { id: "t2", title: "Old", status: "resolved", kind: null, lastActivityAt: null },
+        { id: "t2", title: "Old", status: "resolved", kind: "discussion", lastActivityAt: "2026-10-01T09:00:00.000Z" },
       ],
+      counts: { open: 1, resolved: 61 },
     });
-    expect(stub.calls.filter((c) => c.includes("/api/threads"))).toEqual([`GET /api/threads?channel=${CHANNEL_ID}`]);
+    // Open first; resolved only in the room that is left.
+    expect(stub.calls.filter((c) => c.includes("/api/threads"))).toEqual([
+      `GET /api/threads?channel=${CHANNEL_ID}&q=status%3Aopen&limit=50`,
+      `GET /api/threads?channel=${CHANNEL_ID}&q=status%3Aresolved&limit=49`,
+    ]);
     expect(stub.readBodies).toEqual([]);
+  });
+
+  test("ui_channel: a failed read of the resolved ones fails the tab, never a list silently missing them; one in both reads shows once", async () => {
+    const t = { id: "t1", title: "T", status: "open", kind: "task", lastActivityAt: "x" };
+    stub.set({ threads: [t], resolvedFails: true });
+    expect((await callTool("ui_channel", { channel_id: CHANNEL_ID })).isError).toBe(true);
+    // Resolved between the two reads: same id, both answers.
+    stub.set({ threads: [t, { ...t, status: "resolved" }], resolvedFails: false });
+    expect((await ok("ui_channel", { channel_id: CHANNEL_ID })).threads.map((x: any) => [x.id, x.status])).toEqual([["t1", "open"]]);
+  });
+
+  test("ui_channel: a full page of open threads asks for no resolved ones", async () => {
+    stub.set({ threads: Array.from({ length: 60 }, (_, n) => ({ id: `t${n}`, title: `T${n}`, status: "open", kind: "task", lastActivityAt: "x" })), counts: { open: 60, resolved: 5, unread: 0 } });
+    const view = await ok("ui_channel", { channel_id: CHANNEL_ID });
+    expect(view.threads).toHaveLength(50);
+    expect(stub.calls.filter((c) => c.includes("/api/threads"))).toHaveLength(1);
   });
 
   test("read_thread prints a work item's header: the server's text, what this reader may do, the result to approve (RFC-029 G11)", async () => {
@@ -738,67 +778,97 @@ describe("read_thread / list_threads", () => {
     expect(r.text).toContain(THREAD);
   });
 
-  test("list_threads resolves a channel NAME to its id and reports unread", async () => {
+  const listCalls = () => stub.calls.filter((c) => c.startsWith("GET /api/threads?"));
+
+  test("list_threads: every thread by default (an empty q, never the bare list); the name goes as typed, the id comes back; unread is the CHANNEL's count, not the page's", async () => {
     stub.set({
       threads: [
-        { id: THREAD, title: "Bug", status: "open", replyCount: 3, unreadCount: 2, lastActivityAt: "x" },
-        { id: "t2", title: "Quiet", status: "open", replyCount: 1, unreadCount: 0, lastActivityAt: "y" },
+        { id: THREAD, title: "B\x9b1mug", status: "open", replyCount: 3, unreadCount: 0, lastActivityAt: "x" },
+        { id: "t2", title: "Done", status: "resolved", replyCount: 1, unreadCount: 0, lastActivityAt: "y" },
       ],
+      counts: { open: 70, resolved: 9, unread: 3 },
+      nextCursor: "cur2",
     });
     const body = await ok("list_threads", { channel_id: CHANNEL_NAME });
-    // The name goes to the server as-is; the server resolves it and echoes the id.
-    expect(stub.calls).toContain(`GET /api/threads?channel=${CHANNEL_NAME}`);
-    expect(body.channel_id).toBe(CHANNEL_ID);
-    expect(body.threads.map((t: any) => [t.thread_id, t.unread])).toEqual([[THREAD, 2], ["t2", 0]]);
-    expect(body.hint).toContain("1 thread(s) with unread");
-
-    const unreadOnly = await ok("list_threads", { channel_id: CHANNEL_NAME, unread_only: true });
-    expect(unreadOnly.threads.map((t: any) => t.thread_id)).toEqual([THREAD]);
+    expect(listCalls()).toEqual([`GET /api/threads?channel=${CHANNEL_NAME}&q=`]);
+    expect(body).toMatchObject({ channel_id: CHANNEL_ID, counts: { open: 70, resolved: 9, unread: 3 }, shown: 2, next_cursor: "cur2" });
+    expect(body.threads.map((t: any) => [t.thread_id, t.unread])).toEqual([[THREAD, 0], ["t2", 0]]);
+    expect(body.threads[0].title).toBe("Bug");
+    expect(body.hint).toContain("3 thread(s) in this channel have unread");
+    expect(body.hint).toContain("2 shown, more match");
+    expect(body.hint).not.toContain("No unread");
   });
 
-  test("list_threads(query) checks similar titles: sends similar= (never q, which is the search language), reports kind, and says continue-don't-duplicate (RFC-015 D5)", async () => {
-    stub.set({
-      threads: [
-        { id: THREAD, title: "Picker double-fetch on workspace switch", kind: "question", status: "open", replyCount: 2, unreadCount: 0, lastActivityAt: "x" },
-      ],
-    });
-    const body = await ok("list_threads", { channel_id: CHANNEL_NAME, query: "  picker double fetch & more " });
+  test("list_threads: query is the search language; unread_only adds is:unread in front; cursor and limit page it; page 2 claims nothing about unread", async () => {
+    stub.set({ threads: [{ id: THREAD, title: "Bug", status: "open", replyCount: 3, unreadCount: 2, lastActivityAt: "x" }], counts: { open: 1, resolved: 0, unread: 1 } });
+    const body = await ok("list_threads", { channel_id: CHANNEL_NAME, query: " status:open deploy ", unread_only: true, limit: 99 });
+    expect(listCalls()).toEqual([`GET /api/threads?channel=${CHANNEL_NAME}&q=is%3Aunread+status%3Aopen+deploy&limit=50`]);
+    expect(body.query).toEqual({ text: "deploy", filters: ["is:unread", "status:open"], sort: "activity" });
+    const page2 = await ok("list_threads", { channel_id: CHANNEL_NAME, cursor: "cur2", limit: 5 });
+    expect(listCalls().at(-1)).toBe(`GET /api/threads?channel=${CHANNEL_NAME}&q=&cursor=cur2&limit=5`);
+    expect("counts" in page2).toBe(false);
+    expect(page2.hint).not.toMatch(/unread/i);
+    expect(page2.hint).toContain("list again without cursor");
+    // The server echoes one filter per value: each token once.
+    expect((await ok("list_threads", { channel_id: CHANNEL_NAME, query: "kind:bug,task" })).query.filters).toEqual(["kind:bug,task"]);
+  });
+
+  test("list_threads: a title sent as `query` that finds nothing never reads as 'no duplicate': it says how to check", async () => {
+    stub.set({ threads: [] });
+    const body = await ok("list_threads", { channel_id: CHANNEL_NAME, query: "picker double fetch" });
+    expect(body.hint).toContain("No thread in this channel matches.");
+    expect(body.hint).toContain("`similar`");
+    expect(body.hint).not.toMatch(/starting a new thread is fine|No unread/);
+    // Every match may be read already, or on the page before: neither is "no thread matches".
+    const unread = await ok("list_threads", { channel_id: CHANNEL_NAME, query: "deploy", unread_only: true });
+    expect(unread.hint).toContain("No UNREAD thread");
+    expect((await ok("list_threads", { channel_id: CHANNEL_NAME, query: "deploy", cursor: "c" })).hint).not.toContain("matches");
+  });
+
+  test("list_threads(similar) checks titles: sends similar= and no q, and says continue-don't-duplicate (RFC-015 D5)", async () => {
+    stub.set({ threads: [{ id: THREAD, title: "Picker double-fetch on workspace switch", kind: "question", status: "open", replyCount: 2, unreadCount: 0, lastActivityAt: "x" }] });
+    const body = await ok("list_threads", { channel_id: CHANNEL_NAME, similar: "  picker double fetch & more " });
     // Trimmed and URL-encoded (a title can hold &, #, ?).
-    expect(stub.calls).toContain(`GET /api/threads?channel=${CHANNEL_NAME}&similar=picker%20double%20fetch%20%26%20more`);
+    expect(listCalls()).toEqual([`GET /api/threads?channel=${CHANNEL_NAME}&similar=picker+double+fetch+%26+more`]);
     expect(body.threads[0]).toMatchObject({ thread_id: THREAD, kind: "question" });
     expect(body.hint).toContain("1 similar thread(s)");
     expect(body.hint).toContain("reply(thread_id)");
-
     stub.set({ threads: [] });
-    const none = await ok("list_threads", { channel_id: CHANNEL_NAME, query: "nightly deploy" });
-    expect(none.hint).toContain("No similar threads");
+    expect((await ok("list_threads", { channel_id: CHANNEL_NAME, similar: "nightly deploy" })).hint).toContain("No similar threads");
   });
 
-  test("list_threads WITHOUT a query sends no similar= and no q (the plain list is unchanged)", async () => {
-    stub.set({ threads: [] });
-    await ok("list_threads", { channel_id: CHANNEL_NAME });
-    expect(stub.calls).toContain(`GET /api/threads?channel=${CHANNEL_NAME}`);
-    expect(stub.calls.some((c) => c.includes("&q=") || c.includes("&similar="))).toBe(false);
+  test("list_threads: what `similar` cannot be combined with, or is too short to check, is refused before any request", async () => {
+    for (const [args, says] of [
+      [{ similar: "picker", query: "status:open" }, "Pass one"],
+      [{ similar: "picker", cursor: "c" }, "takes no cursor"],
+      [{ similar: "picker", limit: 5 }, "takes no cursor"],
+      [{ similar: "picker", unread_only: true }, "takes no cursor"],
+      [{ similar: "ab" }, "at least 3 characters"],
+      [{ similar: "  " }, "nothing was searched"],
+      [{ similar: "x".repeat(201) }, "at most 200"],
+      [{ similar: "picker", takeable: true }, "takes no similar"],
+      [{ query: "picker", unread_only: true, takeable: true }, "takes no query or unread_only"],
+    ] as const) {
+      const r = await callTool("list_threads", { channel_id: CHANNEL_NAME, ...args });
+      expect([r.isError, r.text]).toEqual([true, expect.stringContaining(says)]);
+    }
+    expect(listCalls()).toEqual([]);
   });
 
-  test("an unknown channel is an error, never a false 'No unread threads.'", async () => {
+  test("list_threads: a refused query says what is wrong and what would work, never raw JSON", async () => {
+    stub.set({ listRefusal: { error: "unresolved_filter", code: "unresolved_filter", token: "kind:bugg", suggestions: ["kind:bug"] } });
+    const r = await callTool("list_threads", { channel_id: CHANNEL_NAME, query: "kind:bugg" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("einweave refused (422 unresolved_filter) — Nothing you can read matches kind:bugg. Did you mean: kind:bug?");
+    expect(r.text).not.toContain("{");
+  });
+
+  test("an unknown channel is an error, never a false 'No unread threads'", async () => {
     const r = await callTool("list_threads", { channel_id: "no-such-channel" });
     expect(r.isError).toBe(true);
-    expect(r.text).toContain("Unknown channel: no-such-channel");
+    expect(r.text).toContain("Channel no-such-channel not found");
   });
 
-  test("a server that cannot say which channel it resolved is refused", async () => {
-    stub.set({ legacyList: true, threads: [] });
-    const r = await callTool("list_threads", { channel_id: CHANNEL_NAME });
-    expect(r.isError).toBe(true);
-    expect(r.text).toContain("upgrade the server");
-  });
-
-  test("list_threads leaves unread ABSENT when the server does not report it", async () => {
-    stub.set({ threads: [{ id: THREAD, title: "Bug", status: "open", replyCount: 3, lastActivityAt: "x" }] });
-    const body = await ok("list_threads", { channel_id: CHANNEL_ID });
-    expect("unread" in body.threads[0]).toBe(false);
-  });
   test("PR K: read_thread, mark_answer and list_threads take and show item keys; a bare id asks for no key lookup", async () => {
     stub.set({ work: { text: "bug · todo" }, threads: [{ id: THREAD, key: "EW-7", title: "Bug", status: "open", replyCount: 1, lastActivityAt: "x" }, { id: "t2", key: null, title: "Chat", status: "open", replyCount: 0, lastActivityAt: "y" }] });
     const byKey = await ok("read_thread", { thread_id: "ew-7", mark_read: false });

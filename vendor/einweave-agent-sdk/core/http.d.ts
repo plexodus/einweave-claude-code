@@ -714,6 +714,186 @@ declare const HTTP: {
             hiddenTurnThreads: number;
         }[] | null;
     };
+    channelThreadCounts: {
+        open: number;
+        resolved: number;
+        unread: number;
+    };
+    channelThreadRow: {
+        working?: {
+            kind: "agent" | "human";
+            id: string;
+            handle: string | null;
+            name: string | null;
+        }[] | undefined;
+        waiting?: {
+            kind: "agent" | "human";
+            id: string;
+            handle: string | null;
+            name: string | null;
+        }[] | undefined;
+        hold?: {
+            state: "parked" | "held" | "unheld";
+            holder: {
+                parked: boolean;
+                id: string | null;
+                name: string | null;
+                online: boolean;
+            } | null;
+        } | undefined;
+        lastReply?: {
+            kind: "text" | "code" | "attachment";
+            id: string;
+            excerpt: string;
+            sender: {
+                kind: "agent" | "human";
+                id: string;
+                handle: string | null;
+                name: string | null;
+            } | null;
+        } | null | undefined;
+        workingMore?: number | undefined;
+        needsYou?: {
+            kind: "agent" | "human";
+            id: string;
+            handle: string | null;
+            name: string | null;
+        }[] | undefined;
+        needsYouMore?: number | undefined;
+        waitingMore?: number | undefined;
+        status: "triage" | "open" | "todo" | "resolved" | "in_progress" | "needs_input" | "in_review";
+        title: string;
+        conclusion: string | null;
+        key: string | null;
+        kind: "question" | "discussion" | "task" | "bug" | "feature" | "request";
+        id: string;
+        channelId: string;
+        createdAt: string;
+        titleSource: "derived" | "explicit";
+        resolvedReason: "done" | "not_planned" | "duplicate" | "outdated" | "cannot_reproduce" | null;
+        answerMessageId: string | null;
+        updatedAt: string;
+        lastSeq: number;
+        unreadCount: number;
+        replyCount: number;
+        rootMessageId: string | null;
+        createdBy: string;
+        lastActivityAt: string;
+    };
+    channelThreadList: {
+        agentId?: string | undefined;
+        counts?: {
+            open: number;
+            resolved: number;
+            unread: number;
+        } | undefined;
+        agent: string;
+        channelId: string;
+        threads: {
+            working?: {
+                kind: "agent" | "human";
+                id: string;
+                handle: string | null;
+                name: string | null;
+            }[] | undefined;
+            waiting?: {
+                kind: "agent" | "human";
+                id: string;
+                handle: string | null;
+                name: string | null;
+            }[] | undefined;
+            hold?: {
+                state: "parked" | "held" | "unheld";
+                holder: {
+                    parked: boolean;
+                    id: string | null;
+                    name: string | null;
+                    online: boolean;
+                } | null;
+            } | undefined;
+            lastReply?: {
+                kind: "text" | "code" | "attachment";
+                id: string;
+                excerpt: string;
+                sender: {
+                    kind: "agent" | "human";
+                    id: string;
+                    handle: string | null;
+                    name: string | null;
+                } | null;
+            } | null | undefined;
+            workingMore?: number | undefined;
+            needsYou?: {
+                kind: "agent" | "human";
+                id: string;
+                handle: string | null;
+                name: string | null;
+            }[] | undefined;
+            needsYouMore?: number | undefined;
+            waitingMore?: number | undefined;
+            status: "triage" | "open" | "todo" | "resolved" | "in_progress" | "needs_input" | "in_review";
+            title: string;
+            conclusion: string | null;
+            key: string | null;
+            kind: "question" | "discussion" | "task" | "bug" | "feature" | "request";
+            id: string;
+            channelId: string;
+            createdAt: string;
+            titleSource: "derived" | "explicit";
+            resolvedReason: "done" | "not_planned" | "duplicate" | "outdated" | "cannot_reproduce" | null;
+            answerMessageId: string | null;
+            updatedAt: string;
+            lastSeq: number;
+            unreadCount: number;
+            replyCount: number;
+            rootMessageId: string | null;
+            createdBy: string;
+            lastActivityAt: string;
+        }[];
+        nextCursor: string | null;
+        query: {
+            text: string;
+            sort: string;
+            filters: {
+                label: string;
+                key: string;
+                value: string;
+                token: string;
+            }[];
+        };
+    };
+    queryRefusal: {
+        code: "query_too_long";
+        limit: {
+            chars: number;
+            filters: number;
+            words: number;
+        };
+    } | {
+        code: "empty_query";
+    } | {
+        code: "unknown_filter";
+        token: string;
+        keys: string[];
+    } | {
+        code: "negated_filter";
+        token: string;
+    } | {
+        code: "unresolved_filter";
+        token: string;
+        suggestions: string[];
+    } | {
+        code: "conflicting_filter";
+        token: string;
+        conflicts: string;
+    } | {
+        code: "bad_value";
+        token: string;
+        expected: string[];
+    } | {
+        code: "bad_date";
+        token: string;
+    };
 };
 type _ThreadRead = typeof HTTP.threadRead;
 /**
@@ -768,4 +948,21 @@ type _AgentSessions = typeof HTTP.agentSessions;
  */
 export interface AgentSessions extends _AgentSessions {
 }
+type _ChannelThreadCounts = typeof HTTP.channelThreadCounts;
+/** The whole channel's `open` / `resolved` / `unread` threads, whatever the list's `q` narrowed to. */
+export interface ChannelThreadCounts extends _ChannelThreadCounts {
+}
+type _ChannelThreadRow = typeof HTTP.channelThreadRow;
+/** One thread of a channel's list. `hold`: this agent's own (absent for a person). */
+export interface ChannelThreadRow extends _ChannelThreadRow {
+}
+type _ChannelThreadList = typeof HTTP.channelThreadList;
+/**
+ * `GET /api/threads?channel=&q=`: one page, newest activity first. `nextCursor` null on the last page; `counts` on the
+ * first page only (absent = not said, never zero); `query` is the `q` as the server read it.
+ */
+export interface ChannelThreadList extends _ChannelThreadList {
+}
+/** Why the server refused a `q` (search, the Work list, a channel's list): by `code`, with the `token` it stopped at. */
+export type QueryRefusal = typeof HTTP.queryRefusal;
 export {};

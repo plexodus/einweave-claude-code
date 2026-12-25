@@ -2175,17 +2175,19 @@ export const register: Register = on => {
       const row = ch.channels.find(c => c.id === id)
       // Take is refused outside membership; a row not (yet) in the Channels list is not judged here.
       const member = row ? row.role !== null : true
-      const { rows, more } = channelRows(cv.threads)
+      const { rows, more } = channelRows(cv.threads, cv.counts)
+      // One number for the head and the note under the list; the Channels row's until this tab's own read is in.
+      const openCount = cv.counts?.open ?? row?.threads?.open
       const name = t.open.find(x => x.id === id)?.title ?? id
       frame = {
         id,
         head: [
           titleRow('head:channel', {
             title: <Text key="n" color={PALETTE.brand} weight="bold" wrap="truncate-end">{name}</Text>,
-            tail: row?.threads ? [<Text key="c" dimColor>{`${row.threads.open} open`}</Text>] : [],
+            tail: openCount !== undefined ? [<Text key="c" dimColor>{`${openCount} open`}</Text>] : [],
             right: updated('stamp', cv.at),
           }),
-          headLine('head:channel:line', member ? 'Open threads, latest activity first.' : 'Following, not a member: join in the web app to take.', { dimColor: true }),
+          headLine('head:channel:line', member ? 'Open, then resolved. Latest activity first.' : 'Following, not a member: join in the web app to take.', { dimColor: true }),
         ],
         blocks: spaced([
           ...(cv.error ? [prose('error', cv.error, 'red')] : []),

@@ -986,9 +986,10 @@ export function channelsView(text: string): ChannelsView {
 /** `ui_channel`'s JSON → a channel tab; anything else is an error to show. */
 export function channelView(text: string): ChannelView {
   try {
-    const o = JSON.parse(text) as { threads?: ChannelThread[] }
+    const o = JSON.parse(text) as { threads?: ChannelThread[]; counts?: ChannelView['counts'] }
     if (!o || !Array.isArray(o.threads)) throw new Error('no threads')
-    return { threads: o.threads, error: null, loading: false }
+    const counts = typeof o.counts?.open === 'number' && typeof o.counts.resolved === 'number' ? { counts: o.counts } : {}
+    return { threads: o.threads, ...counts, error: null, loading: false }
   } catch {
     return { threads: [], error: text || 'ui_channel answered nothing', loading: false }
   }
@@ -1025,11 +1026,15 @@ export function holdBadge(hold: ChannelThread['hold'], heldHere: boolean): { tex
 /** A channel tab shows at most this many threads; the web app has the rest. */
 export const CHANNEL_CAP = 50
 
-/** A channel tab's rows: open threads first, then resolved, each in the server's order; cut at the cap. */
-export function channelRows(threads: ChannelThread[]): { rows: (ChannelThread & { resolved: boolean })[]; more: number } {
+/**
+ * A channel tab's rows: open threads first, then resolved, each in the server's order; cut at the cap. `more` is the
+ * rest of the channel by its `counts`; without them (an MCP process from before 0.62), only what was cut here is known.
+ */
+export function channelRows(threads: ChannelThread[], counts?: ChannelView['counts']): { rows: (ChannelThread & { resolved: boolean })[]; more: number } {
   const marked = threads.map(t => ({ ...t, resolved: t.status === 'resolved' }))
   const ordered = [...marked.filter(t => !t.resolved), ...marked.filter(t => t.resolved)]
-  return { rows: ordered.slice(0, CHANNEL_CAP), more: Math.max(0, ordered.length - CHANNEL_CAP) }
+  const rows = ordered.slice(0, CHANNEL_CAP)
+  return { rows, more: Math.max(0, (counts ? counts.open + counts.resolved : ordered.length) - rows.length) }
 }
 
 /** One search hit as the plugin's `/search` route answers it (server.ts `searchPage`): a thread row, or a message row (`message_id` + `thread_title`). */

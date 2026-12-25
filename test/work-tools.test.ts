@@ -7,6 +7,7 @@
 import { test, expect, describe } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { queryEchoView } from "../query-refusal";
 import { callWorkTool, labelOf, describeRefusal, renderThreadEventContent, WORK_TOOLS, type WorkDeps } from "../work-tools";
 
 type Sent = { method: string; path: string; body?: unknown };
@@ -265,6 +266,22 @@ describe("refusals name the fix", () => {
     const t = describeRefusal(422, { error: "missing_fields", code: "missing_fields", missing: ["what_happened", "steps"] }, "");
     expect(t).toContain("422 missing_fields");
     expect(t).toContain("missing required fields: what_happened, steps");
+  });
+
+  // Every tool that takes the search language says a refused query the same way (query-refusal.ts). Red: a code dropped
+  // from its table, or describeRefusal printing the JSON again.
+  test("a refused query, per code: the token and what would work; no JSON", () => {
+    const say = (b: Record<string, unknown>) => describeRefusal(422, { error: b.code, ...b }, "");
+    expect(say({ code: "unresolved_filter", token: "in:#opz", suggestions: ["in:#ops"] })).toBe("einweave refused (422 unresolved_filter) — Nothing you can read matches in:#opz. Did you mean: in:#ops?");
+    expect(say({ code: "unresolved_filter", token: "is:", suggestions: ["is:answered", "is:unread"] })).toBe("einweave refused (422 unresolved_filter) — Pick a value for is: (is:answered, is:unread)");
+    expect(say({ code: "unknown_filter", token: "chan:ops", keys: ["in", "from"] })).toContain("chan:ops is not a filter. Filters: in: from:");
+    expect(say({ code: "negated_filter", token: "-kind:bug" })).toContain("cannot be negated: -kind:bug");
+    expect(say({ code: "conflicting_filter", token: "is:unanswered", conflicts: "is:answered" })).toContain("is:unanswered contradicts is:answered");
+    expect(say({ code: "bad_value", token: "is:x\x1b[1m", expected: ["unread"] })).toContain("is:x is not a value it takes. Expected: unread.");
+    expect(say({ code: "bad_date", token: "due:x" })).toContain("use YYYY-MM-DD");
+    expect(say({ code: "query_too_long", limit: {} })).toContain("too long");
+    expect(queryEchoView({ text: "a\x1b[1mb", filters: [{ token: "in:#o\x07ps" }, { token: "in:#ops" }], sort: "x" })).toEqual({ text: "ab", filters: ["in:#ops"], sort: "x" });
+    for (const code of ["negated_filter", "bad_value", "query_too_long"]) expect(say({ code, token: "a:b" })).not.toContain("{");
   });
 
   test("not_allowed carries field, who may and the remedy", () => {
