@@ -34,7 +34,7 @@ import {
   tellsLoss,
   userAgent,
   wsHtu
-} from "./index-ypxnkfww.js";
+} from "./index-za9n3619.js";
 
 // src/runtime/runtime.ts
 function unref(handle) {
@@ -1278,7 +1278,7 @@ function withDetails(base, details) {
 }
 
 // src/runtime/sdk-version.generated.ts
-var SDK_VERSION = "0.55.0";
+var SDK_VERSION = "0.60.0";
 
 // src/runtime/api.ts
 var HTTP_TIMEOUT_MS = 20000;
@@ -1387,9 +1387,9 @@ function createApi(rt, client) {
     const s = p.toString();
     return s ? `?${s}` : "";
   };
-  const markRun = async (path, fromSeq, lastReadSeq) => {
+  const markRun = async (path, body) => {
     try {
-      return { read: await req("POST", path, { body: { fromSeq, lastReadSeq } }) };
+      return { read: await req("POST", path, { body }) };
     } catch (readError) {
       return { readError };
     }
@@ -1399,7 +1399,7 @@ function createApi(rt, client) {
     const last = page.replies[page.replies.length - 1]?.seq ?? (!sinceSeq ? page.parent?.seq : undefined);
     if (last === undefined)
       return Promise.resolve({});
-    return markRun(`/api/threads/${encodeURIComponent(threadId)}/read`, sinceSeq ?? 0, last);
+    return markRun(`/api/threads/${encodeURIComponent(threadId)}/read`, { runs: [[sinceSeq ?? 0, last]] });
   };
   return {
     channels: {
@@ -1419,7 +1419,7 @@ function createApi(rt, client) {
         const channelId = page.messages[0]?.channelId;
         if (p.markRead === false || !contiguous || seqs.length === 0 || !channelId)
           return page;
-        return { ...page, ...await markRun(`/api/channels/${encodeURIComponent(channelId)}/read`, p.sinceSeq ?? 0, Math.max(...seqs)) };
+        return { ...page, ...await markRun(`/api/channels/${encodeURIComponent(channelId)}/read`, { fromSeq: p.sinceSeq ?? 0, lastReadSeq: Math.max(...seqs) }) };
       },
       create: (channelId, body) => req("POST", "/api/messages", { body: withClientMsgId({ channelId, ...body }) }),
       location: (id) => req("GET", `/api/messages/${encodeURIComponent(id)}/location`),
@@ -1479,7 +1479,7 @@ function createApi(rt, client) {
       children: (threadId) => req("GET", `/api/threads/${encodeURIComponent(threadId)}/children`)
     },
     work: {
-      list: (p = {}) => req("GET", `/api/threads${qs({ scope: "work", channel: p.channel, q: p.q, sort: p.sort, limit: p.limit, cursor: p.cursor })}`),
+      list: (p = {}) => req("GET", `/api/threads${qs({ scope: "work", channel: p.channel, space: p.space, q: p.q, sort: p.sort, limit: p.limit, cursor: p.cursor })}`),
       schema: (p = {}) => req("GET", `/api/work-schema${qs({ channel: p.channel })}`)
     },
     agents: {

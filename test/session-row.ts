@@ -20,6 +20,7 @@ export function sessionRow(over: Partial<Omit<AgentSession, "holds">> & { id: st
     runtimeTitle: null,
     capabilities: [],
     kind: "session",
+    gateway: false,
     scope: { mode: "all", channelIds: [] },
     state: "live",
     online: true,

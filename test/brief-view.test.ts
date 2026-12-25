@@ -51,7 +51,7 @@ describe("renderBrief", () => {
     expect(body.replies.filter((r: any) => r.new).map((r: any) => r.id)).toEqual(["m4", "m5"]);
     expect(body.thread.channel).toBe("#general");
     expect(v.ackIds).toEqual(["m4", "m5"]);
-    expect(v.readTo).toBe(6);
+    expect(v.readRuns).toEqual([[3, 6]]);
     expect(v.dropped).toBe(0);
   });
 
@@ -79,13 +79,35 @@ describe("renderBrief", () => {
     expect(bodyOf(tight.text).hint).toContain(`3 replies left out to fit; read the unread ones with read_thread(thread_id: "${T}", since_seq: 5).`);
   });
 
-  test("the read mark stops at the first reply in the run not rendered in full", () => {
+  test("the read mark holds only replies rendered in full: the run up to the first that was not, then each one alone", () => {
     const dropped = renderBrief(brief(), opts({ maxChars: 1 }));
-    expect(dropped.readTo).toBe(5); // 6 was left out
+    expect(dropped.readRuns).toEqual([[3, 5]]); // 6 was left out
     const excerpted = renderBrief(brief({ replies: [row(2), row(3), row(4), row(5, { excerpt: { shown: 10, total: 900 } }), row(6)], folded: [{ id: "m4", reasons: ["thread"] }] }), opts());
-    expect(excerpted.readTo).toBe(4);
+    expect(excerpted.readRuns).toEqual([[3, 4], [5, 6]]); // 5 was cut: it stays unread, 6 was shown
     expect(bodyOf(excerpted.text).replies.find((r: any) => r.seq === 5).excerpt).toContain("10/900");
-    expect(renderBrief(brief({ readRun: null }), opts()).readTo).toBeNull();
+    // No run from the position (its first unread reply is an excerpt): what was shown whole still counts.
+    const first = renderBrief(brief({ replies: [row(4, { excerpt: { shown: 10, total: 900 } }), row(8)], folded: [], readRun: null }), opts());
+    expect(first.readRuns).toEqual([[7, 8]]);
+    // Nothing unread shown: nothing to mark. And never more runs than the server takes.
+    expect(renderBrief(brief({ replies: [row(2), row(3)], folded: [], readRun: null }), opts()).readRuns).toEqual([]);
+    const many = Array.from({ length: 60 }, (_, i) => row(10 + i * 2));
+    expect(renderBrief(brief({ replies: many, folded: [], readRun: null }), opts()).readRuns).toHaveLength(50);
+  });
+
+  test("a reply above the position that already reached the agent (`seen`) is context, not unread, and no hole in the run", () => {
+    // Position 3, 4 and 5 seen before (a page read from the middle); 6 and 7 unread.
+    const b = brief({
+      thread: { ...brief().thread, readSeq: 3, seen: [[3, 5]] } as never,
+      replies: [row(4), row(5), row(6), row(7)],
+      folded: [],
+      readRun: { fromSeq: 3, toSeq: 7 },
+    });
+    const full = renderBrief(b, opts());
+    expect(full.readRuns).toEqual([[3, 7]]);
+    const v = renderBrief(b, opts({ maxChars: full.text.length - 300 }));
+    expect(bodyOf(v.text).replies.map((r: any) => r.seq)).toEqual([6, 7]); // the seen ones went first
+    expect(bodyOf(v.text).hint).toContain("2 replies left out to fit (already read).");
+    expect(v.readRuns).toEqual([[3, 7]]); // what was shown is marked, though 4 and 5 were dropped
   });
 
   test("a take of a thread this session already held says so", () => {

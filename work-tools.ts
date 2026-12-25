@@ -336,7 +336,7 @@ export const WORK_TOOLS = [
     description:
       "List work items across the channels this agent reads, in the search language (the same as `search`). Filters alone list; " +
       "words also match titles. Every item matches by default, resolved ones too — open only is status:open. " +
-      "Keys: kind:task|bug|feature|request · status:open|resolved|todo|in_progress|in_review|… · assignee:me|none|@handle · in:#channel · " +
+      "Keys: kind:task|bug|feature|request · status:open|resolved|todo|in_progress|in_review|… · assignee:me|none|@handle · in:#channel · space:name · " +
       "label:name · severity:critical|major|minor · parent:BD-12 (sub-items) · attention:not_picked_up|quiet|stuck|any · " +
       "due:<YYYY-MM-DD · updated:>YYYY-MM-DD · resolved-in:component[@version] · no:assignee|review|due · is:unread. " +
       "A comma means any of (kind:bug,task); label:a label:b means both. Examples: `status:open assignee:me`, `kind:bug status:open label:flake`. " +

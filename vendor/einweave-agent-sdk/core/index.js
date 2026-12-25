@@ -73,6 +73,7 @@ import {
   isP256PublicJwk,
   joinStateSeq,
   jwkThumbprint,
+  keyPrefixes,
   lossNote,
   matchItemKeys,
   messageText,
@@ -94,7 +95,7 @@ import {
   userAgent,
   validateItemPrefix,
   wsHtu
-} from "../index-ypxnkfww.js";
+} from "../index-za9n3619.js";
 export {
   ADDRESSED_REASONS,
   AGENT_SERVER_CAPABILITIES,
@@ -170,6 +171,7 @@ export {
   isP256PublicJwk,
   joinStateSeq,
   jwkThumbprint,
+  keyPrefixes,
   lossNote,
   matchItemKeys,
   messageText,

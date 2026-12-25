@@ -36,9 +36,36 @@ export interface ItemKeyMatch {
     key: string;
 }
 /**
- * Every key in a text, for the workspace's own prefixes (`me.workspace()`: `itemPrefix` +
- * `itemPrefixAliases`) — only those, because the shape alone also fits `UTF-8` and `SHA-256`.
- * Reads plain text: skip code and link nodes yourself.
+ * One space of the caller's workspace as `me.workspace()` and `work.schema()` carry it (RFC-043): a
+ * space the caller SEES, with its work item prefix and the ones it used to have.
+ */
+export interface WorkspaceSpace {
+    id: string;
+    isDefault: boolean;
+    itemPrefix: string;
+    itemPrefixAliases: string[];
+    /** The space's name (its home channel's). Absent from a server older than RFC-043 PR 2b, as the next three are. */
+    name?: string;
+    /** Its home channel is private. */
+    private?: boolean;
+    /** Archived: every channel in it is too. Its keys still resolve. */
+    archived?: boolean;
+    /** Its home channel — only when the caller can read it; a newer server leaves it out otherwise. */
+    homeChannelId?: string;
+}
+/**
+ * THE key grammar of the caller: every prefix, current and retired, of every space it sees
+ * (`me.workspace().spaces`) — what to hand `matchItemKeys`. Refetch it on a `space` change and on
+ * any `channel` change (a channel's change can show or hide a space).
+ */
+export declare const keyPrefixes: (spaces: readonly {
+    itemPrefix: string;
+    itemPrefixAliases: readonly string[];
+}[]) => string[];
+/**
+ * Every key in a text, for the caller's prefixes (`keyPrefixes(me.workspace().spaces)`) — only
+ * those, because the shape alone also fits `UTF-8` and `SHA-256`. Reads plain text: skip code and
+ * link nodes yourself.
  */
 export declare const matchItemKeys: (text: string, prefixes: readonly string[]) => ItemKeyMatch[];
 /** What a typed thread reference names, before the server is asked anything. */

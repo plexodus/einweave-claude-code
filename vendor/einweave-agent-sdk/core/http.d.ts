@@ -32,11 +32,12 @@ declare const HTTP: {
             occurredAt: string;
         } | null | undefined;
         span?: {
-            to: string | null;
             from: string | null;
+            to: string | null;
         } | undefined;
         thread: {
-            status: "todo" | "resolved" | "open" | "triage" | "in_progress" | "needs_input" | "in_review";
+            status: "triage" | "open" | "todo" | "resolved" | "in_progress" | "needs_input" | "in_review";
+            seen: number[][];
             title: string;
             links: {
                 type: "release" | "pull_request" | "commit" | "branch" | "issue" | "build" | "deploy" | "url";
@@ -246,16 +247,17 @@ declare const HTTP: {
         repliedElsewhere: number;
     };
     readMark: {
+        advanced?: true | undefined;
         ok: true;
         threadId: string;
         lastReadSeq: number;
         readAt: string;
-        advanced: boolean;
         moved: boolean;
     };
     brief: {
         thread: {
-            status: "todo" | "resolved" | "open" | "triage" | "in_progress" | "needs_input" | "in_review";
+            status: "triage" | "open" | "todo" | "resolved" | "in_progress" | "needs_input" | "in_review";
+            seen: number[][];
             title: string;
             conclusion: string | null;
             key: string | null;
@@ -395,13 +397,13 @@ declare const HTTP: {
         };
         arrival: {
             at: string;
-            via: "reply" | "start" | "take" | "handover" | "release" | "settled" | "access_lost" | "grant_end" | "unassigned" | "replaced" | "carry" | "lease";
             from: {
                 client: string | null;
                 id: string | null;
                 name: string | null;
                 host: string | null;
             } | null;
+            via: "reply" | "start" | "take" | "handover" | "release" | "settled" | "access_lost" | "grant_end" | "unassigned" | "replaced" | "carry" | "lease";
             lastTurn: {
                 at: string | null;
                 state: string;
@@ -428,7 +430,8 @@ declare const HTTP: {
     holdResult: {
         brief?: {
             thread: {
-                status: "todo" | "resolved" | "open" | "triage" | "in_progress" | "needs_input" | "in_review";
+                status: "triage" | "open" | "todo" | "resolved" | "in_progress" | "needs_input" | "in_review";
+                seen: number[][];
                 title: string;
                 conclusion: string | null;
                 key: string | null;
@@ -568,13 +571,13 @@ declare const HTTP: {
             };
             arrival: {
                 at: string;
-                via: "reply" | "start" | "take" | "handover" | "release" | "settled" | "access_lost" | "grant_end" | "unassigned" | "replaced" | "carry" | "lease";
                 from: {
                     client: string | null;
                     id: string | null;
                     name: string | null;
                     host: string | null;
                 } | null;
+                via: "reply" | "start" | "take" | "handover" | "release" | "settled" | "access_lost" | "grant_end" | "unassigned" | "replaced" | "carry" | "lease";
                 lastTurn: {
                     at: string | null;
                     state: string;
@@ -611,6 +614,7 @@ declare const HTTP: {
         agentId: string;
     };
     agentSession: {
+        gateway: boolean;
         parked: boolean;
         state: "parked" | "live";
         kind: "gateway" | "session" | "observer" | null;
@@ -661,6 +665,7 @@ declare const HTTP: {
     agentSessions: {
         agentId: string;
         sessions: {
+            gateway: boolean;
             parked: boolean;
             state: "parked" | "live";
             kind: "gateway" | "session" | "observer" | null;
@@ -723,7 +728,7 @@ type _ThreadMessageRow = typeof HTTP.row;
 export interface ThreadMessageRow extends _ThreadMessageRow {
 }
 type _ThreadReadMark = typeof HTTP.readMark;
-/** `POST /api/threads/:id/read`: `advanced: false` when the run did not reach the reader's position. */
+/** `POST /api/threads/:id/read`: the reader's position after it, and whether anything `moved`. */
 export interface ThreadReadMark extends _ThreadReadMark {
 }
 type _ThreadBrief = typeof HTTP.brief;

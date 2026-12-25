@@ -11,10 +11,11 @@ const change = (over: Partial<Change>): Change => ({ id: "A".repeat(22), entity:
 const z = { principalId: "p-z", name: "@z" };
 
 describe("changeMoves", () => {
-  test("channel rows move the names; workspace_settings the workspace; an agent row its name; the rest nothing", () => {
+  test("channel rows move the names; workspace_settings the workspace; a space both; an agent row its name; the rest nothing", () => {
     expect(changeMoves(change({ entity: "channel" }))).toEqual({ channels: true, workspace: false, agent: null });
     expect(changeMoves(change({ entity: "channel_members" }))).toEqual({ channels: true, workspace: false, agent: null });
     expect(changeMoves(change({ entity: "workspace_settings" }))).toEqual({ channels: false, workspace: true, agent: null });
+    expect(changeMoves(change({ entity: "space" }))).toEqual({ channels: true, workspace: true, agent: null });
     expect(changeMoves(change({ entity: "agent", entityId: "a-1" }))).toEqual({ channels: false, workspace: false, agent: "a-1" });
     for (const entity of ["workspace", "agent_settings", "agent_managers", "me"] as const) {
       expect(changeMoves(change({ entity }))).toEqual({ channels: false, workspace: false, agent: null });

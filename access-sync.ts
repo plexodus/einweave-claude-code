@@ -4,11 +4,13 @@
  * The server tells an agent's session about:
  *   - its own access: its `channel_members` rows, and the `channel` rows of the channels it is in;
  *   - its own agent rows, and those of the agents it manages;
- *   - the workspace markers.
+ *   - the workspace markers, a public space among them.
  *
  * This window caches three things a change can move:
- *   - the channel names. These are for display only: a typed name resolves on the server.
- *   - the workspace (`myWorkspace`). `workspace_settings` moves its item prefix. No path here reads the prefix
+ *   - the channel names. These are for display only: a typed name resolves on the server. A channel in a space is
+ *     named `Space/channel`, so a `space` change moves them too.
+ *   - the workspace (`myWorkspace`). `workspace_settings` moves its item prefix; `space` the spaces it
+ *     lists, and theirs. (A `channel` change can move that list too, but nothing here reads it.) No path here reads the prefix
  *     today (a typed key is resolved by the server); the cache is kept true anyway.
  *   - agent names: its own, and the receipt names.
  * A `resync` moves all three.
@@ -20,9 +22,9 @@ import type { SessionStatus } from "./vendor/einweave-agent-sdk/index.js";
 export type Change = Extract<SessionStatus, { kind: "change" }>["change"];
 
 export interface ChangeMoves {
-  /** The channel-name map: a channel this agent is in was renamed, created, joined, left or deleted. */
+  /** The channel-name map: a channel this agent is in was renamed, created, joined, left or deleted; or its space was. */
   channels: boolean;
-  /** The workspace cache (`myWorkspace`): `workspace_settings` moves its item prefix. */
+  /** The workspace cache (`myWorkspace`): its item prefix, and the spaces this agent sees. */
   workspace: boolean;
   /** An agent's name: this agent's own (`entityId === agentId`), or an agent it manages (a receipt names it). */
   agent: string | null;
@@ -30,8 +32,8 @@ export interface ChangeMoves {
 
 export function changeMoves(c: Change): ChangeMoves {
   return {
-    channels: c.entity === "channel" || c.entity === "channel_members",
-    workspace: c.entity === "workspace_settings",
+    channels: c.entity === "channel" || c.entity === "channel_members" || c.entity === "space",
+    workspace: c.entity === "workspace_settings" || c.entity === "space",
     agent: c.entity === "agent" ? c.entityId : null,
   };
 }
