@@ -86,6 +86,7 @@ function startStub(): Stub {
   let st: State = { root: null, replies: [], threadStatus: 200, readStatus: 200, threads: [], legacyList: false, answerStatus: 200, answerError: "", events: [], eventsStatus: 200, work: null, myChannels: [] };
   let answer: string | null = null; // the thread's accepted answer
   let cursor = 0; // the stored thread read position
+  const seen: [number, number][] = []; // the runs that reached this agent
   const agentAuth = createAgentAuthRoutes();
   agentAuth.addEnrolmentKey(ENROLMENT_KEY);
 
@@ -147,15 +148,17 @@ function startStub(): Stub {
         return req.json().catch(() => null).then((body: any) => {
           readBodies.push({ path: url.pathname, body });
           if (st.readStatus !== 200) return new Response("boom", { status: st.readStatus });
-          // Models threads.ts: advance only if the stored position reaches
-          // fromSeq; clamp to the head; never backwards.
-          const all = [...(st.root ? [st.root] : []), ...st.replies];
-          const head = all.length ? Math.max(...all.map((r) => Number(r.seq))) : 0;
-          if (body?.fromSeq !== undefined && cursor < body.fromSeq) {
-            return Response.json({ ok: true, advanced: false, threadId: m[1], lastReadSeq: cursor });
+          // Models threads.ts `markDisplayed`: the run's posts are seen; the position moves past every
+          // post seen without a hole, and stops before the first one that was not.
+          if (!Array.isArray(body?.runs)) return Response.json({ error: "this stub takes runs only" }, { status: 400 });
+          const was = cursor;
+          seen.push(...body.runs);
+          for (const seq of [...(st.root ? [st.root] : []), ...st.replies].map((r) => Number(r.seq)).sort((x, y) => x - y)) {
+            if (seq <= cursor) continue;
+            if (!seen.some(([from, to]) => from < seq && seq <= to)) break;
+            cursor = seq;
           }
-          cursor = Math.max(cursor, Math.min(body?.lastReadSeq ?? head, head));
-          return Response.json({ ok: true, advanced: true, threadId: m[1], lastReadSeq: cursor });
+          return Response.json({ ok: true, threadId: m[1], lastReadSeq: cursor, moved: cursor > was, readAt: new Date().toISOString() });
         });
       }
       if (m && m[2] === "messages" && req.method === "GET") {
@@ -170,7 +173,7 @@ function startStub(): Stub {
           const page = below.slice(-limit);
           return Response.json({
             parent: st.root, replies: page,
-            thread: { id: THREAD, channelId: CHANNEL_ID, title: "Bug: threaded replies", kind: "question", status: "open", replyCount: st.replies.length, readSeq: cursor, ...(st.work ? { work: st.work } : {}) },
+            thread: { id: THREAD, channelId: CHANNEL_ID, title: "Bug: threaded replies", kind: "question", status: "open", replyCount: st.replies.length, readSeq: cursor, seen, ...(st.work ? { work: st.work } : {}) },
             hasMore: st.replies.some((r) => Number(r.seq) >= Number(before)),
             hasOlder: below.length > page.length,
             olderCount: below.length - page.length,
@@ -187,7 +190,7 @@ function startStub(): Stub {
             id: THREAD, channelId: CHANNEL_ID, title: "Bug: threaded replies", kind: "question",
             ...(st.work ? { key: "EW-7" } : { key: null }),
             status: answer ? "resolved" : "open", answerMessageId: answer, replyCount: st.replies.length,
-            readSeq: cursor,
+            readSeq: cursor, seen,
             ...(st.work ? { work: st.work } : {}),
           },
           hasMore: after.length > limit,
@@ -323,7 +326,7 @@ describe("read_thread / list_threads", () => {
     expect(body.next_since_seq).toBe(14);
     expect(body.channel_id).toBe(CHANNEL_ID);
     // Marked to 14 — what was READ — never to the head (15), which was not returned.
-    expect(stub.readBodies).toEqual([{ path: `/api/threads/${THREAD}/read`, body: { fromSeq: 0, lastReadSeq: 14 } }]);
+    expect(stub.readBodies).toEqual([{ path: `/api/threads/${THREAD}/read`, body: { runs: [[0, 14]] } }]);
     expect(body.marked_read_up_to).toBe(14);
     const q = new URLSearchParams(stub.calls.find((c) => c.includes("/messages"))!.split("?")[1]);
     expect(q.get("limit")).toBe("2");
@@ -343,8 +346,8 @@ describe("read_thread / list_threads", () => {
     expect(body.replies.map((r: any) => r.content)).toEqual(["r3"]);
     expect(body.has_more).toBe(false);
     expect(stub.readBodies.map((b) => b.body)).toEqual([
-      { fromSeq: 0, lastReadSeq: 14 },
-      { fromSeq: 14, lastReadSeq: 15 },
+      { runs: [[0, 14]] },
+      { runs: [[14, 15]] },
     ]);
     expect(body.marked_read_up_to).toBe(15);
   });
@@ -361,12 +364,24 @@ describe("read_thread / list_threads", () => {
     expect(fromCursor.hint).not.toContain("You have read up to");
   });
 
-  test("a read starting ABOVE the stored position is not marked, and says where to catch up", async () => {
+  test("a read starting ABOVE the stored position counts for its own page, and says which replies before it are still unread", async () => {
     // E.g. since_seq copied off a live reply: replies 13 and 14 were never read.
     const body = await ok("read_thread", { thread_id: THREAD, since_seq: 14 });
-    expect(stub.readBodies.map((b) => b.body)).toEqual([{ fromSeq: 14, lastReadSeq: 15 }]);
-    expect(body.marked_read_up_to).toBeUndefined();
-    expect(body.mark_read_skipped).toContain("since_seq: 0");
+    expect(stub.readBodies.map((b) => b.body)).toEqual([{ runs: [[14, 15]] }]);
+    expect(body.marked_read_up_to).toBeUndefined(); // 13 and 14 are not read: "up to" would be false
+    expect(body.unread_before).toContain("your read position is seq 0");
+    expect(body.unread_before).toContain("since_seq: 0)");
+    expect(body.hint).toContain("No replies after these."); // never "Caught up" beside it
+    // The pane agrees: 15 is read though the position is still 0; the replies skipped are new.
+    const view = await ok("ui_thread", { thread_id: THREAD });
+    expect(view.messages.filter((m: any) => m.new).map((m: any) => m.seq)).toEqual([12, 13, 14]);
+    // Reading the skipped ones closes the hole: the position passes 15 too, which is not read again.
+    const caughtUp = await ok("read_thread", { thread_id: THREAD, limit: 2 });
+    expect(caughtUp.marked_read_up_to).toBe(15);
+    expect(caughtUp.unread_before).toBeUndefined();
+    // The hint skips what this page's mark closed over: the position it says is the one AFTER the mark.
+    expect(caughtUp.hint).toContain("You have read up to seq 15");
+    expect(caughtUp.hint).toContain("since_seq: 15) skips to them");
   });
 
   test("a real thread that is rootless and empty is NOT reported as a message_id mix-up", async () => {

@@ -12,7 +12,7 @@
  * ("callers MUST call clear() … skipping it leaks both") rather than the
  * plugin's caller-specific workaround.
  */
-import { type AgentSessions, type HoldRequest, type HoldResult, type ThreadBrief, type ThreadRead, type ThreadReadMark, type DeliveryReason, type DeliveriesResponse, type Doc, type MessageType, type ReplyRef, type Scope, type WorkspaceLinks } from "../core";
+import { type AgentSessions, type HoldRequest, type HoldResult, type ThreadBrief, type ThreadRead, type ThreadReadMark, type DeliveryReason, type DeliveriesResponse, type Doc, type MessageType, type ReplyRef, type Scope, type WorkspaceLinks, type WorkspaceSpace } from "../core";
 import type { Runtime } from "./ports";
 import type { AgentClient } from "./client";
 export declare class ApiRequestError extends Error {
@@ -31,7 +31,11 @@ interface RequestOpts {
 export declare function request(rt: Runtime, client: AgentClient, method: string, path: string, opts: RequestOpts, retried?: boolean, busyRetried?: boolean): Promise<unknown>;
 export interface ChannelSummary {
     id: string;
+    /** RFC-043 D16: the FULL name — `Space/channel`, bare for a space's home or a channel in the default space. */
     name: string;
+    /** RFC-043 D16: its space, and its name inside it (`marketing` of `Micronomy/marketing`). Absent from an older server. */
+    spaceId?: string;
+    bareName?: string;
     visibility?: "public" | "private";
     [k: string]: unknown;
 }
@@ -53,11 +57,14 @@ export interface MyWorkspace {
     webUrl: string | null;
     links: WorkspaceLinks | null;
     /**
-     * PR K: the prefix of this workspace's work item keys (`EW` in `EW-112`) and the ones it used to
-     * have — hand both to core `matchItemKeys` to find keys in text. Absent from an older server.
+     * RFC-043: the spaces this caller sees, each with its work item prefix and retired ones — the key
+     * grammar is ALL of them: core `keyPrefixes(spaces)` → `matchItemKeys`. Refetch on a `space` change
+     * and on any `channel` change.
      */
-    itemPrefix?: string | null;
-    itemPrefixAliases?: string[];
+    spaces: WorkspaceSpace[];
+    /** The DEFAULT space's prefix (`EW` in `EW-112`) and its retired ones — PR K's fields; read `spaces` for keys. */
+    itemPrefix: string | null;
+    itemPrefixAliases: string[];
 }
 /** One resolved key of `GET /api/threads/keys`. */
 export interface ResolvedItemKey {
@@ -115,6 +122,7 @@ export interface SearchQueryEcho {
 }
 export interface SearchChannelRef {
     id: string;
+    /** RFC-043 D16: the FULL name — `Space/channel`, bare for a space's home or a channel in the default space. */
     name: string;
     archived: boolean;
 }
@@ -280,8 +288,8 @@ export type ThreadPageQuery = {
     include?: "doc";
 };
 /** What a read-and-mark (`messages.read` / `threads.read`) did with its run: `read` when the POST answered, `readError` when it failed — neither when nothing was to be marked. */
-export interface ReadOutcome {
-    read?: MarkReadResult;
+export interface ReadOutcome<Mark = MarkReadResult> {
+    read?: Mark;
     readError?: unknown;
 }
 export interface MessageEnvelope {
@@ -416,6 +424,7 @@ export interface ThreadRowThread {
 /** A row of an agent's thread lists: the thread, its channel, this agent's hold. */
 export interface ThreadRow {
     thread: ThreadRowThread;
+    /** RFC-043 D16: the FULL name — `Space/channel`, bare for a space's home or a channel in the default space. */
     channel: {
         id: string;
         name: string;
@@ -826,6 +835,8 @@ export interface WorkChildren {
 export interface WorkListQuery {
     /** One channel (id or name), as a built-in narrowing; omitted = every channel the caller reads. `in:#name` in `q` says the same. */
     channel?: string;
+    /** One space (id or name), as a built-in narrowing, ANDed with `channel`; one the caller does not see lists nothing. `space:name` in `q` says the same. An older server refuses it (400 `invalid_param`). */
+    space?: string;
     /**
      * The RFC-031 query (`kind:bug status:open assignee:me crash`) — the language `search` takes, with the
      * same meaning. No hidden default: empty = every work item, resolved too; open only = `status:open`.
@@ -853,6 +864,7 @@ export interface WorkListItem {
     status: WorkStatus;
     title: string;
     channelId: string;
+    /** RFC-043 D16: the FULL name — `Space/channel`, bare for a space's home or a channel in the default space. */
     channelName: string;
     assignee: WorkPrincipal | null;
     resolvedReason: string | null;
@@ -921,9 +933,11 @@ export interface WorkSchema {
         color: string | null;
         description: string | null;
     }[];
-    /** PR K: the workspace's work item key prefix, and the ones it used to have. Absent from an older server. */
-    itemPrefix?: string | null;
-    itemPrefixAliases?: string[];
+    /** RFC-043: the spaces the caller sees, with their prefixes — the key grammar (core `keyPrefixes`). */
+    spaces: WorkspaceSpace[];
+    /** The default space's work item key prefix, and the ones it used to have (PR K's fields). */
+    itemPrefix: string | null;
+    itemPrefixAliases: string[];
     /** With `channel`: that channel's settings. */
     channel?: {
         id: string;
@@ -1086,12 +1100,11 @@ export declare function createApi(rt: Runtime, client: AgentClient): {
         readPage: (threadId: string, p?: ThreadPageQuery) => Promise<ThreadRead>;
         /**
          * Mark what a `readPage(threadId, { sinceSeq })` page covered as read — the one rule for every agent. The
-         * read is the contiguous run `(sinceSeq ?? 0, last reply returned]`: the server advances only if the reader
-         * already reaches `fromSeq` (`read.advanced`), so a page read from the middle of a thread you have not read
-         * up to never marks the gap. An empty first page (no `sinceSeq`, or 0) marks the root alone; nothing to mark
+         * read is the run `(sinceSeq ?? 0, last reply returned]`. A page from the middle of a thread you have not read
+         * up to counts for its own posts; the ones before it stay unread. An empty first page (no `sinceSeq`, or 0) marks the root alone; nothing to mark
          * → `{}`. Never throws: a failed mark is `readError` (those messages WERE read).
          */
-        markReturned: (threadId: string, sinceSeq: number | undefined, page: Pick<ThreadRead, "parent" | "replies">) => Promise<ReadOutcome>;
+        markReturned: (threadId: string, sinceSeq: number | undefined, page: Pick<ThreadRead, "parent" | "replies">) => Promise<ReadOutcome<ThreadReadMark>>;
         /**
          * Read a page of a thread AND mark what it covered as read: `readPage` + `markReturned`, for a host whose
          * page reaches the reader as it returns. `sinceSeq` omitted = from the first reply; `markRead: false` peeks.
@@ -1102,7 +1115,7 @@ export declare function createApi(rt: Runtime, client: AgentClient): {
          */
         read: (threadId: string, p?: ThreadPageQuery & {
             markRead?: boolean;
-        }) => Promise<ThreadRead & ReadOutcome>;
+        }) => Promise<ThreadRead & ReadOutcome<ThreadReadMark>>;
         /**
          * The thread brief WITHOUT taking (design 2026-12-10): what this session would be handed on a take — its
          * owed messages whole (`folded`), unread and context replies, `readRun`, `more`, `arrival`. Writes nothing.
@@ -1116,9 +1129,17 @@ export declare function createApi(rt: Runtime, client: AgentClient): {
         }>;
         /** ALWAYS the thread route (RFC-018 D8: "`parentId` is never sent") — never `channelId`. */
         reply: (threadId: string, body: SendBody) => Promise<SendResult>;
+        /**
+         * `{ runs: [[from, to], …] }`: these posts REACHED the reader (above `from`, up to `to`) — they are read, and what
+         * lies between the runs stays unread. `{ lastReadSeq }`, or nothing (the whole thread): DISMISS, done up to
+         * there without having read it. After a page read use `markReturned`; after a brief, `runs: [[readRun.fromSeq, to]]`.
+         */
         markRead: (threadId: string, body?: {
+            runs: [from: number, to: number][];
+        } | {
             lastReadSeq?: number;
-            fromSeq?: number;
+            fromSeq?: never;
+            runs?: never;
         }) => Promise<ThreadReadMark>;
         markAnswer: (threadId: string, messageId: string) => Promise<ThreadResult>;
         unmarkAnswer: (threadId: string) => Promise<ThreadResult>;

@@ -373,4 +373,28 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("thread brief: take against the real A
     expect(r.isError, r.text).toBe(false);
     expect(JSON.parse(r.text).marked_read_up_to).toBe(Number(reply.seq));
   }, 60_000);
+
+  test("a page read from the middle counts; the replies before it stay unread, for read_thread, the pane and the next brief", async () => {
+    const root = await human("POST", "/api/messages", { channelId, content: "Third thread", title: "Third" });
+    const tid = root.threadId as string;
+    const say = async (content: string) => Number((await human("POST", `/api/threads/${tid}/messages`, { content })).seq);
+    const [one, two, three] = [await say("one"), await say("two"), await say("three")];
+
+    const middle = await call("read_thread", { thread_id: tid, since_seq: two });
+    expect(middle.isError, middle.text).toBe(false);
+    const m = JSON.parse(middle.text);
+    expect(m.replies.map((r: any) => r.content)).toEqual(["three"]);
+    expect(m.marked_read_up_to).toBeUndefined();
+    expect(m.unread_before).toContain("is still unread");
+
+    const pane = JSON.parse((await call("ui_thread", { thread_id: tid })).text);
+    expect(pane.messages.filter((x: any) => x.new && !x.root).map((x: any) => x.seq)).toEqual([one, two]);
+
+    // The take's brief marks what it showed as READ (`seen` holds it), not as a dismiss (which moves the position alone).
+    const t = await call("take", { ref: tid });
+    expect(t.isError, t.text).toBe(false);
+    const row = async () => (await q("SELECT last_read_seq, seen @> $3::int8 AND seen @> $4::int8 AS seen FROM thread_cursors WHERE thread_id = $1 AND principal_id = $2", [tid, seed.agentId, one, two]))[0];
+    expect(await until(async () => Number((await row())?.last_read_seq) === three, 5_000), JSON.stringify(await row())).toBe(true);
+    expect((await row()).seen).toBe(true);
+  }, 60_000);
 });

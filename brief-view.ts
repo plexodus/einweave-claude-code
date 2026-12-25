@@ -1,14 +1,15 @@
 /**
  * The thread brief as the model reads it (design 2026-12-10, step 2b): what a `take` hands the session, rendered in
  * `read_thread`'s shape (the same row `shape`, JSON) so one reader reads both the same way. Pure: the caller acks
- * `folded` and marks `readTo` AFTER this returns (nothing fallible after the ack).
+ * `folded` and marks `readRuns` AFTER this returns (nothing fallible after the ack).
  *
  * - Folded rows (owed, shown in full) are acked by the caller once rendered; a folded row this process already
  *   PUSHED (`alreadyShown`) is a one-line reference, not repeated and not acked — the host's receipt owns it.
  * - Size: the text stays within `maxChars`. Over it, context replies go first (oldest first), then unread from the
- *   end; a folded reply never goes. What is not rendered is neither acked nor marked: `readTo` is the read run
- *   clipped to the last reply rendered in full.
+ *   end; a folded reply never goes. What is not rendered is neither acked nor marked: `readRuns` hold only
+ *   replies rendered in full.
  */
+import { isUnread } from "./read-state";
 import type { ThreadBrief } from "./vendor/einweave-agent-sdk/index.js";
 import { quoteName } from "./session-name";
 
@@ -27,12 +28,15 @@ export interface BriefViewOptions {
   taken?: boolean;
 }
 
+/** Most runs the server takes in one mark (its `MAX_RUNS_PER_READ`); replies past it stay unread. */
+const MAX_READ_RUNS = 50;
+
 export interface BriefView {
   text: string;
   /** Folded ids rendered in full: ack these. */
   ackIds: string[];
-  /** Mark read up to here (`readRun.fromSeq` → this), or null: nothing to mark. */
-  readTo: number | null;
+  /** What to mark read, `[from, to]` = above `from`, up to `to`: the unread replies rendered in full. Empty: nothing. */
+  readRuns: [from: number, to: number][];
   /** Replies the size guard left out. */
   dropped: number;
 }
@@ -99,7 +103,7 @@ export function arrivalLine(a: ThreadBrief["arrival"], now: number): string | nu
 
 export function renderBrief(b: ThreadBrief, o: BriefViewOptions): BriefView {
   const folded = new Set(b.folded.map((f) => f.id));
-  const readSeq = b.thread.readSeq;
+  const unread = (r: { seq: number }) => isUnread(b.thread, r.seq);
   const threadId = b.thread.id;
 
   const rowOf = (r: Row) => {
@@ -113,10 +117,10 @@ export function renderBrief(b: ThreadBrief, o: BriefViewOptions): BriefView {
     };
   };
 
-  // Drop order: context (seq <= readSeq) oldest first, then unread newest first. Never a folded one.
+  // Drop order: context (already read) oldest first, then unread newest first. Never a folded one.
   const order = [
-    ...b.replies.filter((r) => r.seq <= readSeq && !folded.has(r.id)),
-    ...b.replies.filter((r) => r.seq > readSeq && !folded.has(r.id)).reverse(),
+    ...b.replies.filter((r) => !unread(r) && !folded.has(r.id)),
+    ...b.replies.filter((r) => unread(r) && !folded.has(r.id)).reverse(),
   ];
   const kept = new Set(b.replies.map((r) => r.id));
 
@@ -125,9 +129,9 @@ export function renderBrief(b: ThreadBrief, o: BriefViewOptions): BriefView {
   const droppedNote = (shown: number): string | null => {
     const dropped = b.replies.length - shown;
     if (dropped === 0) return null;
-    const unread = b.replies.filter((r) => !kept.has(r.id) && r.seq > readSeq).map((r) => r.seq);
+    const left = b.replies.filter((r) => !kept.has(r.id) && unread(r)).map((r) => r.seq);
     const n = `${dropped} repl${dropped === 1 ? "y" : "ies"} left out to fit`;
-    return unread.length > 0 ? `${n}; read the unread ones with read_thread(thread_id: "${threadId}", since_seq: ${Math.min(...unread) - 1}).` : `${n} (already read).`;
+    return left.length > 0 ? `${n}; read the unread ones with read_thread(thread_id: "${threadId}", since_seq: ${Math.min(...left) - 1}).` : `${n} (already read).`;
   };
 
   const build = () => {
@@ -175,16 +179,23 @@ export function renderBrief(b: ThreadBrief, o: BriefViewOptions): BriefView {
     .filter((r) => !o.alreadyShown(r.id))
     .map((r) => r.id);
 
-  // The server's run covers replies shown in full; it stops at the first one this render did not show in full.
-  let readTo: number | null = null;
+  // The server's run, from the position: every unread reply in it is in the brief. It stops at the first UNREAD one this
+  // render did not show in full (one read before, dropped for size, is no hole).
+  const bySeq = [...b.replies].sort((x, y) => x.seq - y.seq);
+  const readRuns: [number, number][] = [];
   if (b.readRun) {
-    readTo = b.readRun.fromSeq;
-    for (const r of b.replies.filter((x) => x.seq > b.readRun!.fromSeq && x.seq <= b.readRun!.toSeq).sort((x, y) => x.seq - y.seq)) {
-      if (!fullyShown(r)) break;
-      readTo = r.seq;
+    const { fromSeq, toSeq } = b.readRun;
+    let to = fromSeq;
+    for (const r of bySeq.filter((x) => x.seq > fromSeq && x.seq <= toSeq)) {
+      if (!fullyShown(r) && unread(r)) break;
+      to = r.seq;
     }
-    if (readTo === b.readRun.fromSeq) readTo = null;
+    if (to > fromSeq) readRuns.push([fromSeq, to]);
   }
+  // Past it (after an excerpt, or an owed reply shown on its own) each reply shown in full counts for itself alone: the
+  // brief may have left out unread ones between two of them.
+  const past = readRuns[0]?.[1] ?? 0;
+  for (const r of bySeq) if (r.seq > past && unread(r) && fullyShown(r) && readRuns.length < MAX_READ_RUNS) readRuns.push([r.seq - 1, r.seq]);
 
-  return { text: out.text, ackIds, readTo, dropped: out.dropped };
+  return { text: out.text, ackIds, readRuns, dropped: out.dropped };
 }

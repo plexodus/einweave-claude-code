@@ -161,9 +161,9 @@ declare const WIRE: {
     received: {
         title: string | null;
         at: string;
+        from: string;
         key: string | null;
         via: "handover" | "lease";
-        from: string;
         threadId: string;
         channelId: string;
         channelName: string;
@@ -246,9 +246,9 @@ declare const WIRE: {
         received?: {
             title: string | null;
             at: string;
+            from: string;
             key: string | null;
             via: "handover" | "lease";
-            from: string;
             threadId: string;
             channelId: string;
             channelName: string;
@@ -473,12 +473,17 @@ declare const WIRE: {
     change: {
         hint?: {
             name?: string | undefined;
-            channelId?: string | undefined;
+            agentId?: string | undefined;
             readReceipts?: "hidden" | "shown" | undefined;
             readReceiptsPolicy?: "user_controlled" | "on" | "off" | undefined;
             threadIds?: string[] | undefined;
+            inbox?: {
+                kind: "thread" | "session_request" | "request_pair" | "gateway_digest";
+                id: string;
+            }[] | undefined;
+            agents?: string[] | undefined;
         } | undefined;
-        reason?: "removed" | "made_private" | "manager_removed" | "left" | undefined;
+        reason?: "expired" | "removed" | "made_private" | "manager_removed" | "left" | "ended" | undefined;
         by?: {
             manager?: {
                 name: string;
@@ -488,7 +493,7 @@ declare const WIRE: {
             principalId: string;
         } | undefined;
         id: string;
-        entity: "thread" | "channel" | "channel_members" | "workspace_member" | "read_receipts" | "workspace" | "workspace_settings" | "workspace_invitations" | "agent" | "agent_settings" | "agent_managers" | "label" | "me";
+        entity: "thread" | "channel" | "session" | "channel_members" | "workspace_member" | "read_receipts" | "workspace" | "workspace_settings" | "workspace_invitations" | "agent" | "agent_settings" | "agent_managers" | "label" | "me" | "space";
         entityId: string;
         op: "upsert" | "delete";
         cursor: string;

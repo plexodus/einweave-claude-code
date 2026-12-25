@@ -57,7 +57,7 @@ import { readOrphanedAt, decideStaleNotice, staleNoticeText, findInstalledVersio
 import { resolveProfile, profileLabel } from "./auth/profile";
 import { SignIn, describeCredential, resumedMessage, suspendedMessage, waitFor } from "./auth/login";
 import { PLUGIN_CLIENT_ID } from "./auth/client-id";
-import { Session, createRuntime, isApiRequestError, lossNote, tellsLoss, type Api, type MyWorkspace, type SearchRefusal, type SearchResponse, type SearchThreadRow, type SearchMessageRow, type ReadOutcome, type DeliveryAdapter, type Entry, type PendingEntry, type ThreadBrief, type SessionStatus, type SessionStop, type MessageRefPreview } from "./vendor/einweave-agent-sdk/index.js";
+import { Session, createRuntime, isApiRequestError, lossNote, tellsLoss, type Api, type MyWorkspace, type SearchRefusal, type SearchResponse, type SearchThreadRow, type SearchMessageRow, type ReadOutcome, type ThreadReadMark, type DeliveryAdapter, type Entry, type PendingEntry, type ThreadBrief, type SessionStatus, type SessionStop, type MessageRefPreview } from "./vendor/einweave-agent-sdk/index.js";
 import { deadline, snippetParts, type SnippetPart, type ReceivedThread, type ReleasedThread } from "./vendor/einweave-agent-sdk/core/index.js";
 import { sessionLock, fileSeqStore, type SessionLockHandle, type LockRecord } from "./vendor/einweave-agent-sdk/node.js";
 import { createHolds } from "./holds";
@@ -101,6 +101,7 @@ import { TurnList } from "./turn/list";
 import { parseTurnPost } from "./turn/post";
 import { TOOL_TURN } from "./turn/tools";
 import { agentNames, seenLine } from "./receipt-line";
+import { isUnread, type ReadState } from "./read-state";
 import { changeMoves, Reloader, takesStatus, type Change } from "./access-sync";
 import { quoteName, sessionNameOf } from "./session-name";
 import { CheckoutSource, checkoutDetails } from "./checkout";
@@ -2896,9 +2897,11 @@ function requireBridge(): { content: { type: "text"; text: string }[] } | null {
  * read cursor. Marking from there would, via the server's GREATEST, sweep
  * everything below the page into "read" unseen (found in review: a newest-page
  * read correctly marked nothing, then its own "poll from since_seq: 100" hint
- * marked roots 1..80 read). `fromSeq` makes the server advance only when its
- * stored position already reaches the start of this read; otherwise it answers
- * `advanced: false` and nothing moves.
+ * marked roots 1..80 read). A CHANNEL read sends `fromSeq`: the server advances
+ * only when its stored position already reaches the start of this read; otherwise
+ * it answers `advanced: false` and nothing moves (`channelMark`). A THREAD read
+ * sends the run it returned: that page is read wherever it sits, and the replies
+ * skipped before it stay unread (`threadMark`).
  *
  * A failure is REPORTED, never thrown: the read itself succeeded, and failing it
  * over bookkeeping would make the model retry a read that already worked.
@@ -3246,9 +3249,8 @@ async function takeWithBrief(args: Record<string, any>, o: { channel?: string; t
           confirmReturned(view.ackIds, who);
           // Acked: the gate's drops are decided, so pushes of every thread go on while the run is marked.
           openGate(new Set(view.ackIds));
-          if (view.readTo !== null && b.readRun) {
-            const run = { fromSeq: b.readRun.fromSeq, lastReadSeq: view.readTo };
-            await creds.withApi((api) => api.threads.markRead(threadId, run)).catch(() => {});
+          if (view.readRuns.length > 0) {
+            await creds.withApi((api) => api.threads.markRead(threadId, { runs: view.readRuns })).catch(() => {});
           }
           return view.text;
         },
@@ -3262,7 +3264,8 @@ async function takeWithBrief(args: Record<string, any>, o: { channel?: string; t
   }
 }
 
-function readMark(fromSeq: number, r: ReadOutcome): { marked_read_up_to?: number; mark_read_skipped?: string; mark_read_error?: string } {
+/** A CHANNEL read's mark, as read_messages reports it. */
+function channelMark(fromSeq: number, r: ReadOutcome): { marked_read_up_to?: number; mark_read_skipped?: string; mark_read_error?: string } {
   if (r.readError !== undefined) return { mark_read_error: apiErrorText(r.readError) };
   if (!r.read) return {};
   if (r.read.advanced === false) {
@@ -3275,6 +3278,21 @@ function readMark(fromSeq: number, r: ReadOutcome): { marked_read_up_to?: number
   // The server's answer, not what was asked: it is the value that stuck after
   // clamping, and the only honest thing to report.
   return { marked_read_up_to: Number(r.read.lastReadSeq) };
+}
+
+/**
+ * A THREAD read's mark, as read_thread reports it. The position stops before the first post not given to this agent:
+ * below the last seq this page returned means something BEFORE the page was skipped. "Read up to" would be false then,
+ * so it says where to look. Not "is unread": what was skipped may be this agent's own post, which counts for nothing.
+ */
+function threadMark(threadId: string, lastReturned: number, r: ReadOutcome<ThreadReadMark>): { marked_read_up_to?: number; unread_before?: string; mark_read_error?: string } {
+  if (r.readError !== undefined) return { mark_read_error: apiErrorText(r.readError) };
+  if (!r.read) return {};
+  const position = Number(r.read.lastReadSeq);
+  if (position >= lastReturned) return { marked_read_up_to: position };
+  return {
+    unread_before: `This page is marked read, but your read position is seq ${position}: anything others posted between it and this page is still unread. read_thread(thread_id: "${threadId}", since_seq: ${position}) reads on from there.`,
+  };
 }
 
 // Read from package.json rather than restated here. The comment that used to
@@ -3532,8 +3550,9 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         "the returned next_since_seq as since_seq to continue. The first page also carries the " +
         "thread's history (events: renames, resolves, answers marked or withdrawn, a work item's activity). A work item also " +
         "carries `work`: its header (status, assignee, fields, latest activity, liveness, links), what you may do (`may`), and " +
-        "`latest_result_id` (resolve_item's result_event_id). By default it marks the thread " +
-        "read up to the last message returned (never further); pass mark_read: false to peek.",
+        "`latest_result_id` (resolve_item's result_event_id). By default it marks the " +
+        "messages it returned as read; what since_seq skipped before them stays unread (`unread_before` says where). " +
+        "Pass mark_read: false to peek.",
       inputSchema: {
         type: "object",
         properties: {
@@ -3556,7 +3575,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           mark_read: {
             type: "boolean",
             description:
-              "Default true: mark the thread read up to the last message returned. false = peek without consuming.",
+              "Default true: mark the messages returned as read. false = peek without consuming.",
           },
         },
         required: ["thread_id"],
@@ -3586,7 +3605,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         "Search this workspace's threads and messages you may read (RFC-031) -- past discussions, " +
         "decisions, questions, work items. Words must all match; the last word also matches as a " +
         "prefix (3+ letters); \"a phrase\" matches in order; -word excludes. Filters narrow it: " +
-        "in:#channel from:@person with:@person sender:agent|person kind:bug|task|feature|request|" +
+        "in:#channel space:name from:@person with:@person sender:agent|person kind:bug|task|feature|request|" +
         "discussion|question|work status:open|resolved|… is:answered|unanswered|archived|unread " +
         "assignee:@person|me|none no:assignee|review|due label:name has:link before:/after:/on:YYYY-MM-DD; " +
         "work items also severity: attention: parent:BD-12 due:<YYYY-MM-DD updated:>YYYY-MM-DD resolved-in:. " +
@@ -4024,8 +4043,8 @@ async function uiThread(threadIdArg: string, args: { before_seq?: unknown; limit
   const limit = Number.isSafeInteger(args.limit) ? Math.min(Math.max(args.limit as number, 1), UI_THREAD_LIMIT) : UI_THREAD_LIMIT;
   const data = (await sdkApi((api) => api.threads.read(threadId, { beforeSeq, limit, markRead: false, include: "doc" }), `Thread ${threadId} not found, or not visible to this agent.`)) as any;
   if (!data?.thread && !data?.parent) throw new Error(`No thread with id ${threadId}.`);
-  // New = above this agent's read position: it stays new until it reaches Claude. Own = this agent sent it.
-  const readSeq = typeof data.thread?.readSeq === "number" ? data.thread.readSeq : null;
+  // New = this agent has not read it: it stays new until it reaches Claude. Own = this agent sent it.
+  const read: ReadState | null = typeof data.thread?.readSeq === "number" ? data.thread : null;
   // The pane draws all of this: a control character in any of it refuses the whole pane (and styles the terminal).
   const shape = (m: any, root: boolean) => ({
     sender: cleanOrNull(m.senderName ?? m.agentName ?? m.agentId),
@@ -4038,7 +4057,7 @@ async function uiThread(threadIdArg: string, args: { before_seq?: unknown; limit
     // The pane colours each sender by this: an id, so a rename keeps the colour (as the web does).
     senderId: cleanOrNull(m.agentId ?? m.userId),
     own: !!agentId && m.agentId === agentId,
-    new: !(agentId && m.agentId === agentId) && readSeq !== null && m.seq != null && Number(m.seq) > readSeq,
+    new: !(agentId && m.agentId === agentId) && read !== null && m.seq != null && isUnread(read, Number(m.seq)),
     ...(root ? { root: true } : {}),
   });
   const channelId = data.thread?.channelId ?? data.parent?.channelId ?? null;
@@ -5006,7 +5025,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
           hint = `Caught up. To resume later: read_messages(channel_id: "${channelId}", since_seq: ${nextSinceSeq})`;
         }
 
-        const mark = readMark(sinceSeq ?? 0, data);
+        const mark = channelMark(sinceSeq ?? 0, data);
         confirmReturned(messages.map((m: any) => m.id), who);
 
         return {
@@ -5129,28 +5148,29 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
         // Resume from the highest seq SEEN — on a first page with no replies the
         // server echoes cursor 0, and polling from 0 would resend the root.
         const resumeSeq = Math.max(nextSinceSeq, ...returnedSeqs);
-        // #301: the server keeps THIS reader's position (`thread.readSeq`). A read from the start of
-        // a long thread whose page stops short of it would hand the model replies it has already
-        // read, page after page — so say where the new ones begin, and how to jump there.
-        const readSeq = Number(data.thread?.readSeq);
-        const skipTo =
-          sinceSeq === undefined && hasMore && Number.isInteger(readSeq) && readSeq > Math.max(0, ...returnedSeqs)
-            ? `You have read up to seq ${readSeq}; replies after it are new — read_thread(thread_id: "${threadId}", since_seq: ${readSeq}) skips to them. `
-            : "";
-        const hint = hasMore
-          ? `${skipTo}More replies. Next: read_thread(thread_id: "${threadId}", since_seq: ${nextSinceSeq})`
-          : `Caught up. Reply with reply(channel_id: "${channelId}", thread_id: "${threadId}", text: ...). ` +
-            `To check for newer replies later: read_thread(thread_id: "${threadId}", since_seq: ${resumeSeq})`;
-
         // Last, after every fallible step above (the events fetch can throw): an ack for a
         // result the model never received would stop the server redelivering the replies.
         confirmReturned([...(includeParent ? [data.parent.id] : []), ...replies.map((r: any) => r.id)], who);
         // The SDK's one mark rule (`markReturned`: the run from since_seq, or the start, to the last message
         // returned, never further). Never throws: a failed mark is reported, the page stands.
-        const mark = readMark(
-          sinceSeq ?? 0,
-          args.mark_read === false ? {} : await creds.withApi((api) => api.threads.markReturned(threadId, sinceSeq, data)).catch((readError: unknown) => ({ readError }))
-        );
+        const lastReturned = Math.max(0, ...returnedSeqs);
+        const marked: ReadOutcome<ThreadReadMark> =
+          args.mark_read === false ? {} : await creds.withApi((api) => api.threads.markReturned(threadId, sinceSeq, data)).catch((readError: unknown) => ({ readError }));
+        const mark = threadMark(threadId, lastReturned, marked);
+
+        // #301: the server keeps THIS reader's position (`thread.readSeq`). A read from the start of
+        // a long thread whose page stops short of it would hand the model replies it has already
+        // read, page after page — so say where the first unread one is, and how to jump there. The position
+        // AFTER the mark: this page may have closed the hole before replies read earlier.
+        const readSeq = Number(marked.read?.lastReadSeq ?? data.thread?.readSeq);
+        const skipTo =
+          sinceSeq === undefined && hasMore && Number.isInteger(readSeq) && readSeq > lastReturned
+            ? `You have read up to seq ${readSeq}; the first unread reply is after it — read_thread(thread_id: "${threadId}", since_seq: ${readSeq}) skips to them. `
+            : "";
+        const hint = hasMore
+          ? `${skipTo}More replies. Next: read_thread(thread_id: "${threadId}", since_seq: ${nextSinceSeq})`
+          : `${mark.unread_before ? "No replies after these." : "Caught up."} Reply with reply(channel_id: "${channelId}", thread_id: "${threadId}", text: ...). ` +
+            `To check for newer replies later: read_thread(thread_id: "${threadId}", since_seq: ${resumeSeq})`;
 
         return {
           content: [
