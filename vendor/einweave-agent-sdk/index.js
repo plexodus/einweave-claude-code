@@ -1278,7 +1278,7 @@ function withDetails(base, details) {
 }
 
 // src/runtime/sdk-version.generated.ts
-var SDK_VERSION = "0.60.0";
+var SDK_VERSION = "0.61.0";
 
 // src/runtime/api.ts
 var HTTP_TIMEOUT_MS = 20000;
@@ -1428,7 +1428,7 @@ function createApi(rt, client) {
       receipts: (ids) => req("GET", `/api/messages/receipts?ids=${ids.map(encodeURIComponent).join(",")}`)
     },
     threads: {
-      list: (p) => req("GET", `/api/threads${qs({ channel: p.channel })}`),
+      list: (p) => req("GET", `/api/threads${qs({ channel: p.channel, q: p.q, cursor: p.cursor, limit: p.limit })}`),
       similar: (p) => req("GET", `/api/threads${qs({ channel: p.channel, similar: p.title })}`),
       keys: (p) => req("GET", `/api/threads/keys${qs({ workspace: p.workspace, keys: p.keys.join(",") })}`),
       resolveRef: async (input, workspace) => {

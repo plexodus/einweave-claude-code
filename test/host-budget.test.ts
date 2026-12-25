@@ -78,9 +78,15 @@ describe("host budget", () => {
 
   test("rules that live only in the instructions are still there", () => {
     // Cross-cutting rules no single tool owns. Trimming to fit must not drop one silently.
-    for (const k of ["list_threads(channel_id, query:", "join_required", "mark_answer", "NEWEST page", "contribution", "the hold decides", "/clear keeps", "einweave:work", "update_item(assignee: \"me\")", "never by resolving"]) {
+    for (const k of ["list_threads(channel_id, similar:", "join_required", "mark_answer", "NEWEST page", "contribution", "the hold decides", "/clear keeps", "einweave:work", "update_item(assignee: \"me\")", "never by resolving"]) {
       expect(instructions, k).toContain(k);
     }
+  });
+
+  // `query` searches words that must all match: as the duplicate check it finds nothing and reads as "none". Red: any one text back to `query`.
+  test("no text teaches list_threads(query) as the duplicate check", () => {
+    const texts = [instructions, JSON.stringify(tools)];
+    for (const t of texts) expect(t.match(/list_threads\([^)]*\bquery\b/g) ?? []).toEqual([]);
   });
 
   test("every tool description fits", () => {

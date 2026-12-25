@@ -1184,7 +1184,7 @@ test('View on a channel opens its tab via ui_channel: open threads first, resolv
   expect(calls.filter(c => c.tool === 'ui_channel').map(c => c.args)).toEqual([{ channel_id: CH_OPS }])
   expect(await ui.find({ key: `tab:${CH_OPS}` })).toMatchObject({ props: { label: '#ops' } })
   shownPill(await ui.find({ key: `tab:${CH_OPS}` }))
-  expect(await findRun(ui, 'Open threads, latest activity first.')).toBeDefined()
+  expect(await findRun(ui, 'Open, then resolved. Latest activity first.')).toBeDefined()
   const views = (await ui.findAll({ type: 'Button' })).map(b => String(b.key)).filter(k => k.startsWith('open:'))
   expect(views).toEqual(['open:t1', 'open:u1', 'open:p1', 'open:h1', 'open:r1'])
   // SNAP holds t1 in this session.
@@ -1209,6 +1209,22 @@ test('View on a channel opens its tab via ui_channel: open threads first, resolv
   await clock.settle()
   expect(calls.filter(c => c.tool === 'ui_thread').map(c => c.args)).toEqual([{ thread_id: 'u1' }])
   expect(calls.every(c => PERSON_ONLY.includes(c.tool))).toBe(true)
+  await ui.unmount()
+})
+
+// Red: `more` or the head from the rows shown instead of the channel's counts.
+test('a channel tab says how many threads it does not show, and its open count, from the channel\'s own counts', async ($, on) => {
+  const { clock } = engine(on, {
+    answer: c => (c.tool === 'ui_channels' ? text(JSON.stringify(CHANNELS)) : c.tool === 'ui_channel' ? text(JSON.stringify({ ...OPS_THREADS, counts: { open: 120, resolved: 30 } })) : undefined),
+  })
+  await start($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'tab:channels' })
+  await clock.settle()
+  await ui.press({ key: `open:ch:${CH_OPS}` })
+  await clock.settle()
+  expect(await findRun(ui, '120 open')).toBeDefined()
+  expect((await proseOf(ui, 'more'))?.text).toBe('145 more in the web app.')
   await ui.unmount()
 })
 
@@ -2019,7 +2035,7 @@ test('each tab\'s head: a title row (what it is, how fresh on the right) and a s
   await clock.settle()
   expect(await findRun(ui, '#ops')).toMatchObject({ props: { color: PALETTE.brand, weight: 'bold' } })
   expect(await findRun(ui, '4 open')).toMatchObject({ props: { dimColor: true } })
-  expect(await findRun(ui, 'Open threads, latest activity first.')).toMatchObject({ props: { dimColor: true } })
+  expect(await findRun(ui, 'Open, then resolved. Latest activity first.')).toMatchObject({ props: { dimColor: true } })
   expect(await findRun(ui, `Updated ${clock2(at)}`)).toBeDefined()
   // Only the title gives way in a short row: the count and the stamp keep their cells (live 2026-11-04).
   expect(await ui.find({ key: 'head:channel:title' })).toMatchObject({ props: { flexShrink: 1 } })

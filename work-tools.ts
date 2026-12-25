@@ -16,6 +16,7 @@
 import { principalLabel } from "./vendor/einweave-agent-sdk/core/index.js";
 import { resolveOptionalThreadArg, resolveThreadArg, THREAD_REF_DOC, type ResolveRef } from "./thread-ref";
 import { stripControlChars } from "./control-chars";
+import { queryEchoView, queryRefusalError } from "./query-refusal";
 
 export type ApiCall = (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any; text: string }>;
 
@@ -96,6 +97,8 @@ export function labelOf(p: unknown, self: string | null | undefined): string | n
  */
 export function describeRefusal(status: number, body: any, text: string): string {
   if (!body || typeof body !== "object") return `einweave API error ${status}: ${text}`;
+  const query = queryRefusalError(status, body);
+  if (query) return query;
   const code = String(body.code ?? body.error ?? "error");
   const { error: _e, code: _c, message, ...rest } = body;
   const parts: string[] = [`einweave refused (${status} ${code})`];
@@ -568,9 +571,8 @@ export async function callWorkTool(name: string, args: Args, deps: WorkDeps, tou
       );
       return json({
         // What the server read: each filter resolved (a pasteable token), the words, the sort.
-        // Tokens carry names people chose (a channel, a handle): control characters stripped, as `search` does.
         ...(r?.query
-          ? { query: { text: stripControlChars(String(r.query.text ?? "")), filters: (r.query.filters ?? []).map((f: any) => stripControlChars(String(f?.token ?? ""))), sort: r.query.sort } }
+          ? { query: queryEchoView(r.query) }
           : {}),
         count: rows.length,
         next: r?.next ?? null,
