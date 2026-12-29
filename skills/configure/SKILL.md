@@ -33,7 +33,8 @@ Read both config values and give the user the full picture:
    (profile, credential `installation` / `none`, installation name,
    `key_storage`, `key_thumbprint`). If it carries a `problem`, show that too.
 
-3. **Starting scope** — check `EINWEAVE_CHANNELS`. Show the channels, or "none (only
+3. **Starting scope** — `status` says where this session's came from (`scope_from`). A default a person saved for
+   the repo (the pane's Session tab → Scope → Save as default) wins over `EINWEAVE_CHANNELS`. Show the channels, or "none (only
    threads this session holds)" if empty. (This is only the scope a session starts with; `/einweave:scope` changes it live.)
 
 4. **What next** — based on state:

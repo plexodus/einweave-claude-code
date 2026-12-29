@@ -64,6 +64,10 @@ const ROUTES: ModRoutes = {
     seen.push(`hide ${path} ${hidden}`);
     return { ok: true };
   },
+  scopeDefault: async (scope) => {
+    seen.push(`scope-default ${JSON.stringify(scope)}`);
+    return { ok: true };
+  },
 };
 
 function open(path: string, routes: ModRoutes = ROUTES): ModServer {
@@ -137,6 +141,10 @@ describe("mod server", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true });
     expect(seen.at(-1)).toBe(`turn ${JSON.stringify(post)}`);
+    // Bun's own cap is the server's, over every path: at 4 KB it refused a busy turn's post before the handler saw it.
+    const busy = { ...post, pad: "x".repeat(40_000) };
+    expect((await get(path, "/turn", { method: "POST", body: JSON.stringify(busy) })).status).toBe(200);
+    expect(seen.at(-1)).toBe(`turn ${JSON.stringify(busy)}`);
     expect((await get(path, "/turn")).status).toBe(405);
     expect((await get(path, "/turn", { method: "POST", body: "{" })).status).toBe(400);
     expect((await get(path, "/turn", { method: "POST", body: JSON.stringify({ pad: "x".repeat(70_000) }) })).status).toBe(413);
@@ -183,6 +191,27 @@ describe("mod server", () => {
     }
   });
 
+  // "Save as default" is a person's, over the mod server only. Red: loosen asScope → a bad body is stored as a scope.
+  test("POST /scope-default {mode, channelIds}: a whole scope or 400; ids in one case, once each", async () => {
+    const path = join(privateDir(), "m1.sock");
+    open(path);
+    const post = async (b: unknown) => (await get(path, "/scope-default", { method: "POST", body: typeof b === "string" ? b : JSON.stringify(b) })).status;
+    const id = "01a114fe-ad51-7000-bad0-4475a0306f00";
+    expect(await post({ mode: "channels", channelIds: [id, id.toUpperCase()] })).toBe(200);
+    expect(seen.at(-1)).toBe(`scope-default ${JSON.stringify({ mode: "channels", channelIds: [id] })}`);
+    expect(await post({ mode: "none", channelIds: [id] })).toBe(200);
+    expect(seen.at(-1)).toBe(`scope-default ${JSON.stringify({ mode: "none", channelIds: [] })}`);
+    // The server's most: 200 channels, as a default and as this session's scope.
+    const most = Array.from({ length: 200 }, (_, i) => `01a114fe-ad51-7000-bad0-${String(i).padStart(12, "0")}`);
+    expect(await post({ mode: "channels", channelIds: most })).toBe(200);
+    expect((await get(path, "/tool/take", { method: "POST", body: JSON.stringify({ ref: most.join(" ") }) })).status).toBe(200);
+    const n = seen.length;
+    for (const b of ["", "{", "null", "[]", {}, { mode: "some" }, { mode: "channels" }, { mode: "channels", channelIds: [] }, { mode: "channels", channelIds: ["general"] }, { mode: "channels", channelIds: Array(201).fill(id) }])
+      expect(await post(b), JSON.stringify(b)).toBe(400);
+    expect(seen.length).toBe(n);
+    expect((await get(path, "/scope-default")).status).toBe(405);
+  });
+
   test("a failing route answers { error } with its status (a plain throw is 500); the server stays up", async () => {
     const path = join(privateDir(), "m1.sock");
     open(path);
@@ -206,7 +235,7 @@ describe("mod server", () => {
     expect((await get(path, "/tool/take")).status).toBe(405);
     expect((await post("/tool/take", "not json")).status).toBe(400);
     expect((await post("/tool/take", "[1]")).status).toBe(400);
-    expect((await post("/tool/take", JSON.stringify({ ref: "x".repeat(5000) }))).status).toBeGreaterThanOrEqual(400);
+    expect((await post("/tool/take", JSON.stringify({ ref: "x".repeat(20_000) }))).status).toBe(413);
   });
 
   test("unknown routes are 404; only GET; a body is refused", async () => {

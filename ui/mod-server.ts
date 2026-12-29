@@ -28,6 +28,7 @@
  * Whether to serve at all is the control socket's decision (delivery/ctl-manager.ts opens this only after
  * it holds the ctl socket), so this binds over whatever is there.
  */
+import { asScope, type StoredScope } from "../scope-default";
 import { chmodSync, lstatSync, renameSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Server } from "bun";
@@ -67,10 +68,12 @@ export interface ModRoutes {
   machineSees(on: boolean | null): Promise<unknown>;
   /** 1b-2: a person hides a folder from every Claude on this machine, or shows it again. */
   machineHide(path: string, hidden: boolean): Promise<unknown>;
+  /** A person's "Save as default" in the Scope checklist: what new conversations in this repo start with. */
+  scopeDefault(scope: StoredScope): Promise<unknown>;
 }
 
 /** POSTs, by route head. Everything else is a GET. */
-const POST_HEADS = new Set(["tool", "turn", "root", "rename-seen", "machine-sees", "machine-hide"]);
+const POST_HEADS = new Set(["tool", "turn", "root", "rename-seen", "machine-sees", "machine-hide", "scope-default"]);
 
 /** `/root`'s body: `{ path }`, absolute, one line, no NUL. Null = refuse it (400). Shared with the mod's sender. */
 export function parseRootPost(text: string): string | null {
@@ -104,8 +107,10 @@ export type ModOpen = { server: ModServer; failure?: undefined } | { server: nul
 /** A request line longer than this is not ours (ids are UUIDs). */
 const MAX_URL = 2048;
 const MAX_ID = 256;
-/** An action's arguments: a label, a ref, a channel list. Far under this. */
+/** A path, a switch. Far under this. */
 const MAX_BODY = 4096;
+/** An action's arguments: at most a scope of 200 channel ids. */
+const MAX_ARGS_BODY = 16 * 1024;
 /** A turn snapshot names every open loop's entries: larger than a tool's arguments. */
 const MAX_TURN_BODY = 64 * 1024;
 
@@ -148,7 +153,7 @@ export function modHandler(routes: ModRoutes): (req: Request) => Promise<Respons
         if (head === "channel" && rest !== undefined) return json(200, await routes.channel(id));
         if (head === "tool" && rest !== undefined) {
           const text = await req.text();
-          if (text.length > MAX_BODY) return json(413, { error: "arguments too large" });
+          if (text.length > MAX_ARGS_BODY) return json(413, { error: "arguments too large" });
           let args: unknown;
           try {
             args = text ? JSON.parse(text) : {};
@@ -196,6 +201,16 @@ export function modHandler(routes: ModRoutes): (req: Request) => Promise<Respons
             return json(400, { error: "body must be {\"path\": an absolute path, \"hidden\": true | false}" });
           return json(200, await routes.machineHide(path, body.hidden));
         }
+        if (head === "scope-default" && rest === undefined) {
+          const text = await req.text();
+          if (text.length > MAX_ARGS_BODY) return json(413, { error: "body too large" });
+          let scope: StoredScope | null = null;
+          try {
+            scope = asScope(JSON.parse(text));
+          } catch {}
+          if (!scope) return json(400, { error: "body must be {\"mode\": \"all\" | \"none\"} or {\"mode\": \"channels\", \"channelIds\": 1 to 200 channel ids}" });
+          return json(200, await routes.scopeDefault(scope));
+        }
         if (head === "search" && rest === undefined) {
           const q = url.searchParams;
           const query = q.get("q") ?? "";
@@ -237,7 +252,7 @@ export function openModServer(o: ModServerOptions): ModOpen {
       o.log(`einweave mod server: not started — ${safe.reason}; the pane reads over MCP`);
       return { server: null, failure: safe.reason };
     }
-    server = Bun.serve({ unix: tmp, maxRequestBodySize: MAX_BODY, fetch: modHandler(o.routes) });
+    server = Bun.serve({ unix: tmp, maxRequestBodySize: MAX_TURN_BODY, fetch: modHandler(o.routes) });
     chmodSync(tmp, 0o600);
     const st = lstatSync(tmp);
     mine = { ino: st.ino, dev: st.dev };

@@ -29,6 +29,8 @@ export type Checkout = {
   linked: boolean;
   /** D7: what the window is named after; null = nothing to name it after. */
   name: string | null;
+  /** The repo itself: git's common dir, the same from every worktree and no other repo's; outside git, the root. */
+  key: string;
 };
 
 const lastSegment = (p: string) => p.split("/").filter(Boolean).pop() ?? "";
@@ -38,7 +40,7 @@ export async function readCheckout(root: string, git: GitRunner): Promise<Checko
   const [toplevel, gitDir, commonDir] = (paths ?? "").split("\n").map((l) => l.trim());
   if (!toplevel || !gitDir || !commonDir) {
     const folder = lastSegment(root);
-    return { toplevel: null, folder, repoName: folder, branch: null, headShortSha: null, linked: false, name: null };
+    return { toplevel: null, folder, repoName: folder, branch: null, headShortSha: null, linked: false, name: null, key: root };
   }
   const linked = gitDir !== commonDir;
   const folder = basename(toplevel);
@@ -47,7 +49,7 @@ export async function readCheckout(root: string, git: GitRunner): Promise<Checko
   const branch = (await git(toplevel, ["branch", "--show-current"])) || null;
   const headShortSha = (await git(toplevel, ["rev-parse", "--short", "HEAD"])) || null;
   const name = linked ? folder : branch ? lastSegment(branch) || null : null;
-  return { toplevel, folder, repoName, branch, headShortSha, linked, name };
+  return { toplevel, folder, repoName, branch, headShortSha, linked, name, key: commonDir };
 }
 
 /** The session details a checkout reports (`sessionInfo` keys); absent = unknown. */

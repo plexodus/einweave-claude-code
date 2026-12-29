@@ -69,6 +69,8 @@ export interface UiSnapshot {
   boot?: string
   /** 1b-2: "Claude sees other windows on this machine" for this window; null: no window to key it by. Absent before 0.60. */
   seesLocal?: { on: boolean; set: boolean } | null
+  /** The Scope checklist's "Save as default": the repo it is for, and its default (null: none set). Absent before 0.64, null: nowhere to keep one. */
+  scopeDefault?: { folder: string; scope: { mode: string; channelIds: string[]; channelNames?: (string | null)[] } | null } | null
 }
 
 /** 1b-2: one Claude Code window on this machine, joined to its einweave session (local-sessions.ts LocalUi). */

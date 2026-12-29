@@ -46,6 +46,20 @@ describe("readCheckout", () => {
     expect(checkoutDetails(c)).toMatchObject({ repoName: "myrepo", worktreeName: "myrepo-4427", branchName: "tasks/4427-unit-key" });
   });
 
+  test("key: one per repo, the same from every worktree and subfolder; another repo's and a plain folder's are their own", async () => {
+    const at = async (p: string) => (await readCheckout(p, git)).key;
+    const here = await at(main);
+    expect(await at(join(root, "myrepo-4427"))).toBe(here);
+    expect(await at(join(main, "sub"))).toBe(here);
+    const twin = join(root, "elsewhere", "myrepo"); // the same folder name, another repo
+    mkdirSync(twin, { recursive: true });
+    run(twin, "init", "-q", "-b", "main");
+    expect(await at(twin)).not.toBe(here);
+    const loose = join(root, "loose");
+    mkdirSync(loose);
+    expect(await at(loose)).toBe(loose);
+  });
+
   test("a branch with slashes in the main checkout: the part after the last `/`", async () => {
     const other = join(root, "slashes");
     mkdirSync(other);
