@@ -284,6 +284,8 @@ describe("the window follows its checkout (RFC-039 D7)", () => {
       expect((await postRoot(repoOn("tasks/4427-unit-key"))).status).toBe(200);
       expect((await prompt(null))?.title).toBe("4427-unit-key");
       expect(await until(() => sent(stub).includes("hook:4427-unit-key"), 5_000)).toBe(true);
+      // Claude Code writes the name a hook printed into the transcript; the next prompt's title is compared with it.
+      appendFileSync(transcript(CONV), custom("4427-unit-key"));
       expect((await prompt("4427-unit-key"))?.title).toBeUndefined(); // already so
       // A checkout move: the next prompt names it again.
       await postRoot(repoOn("feat/other"));

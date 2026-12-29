@@ -330,13 +330,13 @@ describe("H1: a channel list that cannot be read is never 'no name resolves'", (
     }, { api });
   }, 60_000);
 
-  test("a name that does not resolve refreshes the list once before it is called missing (a channel created after the list was read)", async () => {
-    let calls = 0;
+  // Red: resolve a name from the unfiltered list → late is missing. The names are asked at once, so no answer may depend
+  // on which comes first.
+  test("a name is asked of the server by itself: one the unfiltered list lacks (a channel created since) still resolves", async () => {
     const LATE = "02000000-0000-7000-8000-0000000000cc";
     const api = async (_req: Request, url: URL): Promise<Response | undefined> => {
       if (url.pathname !== "/api/channels") return undefined;
-      calls++;
-      return Response.json({ channels: channelListAnswer(calls === 1 ? CHANNELS : [...CHANNELS, { id: LATE, name: "late" }], url) });
+      return Response.json({ channels: channelListAnswer(url.searchParams.has("name") ? [...CHANNELS, { id: LATE, name: "late" }] : CHANNELS, url) });
     };
     await setup({ EINWEAVE_CHANNELS: "general,late" }, async (_c, notices, stub) => {
       expect(await until(() => stub.stats.authDeclared.length >= 1, 30_000)).toBe(true);
