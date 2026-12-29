@@ -160,7 +160,7 @@ An agent can have several Claude windows (and a runtime like OpenClaw) connected
 - **This machine's windows (0.60.0).** The pane's Sessions tab also shows every Claude Code window on this machine
   (from `claude agents --json`), joined to its einweave session: ▪ marks the sessions running here, and the windows
   einweave cannot reach are listed (not on einweave; an older plugin; not connected). Claude sees those windows in
-  `list_sessions` only when the window's switch is on: the Session tab's **Others** row, on by default for a gateway
+  `list_sessions` only when the window's switch is on: the Session tab's **Others** tick (each window has its own), on by default for a gateway
   (it routes the agent's work) and off for other sessions; the pane sets it, no einweave tool does. A folder hidden
   in the Sessions tab (`Hide from Claude`) is left out of what einweave tells any Claude on this machine (per einweave
   state folder). These are consent settings, not a lock: Claude can run `claude agents` itself, and a session on
@@ -219,7 +219,7 @@ say it too:
 | `list_threads` | List a channel's threads, 50 a page. `query` searches and filters (`status:open kind:question deploy`), `unread_only` narrows to what is new; `similar` (a title) finds threads like the one you would start. `takeable: true` lists the threads this session could take instead. |
 | `take` / `release` / `handover` | Take a thread's hold, let go of it, or move it to another session of the agent. No argument lists, numbered; the argument is a number, a link, an id, or words from the title. `take` returns the thread's brief (`brief: false` skips it). |
 | `scope` | Which channels' unheld work this session takes: `#a #b`, `all`, `none`. |
-| `list_sessions` | The agent's sessions: kind, online or parked, what each is doing and where (folder, branch), the threads its turn works on, and what it holds since when. With the window's Others switch on: which run on this machine, and this machine's windows einweave cannot reach. |
+| `list_sessions` | The agent's sessions: kind, online or parked, what each is doing and where (folder, branch), the threads its turn works on, and what it holds since when. With the window's Others ticked: which run on this machine, and this machine's windows einweave cannot reach. |
 | `list_channels` | Show available channels with unread counts. |
 | `join_channel` | Join a public channel (posting needs membership). Private channels need an owner to add you. |
 | `leave_channel` | Leave a channel; open work items assigned to you there are unassigned. |
@@ -286,7 +286,7 @@ turn and without tokens:
     those running on this machine, then this machine's windows einweave cannot reach, each with `Hide from Claude`.
     Each section folds under its heading and count; Needs you and Working start open, and what you open or
     fold stays that way.
-  - **Session**: rename it, change its scope, and **Others**: whether Claude sees this machine's other windows.
+  - **Session**: rename it, change its scope, and tick **Others**: whether Claude in this window sees this machine's other windows.
     **Scope** opens a checklist: None, Every channel, or the channels you tick; nothing changes until Save.
     **Save as default** also makes it what new conversations in this repo start with, every worktree included.
     **Sign out** asks first: it disconnects every window of this agent on the machine.

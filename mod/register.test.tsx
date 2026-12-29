@@ -1958,17 +1958,54 @@ test('1b-2: no mod server: the Sessions tab says it needs one, and the Session t
   await ui.unmount()
 })
 
-// Red: drop the row → no row:others; read `set` the wrong way → the note says "set here".
-test('1b-2: the Session tab\'s Others switch: on by default for a gateway, and the note says what it lets Claude see', async ($, on) => {
-  on('http.fetch', () => ({ value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } }))
-  const { clock } = engine(on, { polled: { ...WAITING, modSocket: SOCKET, seesLocal: { on: true, set: false }, session: { ...WAITING.session, kind: 'gateway' } } })
+// Red: drop the row → no `others`; read `set` the wrong way → the note says "set here"; draw one mark for both → [x] is
+// gone; post the value it shows → {on: true} again; say it flipped on a refusal → the message is not the reason.
+test('the Session tab\'s Others tick: one press flips it for this window; the mark follows the server; a refusal says why', async ($, on) => {
+  const posted: unknown[] = []
+  let refuse = false
+  const polled = { ...WAITING, modSocket: SOCKET, seesLocal: { on: true, set: false }, session: { ...WAITING.session, kind: 'gateway' } }
+  on('http.fetch', (_$, e) => {
+    if (e.url.endsWith('/state')) return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ rev: 1, ...polled }) } }
+    if (!e.url.endsWith('/machine-sees')) return { value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } }
+    const body = JSON.parse(String(e.init?.body)) as { on: boolean }
+    posted.push(body)
+    if (refuse) return { value: { status: 409, ok: false, headers: {}, text: '{"error":"no Claude Code process"}' } }
+    polled.seesLocal = { on: body.on, set: true }
+    return { value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } }
+  })
+  const { clock, toasts } = engine(on, { polled })
   await start($, clock)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, scroll: { offset: 0, bodyRows: 60 } } })
   await ui.press({ key: 'tab:session' })
-  const sw = (await ui.findAll({ type: 'Select' })).find((n: any) => n.props?.key === 'others') as any
-  expect(sw?.props).toMatchObject({ value: 'on', options: [{ value: 'on', label: 'Claude sees other windows on this machine' }, { value: 'off', label: "Claude doesn't see other windows on this machine" }] })
+  const label = async () => ((await ui.find({ key: 'others' })) as { props: { label: string } } | undefined)?.props.label
+  expect(await label()).toBe('[x] Claude sees other windows')
+  expect(await findRun(ui, '[x]')).toMatchObject({ props: { color: '#4cc3ad' } })
   expect(await findRun(ui, /^Others: default for a gateway: on\./)).toBeDefined()
+  expect(await findRun(ui, /Other windows keep/)).toBeDefined()
+  await ui.press({ key: 'others' })
+  await clock.settle()
+  expect(posted).toEqual([{ on: false }])
+  expect(toasts.at(-1)).toBe('In this window, Claude sees only einweave sessions.')
+  expect(await label()).toBe('[ ] Claude sees other windows')
+  expect(await findRun(ui, '[ ]')).toMatchObject({ props: { dimColor: true } })
+  expect(await findRun(ui, '[x]')).toBeUndefined()
+  expect(await findRun(ui, /^Others: set here\./)).toBeDefined()
+  await ui.press({ key: 'others' })
+  await clock.settle()
+  expect(posted.at(-1)).toEqual({ on: true })
+  expect(toasts.at(-1)).toBe("In this window, Claude also sees this machine's other windows.")
+  refuse = true
+  await ui.press({ key: 'others' })
+  await clock.settle()
+  expect(posted.at(-1)).toEqual({ on: false })
+  expect(toasts.at(-1)).toBe('no Claude Code process')
+  expect(await label()).toBe('[x] Claude sees other windows')
   await ui.unmount()
+  // The mobile surface shows settings and edits none.
+  const m = await $.ui.mount({ ...PANE, surface: 'mobile' })
+  await m.press({ key: 'tab:session' })
+  expect(await m.find({ key: 'others' })).toBeUndefined()
+  await m.unmount()
 })
 
 /** Board ThreadTab, layout A: a root, a long post, a reply this agent sent, and two new ones. */
