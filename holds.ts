@@ -95,6 +95,8 @@ export interface HoldsDeps {
   onScope(scope: { mode: string; channelIds: string[] }): void;
   /** The scope the server last reported for this session, if any. */
   currentScope(): { mode: string; channelIds: string[] } | null;
+  /** Where that scope came from, for the person who asks. */
+  scopeFrom?(): string;
   /** PR K: `api.threads.resolveRef` -- a typed link or item key (`EW-112`) to its thread. */
   resolveThread: ResolveRef;
   /** The clock `list_sessions` measures ages against (tests pin it). */
@@ -578,7 +580,11 @@ export function createHolds(deps: HoldsDeps) {
       const tokens = (Array.isArray(raw) ? raw.map(String) : typeof raw === "string" ? raw.split(/[\s,]+/) : [])
         .map((t) => t.trim().replace(/^#/, ""))
         .filter(Boolean);
-      if (tokens.length === 0) return describeScope(deps.currentScope());
+      if (tokens.length === 0) {
+        const scope = deps.currentScope();
+        const from = scope && deps.scopeFrom?.();
+        return describeScope(scope) + (from ? ` From: ${from}.` : "");
+      }
       let mode: "all" | "none" | "channels";
       let channelIds: string[] = [];
       if (tokens.length === 1 && /^all$/i.test(tokens[0]!)) mode = "all";

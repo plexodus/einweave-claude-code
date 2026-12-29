@@ -13,7 +13,7 @@ import type { ButtonProps, EngineInterface, Register, RenderElement } from 'clau
 import type { ChannelView, MachineView, OpenTab, PaneScroll, PaneTabs, ThreadView, UiSnapshot } from '../types'
 import {
   applySnapshot, arrowTarget, bindKeys, channelMeta, paneChord, PANE_ACTION, PANE_CHORD, unbindKeys, claudeCodeTooOld, MIN_CLAUDE_CODE, channelRows, channelsView, channelView, closeTab, EMPTY_TABS, EMPTY_VIEW, searchText, focusTarget, fold, fromTool, holdBadge, inbox,
-  indicator, needsBand, newestKey, newSessionCommand, NO_CHANNELS, OLDER_PAGE, olderCursor, openTab, PALETTE, parseCommand, parseLine, quietFor, recordOf, refreshed, scopeArg, scopeChannels, scopeDraft, scopeSame, scopeText, scopeToggle, senderColor,
+  indicator, needsBand, newestKey, newSessionCommand, NO_CHANNELS, OLDER_PAGE, olderCursor, openTab, PALETTE, parseCommand, parseLine, quietFor, recordOf, refreshed, scopeArg, scopeChannels, scopeDefaultText, scopeDraft, scopeSame, scopeText, scopeToggle, senderColor,
   scrollBy, shownTab, stateLine, statusSummary, tabLabel, tabLit, tabRows, tabWidth, takeOutcome, textOf, threadLayout, threadView, withOlder, BAND_GRACE_MS,
   cueText, hidden, landOff, revealOff, stack, windowOff, type Anchor, type Stack,
   applySuggestion, fitSnippet, NO_SEARCH, oneLine, SEARCH_DEBOUNCE_MS, searchPlaceholder, SEARCH_FIELD, SEARCH_FILL, searchAnswer,
@@ -493,7 +493,7 @@ async function loadMachine($: EngineInterface): Promise<void> {
 }
 
 /** 1b-2: a person's switch or hide, over the mod server (never a tool: Claude cannot set what it sees). */
-async function machinePost($: EngineInterface, path: '/machine-sees' | '/machine-hide', body: object): Promise<string | null> {
+async function machinePost($: EngineInterface, path: '/machine-sees' | '/machine-hide' | '/scope-default', body: object): Promise<string | null> {
   const socketPath = (await read($, view)).snap?.modSocket
   if (!socketPath) return 'No mod server in this window: not changed.'
   try {
@@ -2148,21 +2148,33 @@ export const register: Register = on => {
             [key],
           )
         const radio = (picked: boolean) => (picked ? '(•)' : '( )')
-        const save = () =>
+        // The repo's default (what its new conversations start with): offered where the plugin's server can keep one.
+        const place = s.modSocket ? s.scopeDefault : null
+        const save = (asDefault: boolean) => () =>
           detach(
             (async () => {
-              if (!changed) return void (await update($, scopePick, () => null))
-              let r: Awaited<ReturnType<typeof modTool>>
-              try {
-                r = await modTool($, 'scope', { channels: scopeArg(d) })
-              } catch (err) {
-                $.ui.toast(`scope failed: ${String(err).slice(0, 120)}`)
-                return
+              if (!changed && !asDefault) return void (await update($, scopePick, () => null))
+              if (changed) {
+                let r: Awaited<ReturnType<typeof modTool>>
+                try {
+                  r = await modTool($, 'scope', { channels: scopeArg(d) })
+                } catch (err) {
+                  $.ui.toast(`scope failed: ${String(err).slice(0, 120)}`)
+                  return
+                }
+                // Refused: the ticks stay, to change or send again.
+                if (r.isError) return void $.ui.toast(textOf(r).split('\n')[0] || 'scope failed')
               }
-              // Refused: the ticks stay, to change or send again.
-              if (r.isError) return void $.ui.toast(textOf(r).split('\n')[0] || 'scope failed')
+              if (asDefault) {
+                const refused = await machinePost($, '/scope-default', { mode: d.mode, channelIds: d.ids })
+                if (refused) {
+                  $.ui.toast(`${changed ? 'Scope set, but not as the default' : 'Default not saved'}: ${refused}`)
+                  await poll($)
+                  return
+                }
+              }
               const names = d.ids.map(id => rows.find(c => c.id === id)?.name ?? null)
-              $.ui.toast(`Scope: ${scopeText({ mode: d.mode, channelIds: d.ids, channelNames: names })}`)
+              $.ui.toast(`Scope: ${scopeText({ mode: d.mode, channelIds: d.ids, channelNames: names })}${asDefault && place ? ` · default for ${place.folder}` : ''}`)
               await update($, scopePick, () => null)
               await poll($)
             })(),
@@ -2177,7 +2189,12 @@ export const register: Register = on => {
             : ch.loading && !ch.channels.length
               ? [line('scope-loading', '│', <Text dimColor>Loading channels…</Text>)]
               : []),
-          line('scope-foot', '│', [<Button key="scope-save" label="Save" onPress={save} />, <Button key="scope-cancel" label="Cancel" dimColor onPress={close} />], ['scope-save', 'scope-cancel']),
+          line('scope-foot', '│', [
+            <Button key="scope-save" label="Save" onPress={save(false)} />,
+            ...(place ? [<Button key="scope-default" label="Save as default" onPress={save(true)} />] : []),
+            <Button key="scope-cancel" label="Cancel" dimColor onPress={close} />,
+          ], ['scope-save', ...(place ? ['scope-default'] : []), 'scope-cancel']),
+          ...(place ? [line('scope-place', '│', <Text dimColor wrap="truncate-end">{scopeDefaultText(place)}</Text>)] : []),
           line('scope-tail', '╰', changed ? <Text color={PALETTE.amber}>not saved yet</Text> : <Text dimColor>no changes</Text>),
         ]
       }

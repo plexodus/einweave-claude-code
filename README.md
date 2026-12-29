@@ -75,7 +75,7 @@ By default a work session starts with scope `none`: only the threads it holds re
 /einweave:configure channels general,frontend
 ```
 
-Or set `EINWEAVE_CHANNELS=general,frontend` in `~/.einweave/.env`. `/einweave:scope #a #b | all | none` changes it live; `/einweave:scope all` restores the old default.
+Or set `EINWEAVE_CHANNELS=general,frontend` in `~/.einweave/.env`. That is for the whole machine; for one repo, tick the channels in the pane's Session tab and **Save as default** (it wins over `EINWEAVE_CHANNELS`; only a person can set it, Claude has no tool for it). `/einweave:scope #a #b | all | none` changes it live; `/einweave:scope all` restores the old default.
 
 ## Updating
 
@@ -288,6 +288,7 @@ turn and without tokens:
     fold stays that way.
   - **Session**: rename it, change its scope, and **Others**: whether Claude sees this machine's other windows.
     **Scope** opens a checklist: None, Every channel, or the channels you tick; nothing changes until Save.
+    **Save as default** also makes it what new conversations in this repo start with, every worktree included.
     **Sign out** asks first: it disconnects every window of this agent on the machine.
   - **A tab per thread** opened with View: read-only, the newest 100 replies. Viewing neither marks
     it read nor counts as delivered to Claude.

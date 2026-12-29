@@ -93,6 +93,7 @@ import { prepareDoc } from "./doc-view";
 import { procStartOf, procStartMatches } from "./proc-start";
 import { readLocal, localUi, localForModel, gitBranch, type LocalUi } from "./local-sessions";
 import { readSees, writeSees, seesLocal, sweepSees, writeHidden, readHidden, type WindowId } from "./local-share";
+import { MAX_SCOPE_CHANNELS, readScopeDefault, scopeDefaultFile, writeScopeDefault } from "./scope-default";
 import { resolveStateDir, migrateLegacyState, sweepMigrationTemps } from "./state-dir";
 import { WORK_TOOLS, callWorkTool, labelOf, type WorkDeps } from "./work-tools";
 import { listAnswer, refuseWithTakeable, similarAnswer, threadListAsk, THREADS_PAGE_MAX } from "./thread-list";
@@ -1088,7 +1089,7 @@ function connectionStatus(): Record<string, unknown> {
     agent: agentName || agentId || null,
     context_id: myContextId || null,
     kind: connectionKind,
-    ...(authenticated && serverScope ? { scope: serverScope } : {}),
+    ...(authenticated && serverScope ? { scope: serverScope, scope_from: scopeFrom() } : {}),
     ...(authenticated ? { holds: serverHolds } : {}),
     ...(lastServerError ? { last_server_error: lastServerError } : {}),
     ...(holder ? { holder } : {}),
@@ -1721,6 +1722,15 @@ const modRoutes: ModRoutes = {
     if (!writeHidden(STATE_DIR, path, hidden)) throw new ModHttpError(409, `The list of folders hidden from Claude (${join(STATE_DIR, "local-hidden.json")}) is from a newer einweave plugin, or unreadable: not changed.`);
     return { ok: true };
   },
+  // "Save as default" in the Scope checklist: a person's, over the mod server only, like the two above. It is for the
+  // conversations that start after it; this one's scope is the `scope` tool's.
+  scopeDefault: async (scope) => {
+    const place = scopePlace();
+    if (!place) throw new ModHttpError(409, "This window's folder is not known yet: no default saved.");
+    if (!writeScopeDefault(place.dir, place.key, scope)) throw new ModHttpError(409, `The default for ${place.folder} could not be saved (${scopeDefaultFile(place.dir, place.key)} is from a newer einweave plugin, or not writable).`);
+    refreshUi();
+    return { ok: true, folder: place.folder };
+  },
   // RFC-038 D3: one post of the mod's ordered turn sender (never a model's call): kept, and sent while a Session exists.
   turn: async (body) => {
     const post = parseTurnPost(body);
@@ -1912,8 +1922,7 @@ function keyCheckedLock(inner: SessionLockHandle): SessionLockHandle {
 // session key (the marker file, connect-store.ts): the environment's starting scope must not be sent over it.
 let scopeSetHere = false;
 
-type StartScope = { mode: "channels"; channelIds: string[] } | { mode: "none" };
-const MAX_SCOPE_CHANNELS = 200; // the server's limit; refuse locally with a clear message instead of a 4008
+type StartScope = { mode: "channels"; channelIds: string[] } | { mode: "none" } | { mode: "all" };
 
 /**
  * EINWEAVE_CHANNELS as the server resolves it NOW (RFC-032 D8: a typed channel never resolves from a local list): a
@@ -1978,21 +1987,23 @@ let deferredScopeRunning = false;
 function applyStartingScopeWhenMapLoads(): void {
   if (deferredScopeRunning) return;
   deferredScopeRunning = true;
+  // A person set one, or (after a /clear) the repo's default did.
+  const settled = () => scopeSetHere || startedFromDefault() !== null;
   void (async () => {
     try {
-      for (let i = 0; i < 40 && !shuttingDown && !scopeSetHere; i++) {
+      for (let i = 0; i < 40 && !shuttingDown && !settled(); i++) {
         await Bun.sleep(Math.min(30_000, 2_000 * 2 ** i));
-        if (scopeSetHere || shuttingDown || !authenticated || connectionKind !== "session") continue;
+        if (settled() || shuttingDown || !authenticated || connectionKind !== "session") continue;
         const r = await resolveEnvScope();
         if (!r) continue;
-        if (scopeSetHere) return; // a person set one while the list was loading: theirs stands
+        if (settled()) return; // set while the list was loading: that stands
         const res = await apiFetch("/api/sessions/me/scope", { method: "PUT", body: JSON.stringify(r.scope) });
         if (!res.ok) continue;
         serverScope = ((await res.json().catch(() => null)) as any)?.scope ?? serverScope;
         announceMissingScopeEntries(r);
         return;
       }
-      if (!scopeSetHere && !shuttingDown) {
+      if (!settled() && !shuttingDown) {
         notifyModel("⚠️ EINWEAVE_CHANNELS could not be applied: the channel list never loaded. This session is still receiving unheld work from ALL channels. /einweave:scope sets the scope by hand.", "status");
       }
     } catch (err) {
@@ -2026,6 +2037,43 @@ async function startingScopeFromEnv(): Promise<StartScope | null> {
   }
   announceMissingScopeEntries(r);
   return r.scope;
+}
+
+/**
+ * The repo's default as this conversation found it when it started (`scope` null: none, the environment decides).
+ * Kept for its life: a default another window saves meanwhile is for the next conversation, never this one's next
+ * reconnect.
+ */
+let startedWith: { key: string; scope: StartScope | null; folder: string } | null = null;
+const startedFromDefault = () => (startedWith?.key === SESSION_KEY && startedWith.scope !== null ? startedWith : null);
+
+/** The repo this window works in, as the folder defaults know it. */
+function scopePlace(): { dir: string; key: string; folder: string } | null {
+  const c = checkout.current;
+  return c && PROFILE_DIR ? { dir: PROFILE_DIR, key: c.key, folder: c.repoName } : null;
+}
+
+/** The scope a new conversation starts with: the repo's default a person saved, else `EINWEAVE_CHANNELS`, else none. */
+async function startingScopeNow(): Promise<StartScope | null> {
+  if (startedWith?.key !== SESSION_KEY) {
+    const key = SESSION_KEY;
+    if (!checkout.current) await checkout.read();
+    const place = scopePlace();
+    const saved = place && readScopeDefault(place.dir, place.key);
+    if (saved === "newer") notifyModel(`⚠️ The default scope saved for ${place!.folder} is from a newer einweave plugin and was not used. Update this window (/einweave:update) or set the scope by hand (/einweave:scope).`, "status");
+    const scope: StartScope | null = !saved || saved === "newer" ? null : saved.mode === "channels" ? saved : { mode: saved.mode };
+    startedWith = { key, scope, folder: place?.folder ?? "" };
+  }
+  return startedWith.scope ?? startingScopeFromEnv();
+}
+
+/** Where this session's scope came from, for the person who asks. */
+function scopeFrom(): string {
+  if (scopeSetHere) return "set in this conversation";
+  if (connectionKind === "gateway") return "a gateway takes every channel";
+  const d = startedFromDefault();
+  if (d) return `the default saved for ${d.folder}`;
+  return STARTING_SCOPE_CHANNELS.length ? "EINWEAVE_CHANNELS" : "no default saved for this repo";
 }
 
 /**
@@ -2086,7 +2134,7 @@ async function openSession(opts: { takeover?: boolean; gatewayTakeover?: boolean
   await Promise.race([firstRoot, Bun.sleep(FIRST_ROOT_WAIT_MS)]);
   firstRootSeen(); // waited once: a later connect does not wait again
   const info = await getSessionInfoForAuth();
-  const startingScope = connectionKind === "session" && !scopeSetHere ? await startingScopeFromEnv() : null;
+  const startingScope = connectionKind === "session" && !scopeSetHere ? await startingScopeNow() : null;
   const replace = readPendingReplace(STATE_DIR, SESSION_KEY); // RFC-028 §11 (recordReplace)
   if (gen !== openGen || lock !== myLock || !wantConnected || shuttingDown) {
     disposeStaleLock(myLock, myKey); // overtaken (see openGen), or no longer wanted
@@ -2663,7 +2711,7 @@ function rekeyTo(conversationId: string, source = ""): boolean {
   const recorded = readConnectKind(STATE_DIR, SESSION_KEY);
   connectionKind = recorded ?? connectionKind;
   if (!recorded && kindFromRecord) writeConnectKind(STATE_DIR, SESSION_KEY, connectionKind);
-  // A new conversation starts from EINWEAVE_CHANNELS again (a resumed one keeps the scope a person set in it, which
+  // A new conversation starts from the repo's default or EINWEAVE_CHANNELS again (a resumed one keeps the scope a person set in it, which
   // is the marker file under ITS key). The old conversation's numbered lists and pending question are not this one's.
   scopeSetHere = readScopeSet(STATE_DIR, SESSION_KEY);
   serverScope = null;
@@ -3965,6 +4013,7 @@ const holds = createHolds({
     writeScopeSet(STATE_DIR, SESSION_KEY); // survives a restart: the env's starting scope must not undo it
   },
   currentScope: () => (authenticated ? serverScope : null),
+  scopeFrom,
 });
 
 // RFC-029 §7: the work-item tools' HTTP, through apiFetch (a proof per request). A root that
@@ -4246,7 +4295,10 @@ async function uiChannel(channelIdArg: string) {
 
 function uiSnapshot() {
   // The pane names the scope's channels; a name the map lacks is fetched (rate-limited) for the next rebuild.
-  if (serverScope?.channelIds.some((id) => !channelNameOf(id))) void ensureChannelMap().catch(() => {});
+  const place = scopePlace();
+  const saved = place && readScopeDefault(place.dir, place.key);
+  const savedScope = saved && saved !== "newer" ? saved : null;
+  if ([...(serverScope?.channelIds ?? []), ...(savedScope?.channelIds ?? [])].some((id) => !channelNameOf(id))) void ensureChannelMap().catch(() => {});
   return buildUiState({
     authenticated,
     hasSession: !!session,
@@ -4269,6 +4321,7 @@ function uiSnapshot() {
     modSocket: ctlMgr?.companionPath() ?? null,
     boot: SERVER_BOOT,
     seesLocal: seesNow(),
+    scopeDefault: place && { folder: place.folder, scope: savedScope && { ...savedScope, channelNames: savedScope.channelIds.map((id) => channelNameOf(id) || null) } },
   });
 }
 

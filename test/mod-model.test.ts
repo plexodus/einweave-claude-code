@@ -4,7 +4,7 @@
  */
 import { describe, test, expect } from "bun:test";
 import {
-  ago, applySnapshot, arrowTarget, bindKeys, chordProblem, paneChord, unbindKeys, BAND_GRACE_MS, CHANNEL_CAP, claudeCodeTooOld, MIN_CLAUDE_CODE, channelMeta, channelRows, channelsView, channelView, closeTab, EMPTY_TABS, EMPTY_VIEW, searchText, applySuggestion, fitSnippet, oneLine, focusTarget, refocusTarget, fold, fromTool, holdBadge,
+  ago, applySnapshot, arrowTarget, bindKeys, chordProblem, paneChord, unbindKeys, BAND_GRACE_MS, CHANNEL_CAP, claudeCodeTooOld, MIN_CLAUDE_CODE, channelMeta, channelRows, channelsView, channelView, closeTab, EMPTY_TABS, EMPTY_VIEW, searchText, applySuggestion, fitSnippet, oneLine, focusTarget, refocusTarget, scopeDefaultText, fold, fromTool, holdBadge,
   inbox, OLD_MS, PALETTE, quietFor, recordOf, indicator, needsBand, openTab, parseCommand, parseLine, scopeArg, scopeChannels, scopeDraft, scopeSame, scopeText, scopeToggle, shownTab, STALE_MS, stateLine, statusSummary, takeOutcome, threadView, waitingIn,
   pickerRows,
   landOff, olderCursor, POST_CAP, postKey, refreshed, scrollBy, windowOff, stack, revealOff, leadOf, hidden, cueText, SENDER_HUES, senderColor, tabRows, tabWidth, threadLayout, withOlder,
@@ -629,6 +629,14 @@ describe("thread tab layout (layout A: chat order, own scroll, cap)", () => {
     expect(at(["gone"], 4)).toBe(max);
     // An end-anchored window (a thread) does not follow the top.
     expect(windowOff({ off: max, newest: "d", open: {}, top: true }, grown, 4, 0, "end")).toBe(max);
+  });
+
+  test("scopeDefaultText: the repo's default in words; none set and a saved none are told apart", () => {
+    const of = (scope: Parameters<typeof scopeDefaultText>[0]["scope"]) => scopeDefaultText({ folder: "bridge", scope });
+    expect(of(null)).toBe("no default for bridge");
+    expect(of({ mode: "none", channelIds: [] })).toBe("default for bridge: none");
+    expect(of({ mode: "all", channelIds: [] })).toBe("default for bridge: every channel");
+    expect(of({ mode: "channels", channelIds: ["a"], channelNames: ["general"] })).toBe("default for bridge: #general");
   });
 
   test("revealOff: the least move that shows a block whole, none when it shows", () => {

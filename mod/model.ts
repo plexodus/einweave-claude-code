@@ -422,6 +422,12 @@ export function scopeSame(a: ScopeDraft, b: ScopeDraft): boolean {
   return a.mode === b.mode && a.ids.length === b.ids.length && a.ids.every(x => b.ids.includes(x))
 }
 
+/** What new conversations in this repo start with. None is said as set: it also keeps `EINWEAVE_CHANNELS` out. */
+export function scopeDefaultText(p: NonNullable<UiSnapshot['scopeDefault']>): string {
+  if (!p.scope) return `no default for ${p.folder}`
+  return `default for ${p.folder}: ${p.scope.mode === 'none' ? 'none' : p.scope.mode === 'all' ? 'every channel' : scopeText(p.scope)}`
+}
+
 /** The `scope` tool's argument. Ids, never names: a name may hold a space (`Space/channel`), and the tool splits on spaces. */
 export function scopeArg(d: ScopeDraft): string {
   return d.mode === 'channels' ? d.ids.join(' ') : d.mode

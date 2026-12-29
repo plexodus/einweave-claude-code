@@ -98,6 +98,8 @@ export interface UiState {
    * as it stands, `set` when a person chose it (else the kind decides). Null: no window to key it by (headless).
    */
   seesLocal?: { on: boolean; set: boolean } | null;
+  /** The Scope checklist's "Save as default": the repo it is for, and its default (null: none set). Null: nowhere to keep one. */
+  scopeDefault?: { folder: string; scope: { mode: string; channelIds: string[]; channelNames?: (string | null)[] } | null } | null;
 }
 
 export interface UiInputs {
@@ -128,6 +130,7 @@ export interface UiInputs {
   modSocket?: string | null;
   boot?: string;
   seesLocal?: { on: boolean; set: boolean } | null;
+  scopeDefault?: UiState["scopeDefault"];
 }
 
 /** Which window has the session, for a person to find it; the close code and the tool advice stay in `status`. */
@@ -159,6 +162,7 @@ export function buildUiState(i: UiInputs): UiState {
     modSocket: i.modSocket ?? null,
     ...(i.boot ? { boot: i.boot } : {}),
     ...(i.seesLocal !== undefined ? { seesLocal: i.seesLocal } : {}),
+    ...(i.scopeDefault !== undefined ? { scopeDefault: i.scopeDefault } : {}),
   };
 }
 

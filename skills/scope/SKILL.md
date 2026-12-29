@@ -25,6 +25,8 @@ Call the `scope` MCP tool.
 
 ## Notes
 
-- `EINWEAVE_CHANNELS` in `~/.einweave/.env` only sets the scope a session **starts** with.
+- What a session **starts** with: the repo's default if a person saved one (the pane's Session tab → Scope →
+  Save as default), else `EINWEAVE_CHANNELS` in `~/.einweave/.env`, else none. The answer with no argument says
+  which. You cannot save a default: tell the person where the button is.
 - With a live gateway the scope matters for nothing new: the gateway gets new work.
 - Held threads reach their holder whatever the scope.

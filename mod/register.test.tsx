@@ -640,6 +640,50 @@ test('the Scope picker sends nothing on Cancel, on an unchanged Save, or when th
   await ui.unmount()
 })
 
+// "Save as default" (2026-12-29): what the repo's next conversations start with. Red: post without the scope call →
+// this window keeps the old scope; close on a refusal → a default that was not saved looks saved; offer it without a
+// server that keeps one → a button that cannot work.
+test('Save as default sets this session and saves the repo default; a refusal says which half took and keeps the box', async ($, on) => {
+  const posted: { url: string; body: unknown }[] = []
+  const scopes: unknown[] = []
+  let refuse = false
+  on('http.fetch', (_$, e) => {
+    if (e.url.endsWith('/tool/scope')) {
+      scopes.push(JSON.parse(String(e.init?.body)))
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(text('Scope set.')) } }
+    }
+    if (!e.url.endsWith('/scope-default')) return { value: { status: 404, ok: false, headers: {}, text: '{"error":"not found"}' } }
+    posted.push({ url: e.url, body: JSON.parse(String(e.init?.body)) })
+    return { value: refuse ? { status: 409, ok: false, headers: {}, text: '{"error":"from a newer einweave plugin"}' } : { status: 200, ok: true, headers: {}, text: '{"ok":true}' } }
+  })
+  const polled = { ...SCOPED, modSocket: '/tmp/ew/m1.sock', scopeDefault: { folder: 'bridge', scope: null } }
+  const { toasts, clock } = engine(on, { polled, answer: ({ tool }) => (tool === 'ui_channels' ? CHANNELS_ANSWER : undefined) })
+  await start($, clock)
+  const ui = await $.ui.mount({ ...TALL, surface: 'terminal' })
+  await ui.press({ key: 'tab:session' })
+  await ui.press({ key: 'scope' })
+  await clock.settle()
+  expect((await scopeRows(ui)).slice(-3)).toEqual(['Save', 'Save as default', 'Cancel'])
+  expect(await findRun(ui, 'no default for bridge')).toBeDefined()
+  // Unchanged: nothing to set here, the default is still saved.
+  await ui.press({ key: 'scope-default' })
+  await clock.settle()
+  expect(scopes).toEqual([])
+  expect(posted).toEqual([{ url: 'http://einweave/scope-default', body: { mode: 'channels', channelIds: ['c-gen', 'c-gone'] } }])
+  expect(toasts.at(-1)).toBe('Scope: #general #old-room · default for bridge')
+  expect(await scopeRows(ui)).toEqual([])
+  refuse = true
+  await ui.press({ key: 'scope' })
+  await ui.press({ key: 'scope-none' })
+  await ui.press({ key: 'scope-default' })
+  await clock.settle()
+  expect(scopes).toEqual([{ channels: 'none' }])
+  expect(posted.at(-1)!.body).toEqual({ mode: 'none', channelIds: [] })
+  expect(toasts.at(-1)).toBe('Scope set, but not as the default: from a newer einweave plugin')
+  expect((await scopeRows(ui)).length).toBeGreaterThan(0)
+  await ui.unmount()
+})
+
 // Red: close before the answer is read → the ticks are gone and the person picks them again.
 test('a refused scope says why and keeps the ticks', async ($, on) => {
   const { toasts, clock } = engine(on, {
