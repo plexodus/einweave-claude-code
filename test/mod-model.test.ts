@@ -5,7 +5,7 @@
 import { describe, test, expect } from "bun:test";
 import {
   ago, applySnapshot, arrowTarget, bindKeys, chordProblem, paneChord, unbindKeys, BAND_GRACE_MS, CHANNEL_CAP, claudeCodeTooOld, MIN_CLAUDE_CODE, channelMeta, channelRows, channelsView, channelView, closeTab, EMPTY_TABS, EMPTY_VIEW, searchText, applySuggestion, fitSnippet, oneLine, focusTarget, refocusTarget, fold, fromTool, holdBadge,
-  inbox, OLD_MS, PALETTE, quietFor, recordOf, indicator, needsBand, openTab, parseCommand, parseLine, scopeText, shownTab, STALE_MS, stateLine, statusSummary, takeOutcome, threadView, waitingIn,
+  inbox, OLD_MS, PALETTE, quietFor, recordOf, indicator, needsBand, openTab, parseCommand, parseLine, scopeArg, scopeChannels, scopeDraft, scopeSame, scopeText, scopeToggle, shownTab, STALE_MS, stateLine, statusSummary, takeOutcome, threadView, waitingIn,
   pickerRows,
   landOff, olderCursor, POST_CAP, postKey, refreshed, scrollBy, windowOff, stack, revealOff, leadOf, hidden, cueText, SENDER_HUES, senderColor, tabRows, tabWidth, threadLayout, withOlder,
 } from "../mod/model";
@@ -257,6 +257,48 @@ describe("scopeText", () => {
   test("none and all say what they let in", () => {
     expect(scopeText({ mode: "none", channelIds: [] })).toBe("none · only threads this session holds");
     expect(scopeText({ mode: "all", channelIds: [] })).toBe("all · unheld work from every channel");
+  });
+});
+
+describe("the Scope picker (Session tab)", () => {
+  const some = { mode: "channels" as const, ids: ["a", "b"] };
+
+  test("a channel ticks and unticks; the last one unticked is None; None and Every channel stand alone", () => {
+    expect(scopeToggle(some, { id: "c" })).toEqual({ mode: "channels", ids: ["a", "b", "c"] });
+    expect(scopeToggle(some, { id: "a" })).toEqual({ mode: "channels", ids: ["b"] });
+    expect(scopeToggle({ mode: "channels", ids: ["a"] }, { id: "a" })).toEqual({ mode: "none", ids: [] });
+    expect(scopeToggle(some, { mode: "all" })).toEqual({ mode: "all", ids: [] });
+    expect(scopeToggle({ mode: "all", ids: [] }, { id: "a" })).toEqual({ mode: "channels", ids: ["a"] });
+  });
+
+  test("ticking off and on again is no change, whatever the order; a mode or a channel more is", () => {
+    expect(scopeSame(some, { mode: "channels", ids: ["b", "a"] })).toBe(true);
+    expect(scopeSame(some, { mode: "channels", ids: ["a"] })).toBe(false);
+    expect(scopeSame(some, { mode: "channels", ids: ["a", "c"] })).toBe(false);
+    expect(scopeSame({ mode: "all", ids: [] }, { mode: "none", ids: [] })).toBe(false);
+  });
+
+  test("the draft starts as the scope, and is sent as a mode or as ids", () => {
+    expect(scopeDraft({ mode: "channels", channelIds: ["a"] })).toEqual({ mode: "channels", ids: ["a"] });
+    expect(scopeDraft({ mode: "all", channelIds: [] })).toEqual({ mode: "all", ids: [] });
+    expect([scopeArg(some), scopeArg({ mode: "none", ids: [] }), scopeArg({ mode: "all", ids: [] })]).toEqual(["a b", "none", "all"]);
+  });
+
+  test("a channel in the scope but not in the agent's list is still listed, once, by the name the server gave", () => {
+    const list = [{ id: "a", name: "general" }];
+    expect(scopeChannels(list, { mode: "channels", channelIds: ["a", "z", "y"], channelNames: ["general", "old", null] })).toEqual([
+      { id: "a", name: "general" },
+      { id: "z", name: "old" },
+      { id: "y", name: "y" },
+    ]);
+  });
+
+  test("the picker closing under the keyboard puts it back on the Scope row", () => {
+    const was = { keys: ["label", "scope", "scope-ch:a", "scope-save"], stops: [] };
+    expect(refocusTarget(was, { keys: ["label", "scope"], stops: [] }, "scope-save")).toBe("scope");
+    expect(refocusTarget(was, was, "scope-ch:a")).toBeUndefined();
+    // The Sign out question, the same: closed, the keyboard is back on the button that opened it.
+    expect(refocusTarget({ keys: ["logout", "logout-cancel", "logout-yes"], stops: [] }, { keys: ["logout"], stops: [] }, "logout-cancel")).toBe("logout");
   });
 });
 
@@ -580,6 +622,11 @@ describe("thread tab layout (layout A: chat order, own scroll, cap)", () => {
     expect(windowOff({ off: max, newest: "d", open: {}, top: true }, grown, 4, 12 - 4, "top")).toBe(12 - 4);
     // Not at the top: rows above leave the window on the same rows (counted from the end).
     expect(windowOff({ off: 2, newest: "d", open: {} }, grown, 4, 12 - 4, "top")).toBe(2);
+    // A box opened below: its last row comes in, then its control, which wins when both do not fit.
+    const at = (show: string[], room: number) => windowOff({ off: 0, newest: "", open: {}, top: true, show }, list, room, 0, "top");
+    expect(at(["c", "b"], 5)).toBe(10 - 5 - 2);
+    expect(at(["d", "b"], 4)).toBe(10 - 4 - 2);
+    expect(at(["gone"], 4)).toBe(max);
     // An end-anchored window (a thread) does not follow the top.
     expect(windowOff({ off: max, newest: "d", open: {}, top: true }, grown, 4, 0, "end")).toBe(max);
   });

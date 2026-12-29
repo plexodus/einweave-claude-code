@@ -157,6 +157,8 @@ export interface PaneScroll {
   open: Record<string, true>
   /** A list scrolled to its top: it stays at the top as rows arrive. */
   top?: true
+  /** A box just opened: these blocks (its last row, then its control) stay in view until the person scrolls. */
+  show?: string[]
 }
 
 /** `ui_thread`'s answer for one thread tab, or why it is missing. */
@@ -312,6 +314,10 @@ declare module 'claude-code' {
       paneUp: Shaped<boolean>
       /** The held thread whose Hand over picker is open ('' when none), the tab it opened on, and the windows it lists (frozen while open). */
       handover: Shaped<{ id: string; on: string; sessions: UiSession[] | null }>
+      /** The Session tab's Scope picker: what is ticked and not saved yet; null while closed. */
+      scopePick: Shaped<{ mode: 'none' | 'all' | 'channels'; ids: string[] } | null>
+      /** The Session tab asks whether to sign this machine out. */
+      signOutAsk: Shaped<boolean>
       /** The thread this window last handed over, for its Undo: its Held place, title, channel, where it went, until when ('' when none). */
       handed: Shaped<{ threadId: string; title: string; channel: string; place: string; at: number; until: number }>
       scrolls: Shaped<Record<string, PaneScroll>>

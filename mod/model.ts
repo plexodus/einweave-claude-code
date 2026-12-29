@@ -399,6 +399,46 @@ export function scopeText(scope: NonNullable<UiSnapshot['session']['scope']>): s
   return rest > 0 ? `${names.join(' ')} +${rest}` : names.join(' ')
 }
 
+/** The Scope picker's working copy (Session tab): what is ticked, sent only on Save. */
+export type ScopeDraft = { mode: 'none' | 'all' | 'channels'; ids: string[] }
+
+export function scopeDraft(scope: NonNullable<UiSnapshot['session']['scope']>): ScopeDraft {
+  if (scope.mode === 'all' || scope.mode === 'none') return { mode: scope.mode, ids: [] }
+  return { mode: 'channels', ids: [...scope.channelIds] }
+}
+
+/**
+ * One pick: None and Every channel stand alone, a channel is ticked or unticked. Unticking the last one is None
+ * (a scope of no channels). Every channel is never the same as every box ticked: it also takes channels that come
+ * later, and requests that are in no channel (RFC-028 D5).
+ */
+export function scopeToggle(d: ScopeDraft, pick: { mode: 'none' | 'all' } | { id: string }): ScopeDraft {
+  if ('mode' in pick) return { mode: pick.mode, ids: [] }
+  const ids = d.ids.includes(pick.id) ? d.ids.filter(x => x !== pick.id) : [...d.ids, pick.id]
+  return ids.length ? { mode: 'channels', ids } : { mode: 'none', ids: [] }
+}
+
+export function scopeSame(a: ScopeDraft, b: ScopeDraft): boolean {
+  return a.mode === b.mode && a.ids.length === b.ids.length && a.ids.every(x => b.ids.includes(x))
+}
+
+/** The `scope` tool's argument. Ids, never names: a name may hold a space (`Space/channel`), and the tool splits on spaces. */
+export function scopeArg(d: ScopeDraft): string {
+  return d.mode === 'channels' ? d.ids.join(' ') : d.mode
+}
+
+/**
+ * The channels the picker lists: the agent's own, then any in the scope that are not among them (left since, or
+ * the list not read), so Save never drops a channel the person was not shown.
+ */
+export function scopeChannels(channels: readonly { id: string; name: string }[], scope: NonNullable<UiSnapshot['session']['scope']>): { id: string; name: string }[] {
+  const listed = new Set(channels.map(c => c.id))
+  return [
+    ...channels.map(c => ({ id: c.id, name: c.name })),
+    ...scope.channelIds.flatMap((id, n) => (listed.has(id) ? [] : [{ id, name: scope.channelNames?.[n] || id }])),
+  ]
+}
+
 /** The fields of `status`'s JSON the summary reads; everything else is for `status full`. */
 interface StatusFields {
   websocket?: string
@@ -631,6 +671,9 @@ export function recordOf(element: string | undefined): string {
  */
 export function refocusTarget(was: { keys: readonly string[]; stops: readonly string[] }, now: { keys: readonly string[]; stops: readonly string[] }, last: string): string | undefined {
   if (!last || !was.keys.includes(last) || now.keys.includes(last)) return undefined
+  // A box's rows (the Scope checklist, the Sign out question) belong to the control it hangs from.
+  const opener = /^(scope|logout)-/.exec(last)?.[1]
+  if (opener && now.keys.includes(opener)) return opener
   const id = recordOf(last) || /^pick(?:-new|-cancel)?:([^:]+)/.exec(last)?.[1] || ''
   const own = id ? `mark:${id}` : last
   if (now.stops.includes(own)) return own
@@ -832,18 +875,19 @@ export function landOff(l: ThreadLayout, messages: readonly ThreadMessage[], roo
 /**
  * The window now, on any tab: where it lands while the person has not moved it (`land`; a list's is its
  * top); a list scrolled to its top stays there as rows arrive; else their place, kept when blocks came after
- * the one that was last (a live thread), clamped to what fits.
+ * the one that was last (a live thread), clamped to what fits. Then the least move that shows a box just
+ * opened (`show`; the last one named wins when they do not all fit).
  */
 export function windowOff(sc: PaneScroll | undefined, l: Stack, room: number, land: number, anchor: Anchor): number {
   const max = maxOff(l, room)
   if (!sc) return Math.min(max, Math.max(0, land))
-  if (anchor === 'top' && sc.top) return max
   let off = sc.off
-  if (off > 0) {
+  if (anchor === 'top' && sc.top) off = max
+  else if (off > 0) {
     const at = l.blocks.findIndex(b => b.key === sc.newest)
     if (at >= 0) off += l.blocks.slice(at + 1).reduce((a, b) => a + b.rows, 0)
   }
-  return Math.min(max, Math.max(0, off))
+  return (sc.show ?? []).reduce((o, key) => revealOff(l, key, o, room), Math.min(max, Math.max(0, off)))
 }
 
 /** The window moved `by` rows (negative toward the top), and whether it now shows the top. */
