@@ -7,8 +7,10 @@
  *   worktree named `sub`. Not a git checkout: `folder` = the root's basename, no name.
  * - `linked` = a linked worktree (`--git-dir` ≠ `--git-common-dir`). Its name is its folder; a main checkout's is the
  *   branch after its last `/` (`tasks/4427-x` → `4427-x`); detached HEAD or no git → no name. Never a path match.
- * - `repoName` is the MAIN checkout's folder (`dirname(--git-common-dir)` for a linked worktree): the repo is the
- *   repo, whichever worktree reads it. The server then shows `repo/worktree` (bridge `context-label.ts`).
+ * - `repoName` is what `origin` calls the repo (a clone's folder may be named anything, or after an old name), else the
+ *   MAIN checkout's folder (`dirname(--git-common-dir)` for a linked worktree): the same from every worktree.
+ * - The details name a linked worktree by its folder, a main checkout by the repo alone: the server shows
+ *   `repo/worktree` when the two differ (einweave `session-derive.ts`), and a main checkout is no worktree.
  *
  * `git` is sync in the SessionStart hook (spawnSync, bounded) and async in the server; both go through here.
  */
@@ -22,7 +24,7 @@ export type Checkout = {
   toplevel: string | null;
   /** The checkout's folder name (the root's, outside git). */
   folder: string;
-  /** The main checkout's folder name (= `folder` outside git and in a main checkout). */
+  /** The repo's name: `origin`'s, else the main checkout's folder (outside git, `folder`). */
   repoName: string;
   branch: string | null;
   headShortSha: string | null;
@@ -32,6 +34,17 @@ export type Checkout = {
   /** The repo itself: git's common dir, the same from every worktree and no other repo's; outside git, the root. */
   key: string;
 };
+
+/** `https://host/a/x.git`, `git@host:a/x.git`, `https://dev.azure.com/o/p/_git/My%20Repo` → the last part, no `.git`. */
+export function repoNameOf(url: string | null): string | null {
+  const last = (url ?? "").trim().replace(/\/+$/, "").split(/[/:]/).pop()!.replace(/\.git$/, "");
+  if (last.includes("@")) return null; // no path: what is left is the login, never a name
+  try {
+    return decodeURIComponent(last).trim() || null;
+  } catch {
+    return last || null;
+  }
+}
 
 const lastSegment = (p: string) => p.split("/").filter(Boolean).pop() ?? "";
 
@@ -45,7 +58,7 @@ export async function readCheckout(root: string, git: GitRunner): Promise<Checko
   const linked = gitDir !== commonDir;
   const folder = basename(toplevel);
   // A main checkout's common dir is `<toplevel>/.git`; a linked worktree's is the main checkout's `.git`.
-  const repoName = linked ? basename(dirname(commonDir)) : folder;
+  const repoName = repoNameOf(await git(toplevel, ["remote", "get-url", "origin"])) ?? (linked ? basename(dirname(commonDir)) : folder);
   const branch = (await git(toplevel, ["branch", "--show-current"])) || null;
   const headShortSha = (await git(toplevel, ["rev-parse", "--short", "HEAD"])) || null;
   const name = linked ? folder : branch ? lastSegment(branch) || null : null;
@@ -56,7 +69,8 @@ export async function readCheckout(root: string, git: GitRunner): Promise<Checko
 export function checkoutDetails(c: Checkout): Record<string, string> {
   const d: Record<string, string> = {};
   if (c.repoName) d.repoName = c.repoName;
-  if (c.folder) d.worktreeName = c.folder;
+  const place = c.linked ? c.folder : c.repoName;
+  if (place) d.worktreeName = place;
   if (c.branch) d.branchName = c.branch;
   if (c.headShortSha) d.headShortSha = c.headShortSha;
   return d;
