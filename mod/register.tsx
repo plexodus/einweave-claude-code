@@ -13,11 +13,11 @@ import type { ButtonProps, EngineInterface, Register, RenderElement } from 'clau
 import type { ChannelView, MachineView, OpenTab, PaneScroll, PaneTabs, ThreadView, UiSnapshot } from '../types'
 import {
   applySnapshot, arrowTarget, bindKeys, channelMeta, paneChord, PANE_ACTION, PANE_CHORD, unbindKeys, claudeCodeTooOld, MIN_CLAUDE_CODE, channelRows, channelsView, channelView, closeTab, EMPTY_TABS, EMPTY_VIEW, searchText, focusTarget, fold, fromTool, holdBadge, inbox,
-  indicator, needsBand, newestKey, newSessionCommand, NO_CHANNELS, OLDER_PAGE, olderCursor, openTab, PALETTE, parseCommand, parseLine, quietFor, recordOf, refreshed, scopeText, senderColor,
+  indicator, needsBand, newestKey, newSessionCommand, NO_CHANNELS, OLDER_PAGE, olderCursor, openTab, PALETTE, parseCommand, parseLine, quietFor, recordOf, refreshed, scopeArg, scopeChannels, scopeDraft, scopeSame, scopeText, scopeToggle, senderColor,
   scrollBy, shownTab, stateLine, statusSummary, tabLabel, tabLit, tabRows, tabWidth, takeOutcome, textOf, threadLayout, threadView, withOlder, BAND_GRACE_MS,
   cueText, hidden, landOff, revealOff, stack, windowOff, type Anchor, type Stack,
   applySuggestion, fitSnippet, NO_SEARCH, oneLine, SEARCH_DEBOUNCE_MS, searchPlaceholder, SEARCH_FIELD, SEARCH_FILL, searchAnswer,
-  type InboxRow, type SearchHit, type SearchState, type Seg, type Tone,
+  type InboxRow, type ScopeDraft, type SearchHit, type SearchState, type Seg, type Tone,
   heldRow,
   machineView,
   NO_MACHINE,
@@ -66,6 +66,10 @@ const unfolded = atom({ plugin: 'einweave', key: 'unfolded' } as const, {} as Re
  */
 const NO_HANDOVER: { id: string; on: string; sessions: NonNullable<UiSnapshot['sessions']> | null } = { id: '', on: '', sessions: null }
 const handover = atom({ plugin: 'einweave', key: 'handover' } as const, NO_HANDOVER, { shape: 'handover-4' })
+/** The Session tab's Scope picker: the ticks not saved yet; null while closed. A tab switch closes it, unsaved (setTabs). */
+const scopePick = atom({ plugin: 'einweave', key: 'scopePick' } as const, null as ScopeDraft | null, { shape: 'scope-pick-1' })
+/** The Session tab's Sign out question is open: signing out ends every window of this machine, so one press never does it. */
+const signOutAsk = atom({ plugin: 'einweave', key: 'signOutAsk' } as const, false, { shape: 'sign-out-ask-1' })
 /**
  * The thread this window last handed over, for its Undo (Jörgen 2026-11-05: an Undo, not a confirm; 10 s; the
  * Held row stays where it was, mockup https://claude.ai/artifact/3DAwHnMFimc6ujb8D3h6J9 option A): the row's
@@ -336,6 +340,8 @@ async function setTabs($: EngineInterface, f: (t: PaneTabs) => PaneTabs): Promis
   })
   if (!moved) return
   await update($, handover, () => NO_HANDOVER)
+  await update($, scopePick, () => null)
+  await update($, signOutAsk, () => false)
   await update($, focused, () => '')
   if (paneKeys) detach($.ui.focus({ requestId: PANE, key: `tab:${shown}` }).catch(() => {}))
 }
@@ -667,6 +673,15 @@ interface PaneWindow {
 /** A window's place once moved: its offset, the body's last block (rows after it keep the place), a list at its top kept there. */
 function placed(off: number, atTop: boolean, w: PaneWindow, sc: PaneScroll | undefined): PaneScroll {
   return { off, newest: newestKey(w.stack), open: sc?.open ?? {}, ...(w.anchor === 'top' && atTop ? { top: true as const } : {}) }
+}
+
+/**
+ * A box opened under a control at the window's foot opens out of sight: keep its last row and that control in
+ * view until the person scrolls. Told by the press; where the window goes is worked out as it is drawn (windowOff),
+ * since the box's rows can still grow (channels loading) and a drawing writes no state.
+ */
+async function showBox($: EngineInterface, tab: string, blocks: string[]): Promise<void> {
+  await update($, scrolls, m => ({ ...m, [tab]: { ...(m[tab] ?? { off: 0, newest: '', open: {}, top: true as const }), show: blocks } }))
 }
 
 /**
@@ -2065,6 +2080,107 @@ export const register: Register = on => {
           </Box>
         </Box>
       )
+      // The Scope picker (option A, Jörgen 2026-12-29; mockup https://claude.ai/artifact/BAbeLJRvpCUHN6hcLm9VP3): hung
+      // off its row by the Hand over picker's edge. Ticks are a draft; one Save sends them, so no work arrives halfway
+      // through. Its rows are blocks of their own: a long list scrolls to the one the keyboard is on.
+      const scoping = fields && connected
+      const draft = scoping && sess.scope ? await read($, scopePick) : null
+      const toggleScope = () =>
+        detach(
+          (async () => {
+            let opened = false
+            await update($, scopePick, d => {
+              opened = !d
+              return d || !sess.scope ? null : scopeDraft(sess.scope)
+            })
+            if (!opened) return
+            await showBox($, 'session', ['scope-tail', 'grid-scope'])
+            await loadChannels($)
+          })(),
+        )
+      // A box hanging from the control that opened it: the Scope checklist, the Sign out question.
+      const edge = (c: string) => (desk ? null : <Text color={RULE}>{c}</Text>)
+      const line = (key: string, lead: string, node: RenderElement | RenderElement[], focus?: string[]): Block => ({
+        ...one(key, [edge(lead), node].flat().filter((x): x is RenderElement => !!x), { space: false }),
+        ...(focus ? { stop: true, focus } : {}),
+      })
+      const asking = await read($, signOutAsk)
+      // The button stays where it is and toggles: a second Enter closes the question, never answers it.
+      const signOut = <Button key="logout" label="Sign out" dimColor onPress={() => detach(update($, signOutAsk, x => !x).then(() => (asking ? undefined : showBox($, 'session', ['logout-tail', 'session-acts']))))} />
+      const signOutBox = (): Block[] => {
+        const yes = () =>
+          detach(
+            (async () => {
+              let r: Awaited<ReturnType<typeof modTool>>
+              try {
+                r = await modTool($, 'logout', {})
+              } catch (err) {
+                $.ui.toast(`logout failed: ${String(err).slice(0, 120)}`)
+                return
+              }
+              $.ui.toast(textOf(r).split('\n')[0] || (r.isError ? 'logout failed' : 'Done.'))
+              if (!r.isError) await update($, signOutAsk, () => false)
+            })(),
+          )
+        return [
+          line('logout-head', '╭', <Text weight="bold">Sign out this machine?</Text>),
+          line('logout-what', '│', <Text wrap="truncate-end">{`Every ${sess.agent ? `@${sess.agent}` : 'einweave'} window here disconnects`}</Text>),
+          line('logout-holds', '│', <Text wrap="truncate-end">and lets go of its threads.</Text>),
+          line('logout-foot', '│', [<Button key="logout-cancel" label="Cancel" onPress={() => detach(update($, signOutAsk, () => false))} />, <Button key="logout-yes" label="Sign out this machine" dimColor onPress={yes} />], ['logout-cancel', 'logout-yes']),
+          line('logout-tail', '╰', <Text dimColor>/einweave:login signs in again</Text>),
+        ]
+      }
+      const scopePicker = (d: ScopeDraft, scope: NonNullable<typeof sess.scope>): Block[] => {
+        const close = () => detach(update($, scopePick, () => null))
+        const changed = !scopeSame(d, scopeDraft(scope))
+        const rows = scopeChannels(ch.channels, scope)
+        const choice = (key: string, mark: string, picked: boolean, name: string, note: string, pick: Parameters<typeof scopeToggle>[1]) =>
+          line(
+            `row-${key}`,
+            '│',
+            <Button key={key} plain label={`${mark} ${name}${note}`} onPress={() => detach(update($, scopePick, x => (x ? scopeToggle(x, pick) : x)))}>
+              <Text wrap="truncate-end">
+                {picked ? <Text color={PALETTE.brand}>{mark}</Text> : <Text dimColor>{mark}</Text>}
+                {` ${name}`}
+                {note ? <Text dimColor>{note}</Text> : null}
+              </Text>
+            </Button>,
+            [key],
+          )
+        const radio = (picked: boolean) => (picked ? '(•)' : '( )')
+        const save = () =>
+          detach(
+            (async () => {
+              if (!changed) return void (await update($, scopePick, () => null))
+              let r: Awaited<ReturnType<typeof modTool>>
+              try {
+                r = await modTool($, 'scope', { channels: scopeArg(d) })
+              } catch (err) {
+                $.ui.toast(`scope failed: ${String(err).slice(0, 120)}`)
+                return
+              }
+              // Refused: the ticks stay, to change or send again.
+              if (r.isError) return void $.ui.toast(textOf(r).split('\n')[0] || 'scope failed')
+              const names = d.ids.map(id => rows.find(c => c.id === id)?.name ?? null)
+              $.ui.toast(`Scope: ${scopeText({ mode: d.mode, channelIds: d.ids, channelNames: names })}`)
+              await update($, scopePick, () => null)
+              await poll($)
+            })(),
+          )
+        return [
+          line('scope-head', '╭', <Text dimColor>Take new work from</Text>),
+          choice('scope-none', radio(d.mode === 'none'), d.mode === 'none', 'None', ' · only threads it holds', { mode: 'none' }),
+          choice('scope-all', radio(d.mode === 'all'), d.mode === 'all', 'Every channel', ' · later ones too', { mode: 'all' }),
+          ...rows.map(c => choice(`scope-ch:${c.id}`, d.ids.includes(c.id) ? '[x]' : '[ ]', d.ids.includes(c.id), `#${c.name}`, '', { id: c.id })),
+          ...(ch.error
+            ? [line('scope-error', '│', <Text color={PALETTE.red} wrap="truncate-end">{ch.error}</Text>)]
+            : ch.loading && !ch.channels.length
+              ? [line('scope-loading', '│', <Text dimColor>Loading channels…</Text>)]
+              : []),
+          line('scope-foot', '│', [<Button key="scope-save" label="Save" onPress={save} />, <Button key="scope-cancel" label="Cancel" dimColor onPress={close} />], ['scope-save', 'scope-cancel']),
+          line('scope-tail', '╰', changed ? <Text color={PALETTE.amber}>not saved yet</Text> : <Text dimColor>no changes</Text>),
+        ]
+      }
       const grid = [
         row('state', 'State', connected ? <Text color={PALETTE.brand}>● connected</Text> : runs('state', stateLine(v, now))),
         row('agent', 'Agent', <Text>{sess.agent ? `@${sess.agent}` : '-'}</Text>),
@@ -2074,26 +2190,25 @@ export const register: Register = on => {
           <Input key="label" value={sess.manualName ?? ''} placeholder={sess.name || "this session's name"} submitLabel="Rename" onSubmit={(name: string) => { if (name.trim() !== (sess.manualName ?? '')) act('rename_session', { name })() }} />)
           : row('label', 'Session', <Text>{sess.name || '-'}</Text>),
         row('kind', 'Kind', <Text>{sess.kind ?? 'session'}</Text>),
-        sess.scope && Select
+      ].filter((x): x is NonNullable<typeof x> => !!x)
+      // A block of its own: the checklist hangs from this row, and a short pane keeps it, not the rows above, in view.
+      const scopeRow =
+        sess.scope && scoping
           ? row(
               'scope',
               'Scope',
-              <Select
-                key="scope"
-                value={sess.scope.mode}
-                options={[
-                  { value: 'none', label: scopeText({ mode: 'none', channelIds: [] }) },
-                  { value: 'all', label: scopeText({ mode: 'all', channelIds: [] }) },
-                  ...(sess.scope.mode === 'channels' ? [{ value: 'channels', label: scopeText(sess.scope) }] : []),
-                ]}
-                onSelect={(mode: string) => {
-                  if (mode !== 'channels') act('scope', { channels: mode })()
-                }}
-              />,
+              // The label is what a desktop draws; the terminal draws the children, cut at the pane's edge.
+              <Button key="scope" plain label={`${scopeText(sess.scope)} ${draft ? '▴' : '▾'}`} onPress={toggleScope}>
+                <Text wrap="truncate-end">
+                  {scopeText(sess.scope)}
+                  <Text dimColor>{draft ? ' ▴' : ' ▾'}</Text>
+                </Text>
+              </Button>,
             )
           : sess.scope
             ? row('scope', 'Scope', <Text>{scopeText(sess.scope)}</Text>)
-            : null,
+            : null
+      const gridEnd = [
         // 1b-2: a person's switch (the mod server only): what list_sessions tells Claude about this machine.
         s.seesLocal && Select && s.modSocket
           ? row(
@@ -2131,10 +2246,24 @@ export const register: Register = on => {
             key: 'grid',
             rows: grid.length,
             stop: true,
-            focus: ['label', 'scope', 'others'],
+            focus: ['label'],
             draw: () => (
               <Box key="grid" flexDirection="column" flexShrink={0}>
                 {grid}
+              </Box>
+            ),
+          },
+          ...(scopeRow ? [{ key: 'grid-scope', rows: 1, space: false, stop: true, focus: ['scope'], draw: () => scopeRow }] : []),
+          ...(draft && sess.scope ? scopePicker(draft, sess.scope) : []),
+          {
+            key: 'grid-end',
+            rows: gridEnd.length,
+            space: false,
+            stop: true,
+            focus: ['others'],
+            draw: () => (
+              <Box key="grid-end" flexDirection="column" flexShrink={0}>
+                {gridEnd}
               </Box>
             ),
           },
@@ -2153,18 +2282,19 @@ export const register: Register = on => {
             ...one(
               'session-acts',
               connected
-                ? [<Button key="disconnect" label="Disconnect" onPress={act('disconnect', {})} />, <Button key="logout" label="Sign out" dimColor onPress={act('logout', {})} />]
+                ? [<Button key="disconnect" label="Disconnect" onPress={act('disconnect', {})} />, signOut]
                 : [
                     // The header's way back, drawn the same: plain, bold brand brackets (Jörgen 2026-10-31).
                     <Button key="connect-s" plain label="Connect" onPress={() => detach(connect($).then(toastFirst($)))}>
                       <Text color={PALETTE.brand} weight="bold">[ Connect ]</Text>
                     </Button>,
-                    <Button key="logout" label="Sign out" dimColor onPress={act('logout', {})} />,
+                    signOut,
                   ],
             ),
             stop: true,
             focus: ['disconnect', 'connect-s', 'logout'],
           },
+          ...(asking ? signOutBox() : []),
         ]),
         keys: null,
         anchor: 'top',

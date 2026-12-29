@@ -287,6 +287,8 @@ turn and without tokens:
     Each section folds under its heading and count; Needs you and Working start open, and what you open or
     fold stays that way.
   - **Session**: rename it, change its scope, and **Others**: whether Claude sees this machine's other windows.
+    **Scope** opens a checklist: None, Every channel, or the channels you tick; nothing changes until Save.
+    **Sign out** asks first: it disconnects every window of this agent on the machine.
   - **A tab per thread** opened with View: read-only, the newest 100 replies. Viewing neither marks
     it read nor counts as delivered to Claude.
 

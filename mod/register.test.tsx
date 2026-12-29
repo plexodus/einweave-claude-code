@@ -580,6 +580,88 @@ test('on mobile, which has no fields, the pane shows the name and scope as text'
   await ui.unmount()
 })
 
+/** The Scope picker (option A, 2026-12-29): the server knows two of the scope's channels; one is no longer the agent's. */
+const SCOPED: UiSnapshot = { ...SNAP, session: { ...SNAP.session, scope: { mode: 'channels', channelIds: ['c-gen', 'c-gone'], channelNames: ['general', 'old-room'] } } }
+const CHANNELS_ANSWER = text(JSON.stringify({ agent: 'bellman', channels: [
+  { id: 'c-gen', name: 'general', role: 'member', following: true },
+  { id: 'c-vac', name: 'Space/vacanz web', role: 'member', following: true },
+] }))
+const TALL = { ...PANE, props: { ...PANE.props, scroll: { offset: 0, bodyRows: 60 } } }
+const scopeRows = async (ui: { findAll(q: object): Promise<{ key?: string; props?: object }[]> }) =>
+  (await ui.findAll({ type: 'Button' })).filter(b => b.key?.startsWith('scope-')).map(b => (b.props as { label: string }).label)
+
+// Red: send per tick → a scope call before Save; send names → 'Space/vacanz web' splits in two; drop the unlisted
+// channel → c-gone is lost by a Save that never showed it.
+test('the Scope picker ticks several channels and sends them once, by id, on Save', async ($, on) => {
+  const { calls, toasts, clock } = engine(on, { polled: SCOPED, answer: ({ tool }) => (tool === 'ui_channels' ? CHANNELS_ANSWER : undefined) })
+  await start($, clock)
+  const ui = await $.ui.mount({ ...TALL, surface: 'terminal' })
+  await ui.press({ key: 'tab:session' })
+  expect(await scopeRows(ui)).toEqual([])
+  await ui.press({ key: 'scope' })
+  await clock.settle()
+  expect(await scopeRows(ui)).toEqual(['( ) None · only threads it holds', '( ) Every channel · later ones too', '[x] #general', '[ ] #Space/vacanz web', '[x] #old-room', 'Save', 'Cancel'])
+  expect(await findRun(ui, 'no changes')).toBeDefined()
+  await ui.press({ key: 'scope-ch:c-vac' })
+  await ui.press({ key: 'scope-ch:c-gen' })
+  await clock.settle()
+  expect(await findRun(ui, 'not saved yet')).toMatchObject({ props: { color: PALETTE.amber } })
+  expect(calls.filter(c => c.tool === 'scope')).toEqual([])
+  await ui.press({ key: 'scope-save' })
+  await clock.settle()
+  expect(calls.filter(c => c.tool === 'scope')).toEqual([{ tool: 'scope', args: { channels: 'c-gone c-vac' } }])
+  expect(toasts.at(-1)).toBe('Scope: #old-room #Space/vacanz web')
+  expect(await scopeRows(ui)).toEqual([])
+  await ui.unmount()
+})
+
+// Red: Cancel sends or keeps the draft; an unchanged Save sends; a tab switch leaves the picker (and its ticks) open.
+test('the Scope picker sends nothing on Cancel, on an unchanged Save, or when the tab changes', async ($, on) => {
+  const { calls, clock } = engine(on, { polled: SCOPED, answer: ({ tool }) => (tool === 'ui_channels' ? CHANNELS_ANSWER : undefined) })
+  await start($, clock)
+  const ui = await $.ui.mount({ ...TALL, surface: 'terminal' })
+  await ui.press({ key: 'tab:session' })
+  await ui.press({ key: 'scope' })
+  await ui.press({ key: 'scope-all' })
+  await ui.press({ key: 'scope-cancel' })
+  await ui.press({ key: 'scope' })
+  await clock.settle()
+  expect((await scopeRows(ui))[1]).toBe('( ) Every channel · later ones too')
+  await ui.press({ key: 'scope-save' })
+  await clock.settle()
+  expect(await scopeRows(ui)).toEqual([])
+  await ui.press({ key: 'scope' })
+  await ui.press({ key: 'scope-none' })
+  await ui.press({ key: 'tab:held' })
+  await ui.press({ key: 'tab:session' })
+  await clock.settle()
+  expect(await scopeRows(ui)).toEqual([])
+  expect(calls.filter(c => c.tool === 'scope')).toEqual([])
+  await ui.unmount()
+})
+
+// Red: close before the answer is read → the ticks are gone and the person picks them again.
+test('a refused scope says why and keeps the ticks', async ($, on) => {
+  const { toasts, clock } = engine(on, {
+    polled: SCOPED,
+    answer: ({ tool }) => (tool === 'ui_channels' ? CHANNELS_ANSWER : tool === 'scope' ? { ...text('einweave API error 503: try again'), isError: true } : undefined),
+  })
+  await start($, clock)
+  const ui = await $.ui.mount({ ...TALL, surface: 'vscode' })
+  await ui.press({ key: 'tab:session' })
+  await ui.press({ key: 'scope' })
+  await ui.press({ key: 'scope-ch:c-gen' })
+  await ui.press({ key: 'scope-ch:c-gone' })
+  await clock.settle()
+  // The last channel unticked is None.
+  expect((await scopeRows(ui))[0]).toBe('(•) None · only threads it holds')
+  await ui.press({ key: 'scope-save' })
+  await clock.settle()
+  expect(toasts.at(-1)).toBe('einweave API error 503: try again')
+  expect((await scopeRows(ui))[0]).toBe('(•) None · only threads it holds')
+  await ui.unmount()
+})
+
 test('a window that does not hold the session shows its name, with no field to rename it from', async ($, on) => {
   const GONE: UiSnapshot = { ...SNAP, connection: { state: 'superseded', detail: null }, holds: [], waiting: null }
   const { clock } = engine(on, { polled: GONE })
@@ -1635,10 +1717,87 @@ test('the Session tab is the canvas\'s label / value grid, with Disconnect and S
   expect(await ui.find({ key: 'row:plugin' })).toMatchObject({ text: expect.stringMatching(/^Plugin\s*0\.38\.0$/) })
   expect(await findRun(ui, 'State')).toMatchObject({ props: { dimColor: true } })
   await ui.press({ key: 'disconnect' })
+  await clock.settle()
+  expect(calls.filter(c => c.tool === 'disconnect').length).toBe(1)
+  expect(await ui.find({ key: 'logout' })).toMatchObject({ props: { label: 'Sign out', dimColor: true } })
+  await ui.unmount()
+})
+
+// 2026-12-29: one stray Enter on Sign out disconnected every window of a machine and released its 29 threads.
+// Red: send on the first press; answer the question with the button that opened it; keep it open across tabs.
+test('Sign out asks first: a second press, Cancel and a tab change send nothing, only the answer does', async ($, on) => {
+  const { calls, clock } = engine(on)
+  await start($, clock)
+  const ui = await $.ui.mount({ ...TALL, surface: 'terminal' })
+  const sent = () => calls.filter(c => c.tool === 'logout')
+  const open = async () => !!(await ui.find({ key: 'logout-yes' }))
+  await ui.press({ key: 'tab:session' })
+  expect(await open()).toBe(false)
   await ui.press({ key: 'logout' })
   await clock.settle()
-  expect(calls.filter(c => c.tool === 'disconnect' || c.tool === 'logout').map(c => c.tool)).toEqual(['disconnect', 'logout'])
-  expect(await ui.find({ key: 'logout' })).toMatchObject({ props: { label: 'Sign out', dimColor: true } })
+  expect(await open()).toBe(true)
+  expect(await findRun(ui, 'Every @bellman window here disconnects')).toBeDefined()
+  // Cancel comes first: Tab from Sign out lands there.
+  expect((await ui.findAll({ type: 'Button' })).map(b => b.key).filter(k => k?.startsWith('logout'))).toEqual(['logout', 'logout-cancel', 'logout-yes'])
+  await ui.press({ key: 'logout' })
+  await clock.settle()
+  expect(await open()).toBe(false)
+  await ui.press({ key: 'logout' })
+  await ui.press({ key: 'logout-cancel' })
+  await clock.settle()
+  expect(await open()).toBe(false)
+  await ui.press({ key: 'logout' })
+  await ui.press({ key: 'tab:held' })
+  await ui.press({ key: 'tab:session' })
+  await clock.settle()
+  expect(await open()).toBe(false)
+  expect(sent()).toEqual([])
+  await ui.press({ key: 'logout' })
+  await ui.press({ key: 'logout-yes' })
+  await clock.settle()
+  expect(sent()).toEqual([{ tool: 'logout', args: {} }])
+  expect(await open()).toBe(false)
+  await ui.unmount()
+})
+
+// Red: no showBox → on a short pane the question opens below the fold and Sign out looks dead.
+test('a short pane scrolls the opened question into view, its button still showing', async ($, on) => {
+  const { clock } = engine(on)
+  await start($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, scroll: { offset: 0, bodyRows: 18 } } })
+  await ui.press({ key: 'tab:session' })
+  await clock.settle()
+  await ui.press({ key: 'logout' })
+  await clock.settle()
+  // Text rows are drawn only inside the window (a button's row always is): the last row of the box says it is there.
+  expect(await findRun(ui, '/einweave:login signs in again')).toBeDefined()
+  expect(await findRun(ui, 'Sign out this machine?')).toBeDefined()
+  await ui.unmount()
+})
+
+// Red: no showBox for Scope → the checklist's end stays under the fold once its channels are in.
+test('a short pane shows the Scope checklist to its end once the channels have loaded', async ($, on) => {
+  const { clock } = engine(on, { polled: SCOPED, answer: ({ tool }) => (tool === 'ui_channels' ? CHANNELS_ANSWER : undefined) })
+  await start($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, scroll: { offset: 0, bodyRows: 20 } } })
+  await ui.press({ key: 'tab:session' })
+  await ui.press({ key: 'scope' })
+  await clock.settle()
+  expect(await findRun(ui, 'no changes')).toBeDefined()
+  await ui.unmount()
+})
+
+// Red: close before the answer is read → a refused sign-out looks done.
+test('a refused sign-out says why and keeps the question', async ($, on) => {
+  const { toasts, clock } = engine(on, { answer: ({ tool }) => (tool === 'logout' ? { ...text('einweave API error 503: try again'), isError: true } : undefined) })
+  await start($, clock)
+  const ui = await $.ui.mount({ ...TALL, surface: 'vscode' })
+  await ui.press({ key: 'tab:session' })
+  await ui.press({ key: 'logout' })
+  await ui.press({ key: 'logout-yes' })
+  await clock.settle()
+  expect(toasts.at(-1)).toBe('einweave API error 503: try again')
+  expect(await ui.find({ key: 'logout-yes' })).toBeDefined()
   await ui.unmount()
 })
 
