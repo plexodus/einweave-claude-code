@@ -3,7 +3,7 @@ import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CheckoutSource, checkoutDetails, readCheckout, type GitRunner } from "../checkout";
+import { CheckoutSource, checkoutDetails, readCheckout, repoNameOf, type GitRunner } from "../checkout";
 
 const run = (cwd: string, ...args: string[]) => {
   const r = Bun.spawnSync(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } });
@@ -58,6 +58,36 @@ describe("readCheckout", () => {
     const loose = join(root, "loose");
     mkdirSync(loose);
     expect(await at(loose)).toBe(loose);
+  });
+
+  // Red: name the repo after its folder → "old-name"; send the main checkout's folder → the server shows "einweave/old-name".
+  test("the repo is called what origin calls it, whatever the clone's folder; a main checkout is the repo alone", async () => {
+    const clone = join(root, "old-name");
+    mkdirSync(clone);
+    run(clone, "init", "-q", "-b", "main");
+    run(clone, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "c");
+    expect(checkoutDetails(await readCheckout(clone, git))).toMatchObject({ repoName: "old-name", worktreeName: "old-name" }); // no remote
+    run(clone, "remote", "add", "origin", "https://github.com/plexodus/einweave.git");
+    run(clone, "worktree", "add", "-q", "-b", "fix-1", join(root, "old-name-fix"));
+    const c = await readCheckout(clone, git);
+    expect(c).toMatchObject({ folder: "old-name", repoName: "einweave", name: "main" });
+    expect(checkoutDetails(c)).toMatchObject({ repoName: "einweave", worktreeName: "einweave" });
+    expect(checkoutDetails(await readCheckout(join(root, "old-name-fix"), git))).toMatchObject({ repoName: "einweave", worktreeName: "old-name-fix" });
+  });
+
+  test("repoNameOf: https, ssh, Azure DevOps, a path, a trailing slash; nothing usable is null", () => {
+    for (const [url, name] of [
+      ["https://github.com/plexodus/einweave.git", "einweave"],
+      ["git@github.com:plexodus/einweave.git", "einweave"],
+      ["git@host:einweave.git", "einweave"],
+      ["https://org@dev.azure.com/org/proj/_git/My%20Repo", "My Repo"],
+      ["https://host/a/vacanz.web/", "vacanz.web"],
+      ["/srv/git/tools", "tools"],
+      ["https://host/a/100%", "100%"],
+      ["https://user:secret@host", null], // a login is never a name
+      ["", null],
+      [null, null],
+    ] as const) expect(repoNameOf(url), String(url)).toBe(name);
   });
 
   test("a branch with slashes in the main checkout: the part after the last `/`", async () => {
