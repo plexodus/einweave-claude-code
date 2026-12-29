@@ -509,6 +509,14 @@ async function machinePost($: EngineInterface, path: '/machine-sees' | '/machine
   }
 }
 
+/** The Session tab's Others tick: from how it stands when pressed, for this window only. */
+async function flipSees($: EngineInterface): Promise<void> {
+  const on = !(await read($, view)).snap?.seesLocal?.on
+  const err = await machinePost($, '/machine-sees', { on })
+  $.ui.toast(err ?? (on ? "In this window, Claude also sees this machine's other windows." : 'In this window, Claude sees only einweave sessions.'))
+  await poll($)
+}
+
 /** Read a channel tab with `ui_channel`: its threads and their holds, nothing marked. */
 async function loadChannel($: EngineInterface, id: string): Promise<void> {
   await update($, channel, m => ({ ...m, [id]: { ...(m[id] ?? NO_CHANNEL), loading: true } }))
@@ -1114,7 +1122,6 @@ export const register: Register = on => {
     // name and scope are shown, not edited.
     const fields = e.surface !== 'mobile'
     const Input = fields && 'Input' in els ? els.Input : null
-    const Select = fields && 'Select' in els ? els.Select : null
     // Set again by the shell when this draw has its own window.
     win = null
     const v = await read($, view)
@@ -2227,22 +2234,17 @@ export const register: Register = on => {
             : null
       const gridEnd = [
         // 1b-2: a person's switch (the mod server only): what list_sessions tells Claude about this machine.
-        s.seesLocal && Select && s.modSocket
+        fields && s.seesLocal && s.modSocket
           ? row(
               'others',
               'Others',
-              <Select
-                key="others"
-                value={s.seesLocal.on ? 'on' : 'off'}
-                options={[
-                  { value: 'on', label: 'Claude sees other windows on this machine' },
-                  { value: 'off', label: "Claude doesn't see other windows on this machine" },
-                ]}
-                onSelect={(to: string) => {
-                  if ((to === 'on') === s.seesLocal!.on) return
-                  detach(machinePost($, '/machine-sees', { on: to === 'on' }).then(err => $.ui.toast(err ?? (to === 'on' ? 'Claude sees the other windows on this machine.' : "Claude doesn't see the other windows on this machine."))))
-                }}
-              />,
+              // A tick like the Scope checklist's, not a menu: it has two answers and says which stands. It applies at once.
+              <Button key="others" plain label={`${s.seesLocal.on ? '[x]' : '[ ]'} Claude sees other windows`} onPress={() => detach(flipSees($))}>
+                <Text wrap="truncate-end">
+                  {s.seesLocal.on ? <Text color={PALETTE.brand}>[x]</Text> : <Text dimColor>[ ]</Text>}
+                  {' Claude sees other windows'}
+                </Text>
+              </Button>,
             )
           : null,
         row(
@@ -2291,7 +2293,7 @@ export const register: Register = on => {
             ? [
                 prose(
                   'others-note',
-                  `Others: ${s.seesLocal.set ? 'set here' : `default for a ${sess.kind === 'gateway' ? 'gateway: on' : 'session: off'}`}. When on, list_sessions also lists this machine's windows einweave can't reach. Claude can then mention them in a thread or a note, which the server and the agent's managers can read. Hide a folder in the Sessions tab to leave it out of what einweave tells Claude.`,
+                  `Others: ${s.seesLocal.set ? 'set here' : `default for a ${sess.kind === 'gateway' ? 'gateway: on' : 'session: off'}`}. Other windows keep their own setting. When on, list_sessions also lists this machine's windows einweave can't reach. Claude can then mention them in a thread or a note, which the server and the agent's managers can read. Hide a folder in the Sessions tab to leave it out of what einweave tells Claude.`,
                 ),
               ]
             : []),

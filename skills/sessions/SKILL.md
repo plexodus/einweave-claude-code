@@ -27,7 +27,7 @@ Show the result as it comes: one block per session, with
   reply, taken, handed over), and whether it moved since (carried over by `/clear`, or with the gateway seat);
 - threads you may not read are counted, never named;
 - **on this machine**: sessions running on this machine are marked, and the windows einweave cannot reach
-  follow the list (only when this window's Others switch is on). Those lines are local: use them to route
+  follow the list (only when Others is ticked in this window's Session tab; each window has its own). Those lines are local: use them to route
   work and avoid clashes; do not quote them in channels, notes or handovers.
 
 ## Notes
