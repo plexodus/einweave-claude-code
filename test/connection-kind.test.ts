@@ -5,8 +5,8 @@
  * told for the three new close classes (gateway-in-use, gateway-taken-over, kind-not-allowed).
  */
 import { describe, test, expect } from "bun:test";
-import { mkdtempSync, rmSync, readdirSync, readFileSync, statSync, utimesSync } from "node:fs";
-import { connectStateFileFor, connectKindFileFor, connectScopeFileFor, writeConnectState, writeConnectKind, writeScopeSet } from "../connect-store";
+import { existsSync, mkdtempSync, rmSync, readdirSync, statSync, utimesSync } from "node:fs";
+import { conversationDir, conversationsDir, readChoices, writeChoices } from "../conversation-store";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startAuthStub } from "./agent-auth-stub";
@@ -14,8 +14,9 @@ import { enrolledProfile } from "./key-fixtures";
 import { setup, withPlugin, status, connect, until } from "./plugin-harness";
 
 const kindFile = (dir: string) => {
-  const f = readdirSync(dir).find((n) => n.startsWith(".connect-kind-") && !n.endsWith(".tmp"));
-  return f ? readFileSync(join(dir, f), "utf8").trim() : null;
+  if (!existsSync(conversationsDir(dir))) return null;
+  const key = readdirSync(conversationsDir(dir))[0];
+  return (key && readChoices(dir, key).kind) || null;
 };
 
 describe("the auth frame declares a kind", () => {
@@ -258,27 +259,42 @@ describe("kind precedence and persistence", () => {
   }, 60_000);
 });
 
-describe("a window keeps its own records young", () => {
-  test("starting up touches the connect-state, kind and scope files of its key (so another window's 24 h sweep leaves them)", async () => {
-    const key = "11111111-2222-3333-4444-555555555555"; // the harness's CLAUDE_CODE_SESSION_ID
+describe("a running window's choices", () => {
+  const key = "11111111-2222-3333-4444-555555555555"; // the harness's CLAUDE_CODE_SESSION_ID
+  const longAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+
+  test("starting up makes its file young again", async () => {
+    await setupWith((dir) => {
+      writeChoices(dir, key, { connect: false, kind: "session" }); // not connected: nothing else would write it
+      utimesSync(conversationDir(dir, key), longAgo, longAgo);
+    }, async (_client, dir) => {
+      expect(await until(() => Date.now() - statSync(conversationDir(dir, key)).mtimeMs < 60_000, 15_000), "startup never touched it").toBe(true);
+    });
+  }, 60_000);
+
+  // Red: let the sweep's `running` answer false → the other window's start removes it.
+  test("another window's start never sweeps them, however old the file; a closed window's go", async () => {
+    await setupWith((dir) => writeChoices(dir, key, { kind: "gateway" }), async (client, dir, stub) => {
+      expect(await until(async () => (await status(client)).websocket === "connected", 15_000)).toBe(true);
+      writeChoices(dir, "closed", { kind: "gateway" });
+      for (const k of [key, "closed"]) utimesSync(conversationDir(dir, k), longAgo, longAgo);
+      await withPlugin(stub, dir, { CLAUDE_CODE_SESSION_ID: "22222222-3333-4444-5555-666666666666" }, async () => {
+        expect(await until(() => !existsSync(conversationDir(dir, "closed")), 15_000), "the other window never swept").toBe(true);
+      });
+      expect(readChoices(dir, key).kind).toBe("gateway");
+    });
+  }, 60_000);
+
+  async function setupWith(prep: (dir: string) => void, fn: (client: Parameters<typeof status>[0], dir: string, stub: ReturnType<typeof startAuthStub>) => Promise<void>) {
     const stub = startAuthStub();
-    const dir = mkdtempSync(join(tmpdir(), "kind-touch-"));
+    const dir = mkdtempSync(join(tmpdir(), "kind-run-"));
     try {
       await enrolledProfile(stub, dir);
-      writeConnectState(dir, key, false); // not connected: nothing else would write these files
-      writeConnectKind(dir, key, "session");
-      writeScopeSet(dir, key);
-      const files = [connectStateFileFor(dir, key), connectKindFileFor(dir, key), connectScopeFileFor(dir, key)];
-      const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
-      for (const f of files) utimesSync(f, old, old);
-      await withPlugin(stub, dir, {}, async (client) => {
-        // Startup settles the session key first (up to a few seconds); the touch follows it.
-        const fresh = () => files.every((f) => Date.now() - statSync(f).mtimeMs < 60_000);
-        expect(await until(fresh, 15_000), "startup never touched the window's records").toBe(true);
-      });
+      prep(dir);
+      await withPlugin(stub, dir, {}, (client) => fn(client, dir, stub));
     } finally {
       stub.stop();
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 60_000);
+  }
 });

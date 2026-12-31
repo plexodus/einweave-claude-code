@@ -36,22 +36,31 @@ export function scopeDefaultFile(profileDir: string, place: string): string {
   return join(profileDir, "scope-defaults", `${createHash("sha256").update(place).digest("hex").slice(0, 32)}.json`);
 }
 
-/** The place's default; null = none set (or not one we can read); "newer" = a newer plugin's file. */
-export function readScopeDefault(profileDir: string, place: string): StoredScope | null | "newer" {
-  const f = readVersioned<{ place?: unknown; mode?: unknown; channelIds?: unknown }>(scopeDefaultFile(profileDir, place), FORMAT);
+/**
+ * Does a scope saved while signed in to `savedIn` mean anything in `now`? Channels belong to a workspace: in another one
+ * their ids match nothing, and the window would take no work and never say why. Every channel, or none, holds anywhere.
+ */
+export function holdsIn(scope: StoredScope, savedIn: unknown, now: string | null): boolean {
+  return scope.mode !== "channels" || typeof savedIn !== "string" || now === null || savedIn === now;
+}
+
+/** The place's default; null = none set (or not one we can read, or another workspace's channels); "newer" = a newer plugin's file. */
+export function readScopeDefault(profileDir: string, place: string, workspace: string | null = null): StoredScope | null | "newer" {
+  const f = readVersioned<{ place?: unknown; mode?: unknown; channelIds?: unknown; workspace?: unknown }>(scopeDefaultFile(profileDir, place), FORMAT);
   if (f.kind === "newer") return "newer";
   if (f.kind !== "ok" || !f.data || f.data.place !== place) return null;
-  return asScope(f.data);
+  const scope = asScope(f.data);
+  return scope && holdsIn(scope, f.data.workspace, workspace) ? scope : null;
 }
 
 /** False when it could not be written, or the file there is a newer plugin's. */
-export function writeScopeDefault(profileDir: string, place: string, scope: StoredScope): boolean {
+export function writeScopeDefault(profileDir: string, place: string, scope: StoredScope, workspace: string | null = null): boolean {
   const path = scopeDefaultFile(profileDir, place);
   if (readVersioned(path, FORMAT).kind === "newer") return false;
   try {
     mkdirSync(join(profileDir, "scope-defaults"), { recursive: true, mode: 0o700 });
     const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ format: FORMAT, place, ...scope }) + "\n", { mode: 0o600 });
+    writeFileSync(tmp, JSON.stringify({ format: FORMAT, place, ...scope, ...(workspace ? { workspace } : {}) }) + "\n", { mode: 0o600 });
     renameSync(tmp, path);
     return true;
   } catch {

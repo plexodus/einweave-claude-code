@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { connectStateFileFor, writeConnectState } from "../connect-store";
+import { conversationsDir, readChoices, writeChoices } from "../conversation-store";
 import { createAgentAuthRoutes } from "./agent-auth-routes";
 import { mintAgentToken } from "./agent-auth-stub";
 import { procStartOf } from "../proc-start";
@@ -55,7 +55,7 @@ describe("connect-on-demand: unconfigured startup", () => {
 /**
  * connect-on-demand, Task 3: the `wantConnected` startup gate.
  *
- * `wantConnected` is resolved as `readConnectState(...) ?? (EINWEAVE_AUTOCONNECT
+ * `wantConnected` is resolved as `readChoices(...).connect ?? (EINWEAVE_AUTOCONNECT
  * === "1")` right after SESSION_KEY settles, and the startup connect is now
  * `if (!shuttingDown && wantConnected && API_URL && TOKEN) connectUnlessDuplicate()`.
  * These spawn server.ts against a stub Bridge WS (mirrors
@@ -164,10 +164,10 @@ describe("connect-on-demand: wantConnected startup gate", () => {
 
   test("persisted false beats EINWEAVE_AUTOCONNECT=1", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cod-connect-"));
-    // Pre-write the connect-state file BEFORE spawning, so it is there for
-    // server.ts to read at startup — content "0" (persisted disconnected).
-    writeConnectState(dir, CONNECT_SESSION_KEY, false);
-    expect(existsSync(connectStateFileFor(dir, CONNECT_SESSION_KEY))).toBe(true);
+    // Pre-write the choice BEFORE spawning, so it is there for
+    // server.ts to read at startup.
+    writeChoices(dir, CONNECT_SESSION_KEY, { connect: false });
+    expect(readChoices(dir, CONNECT_SESSION_KEY).connect).toBe(false);
 
     const stub = startAuthStub();
     const env: Record<string, string> = {
@@ -198,7 +198,7 @@ describe("connect-on-demand: wantConnected startup gate", () => {
  *
  * Same SESSION_KEY resolution cost as above applies to every test here that
  * calls `connect`/`disconnect` and then checks the on-disk state file: the
- * tools read/write `connectStateFileFor(STATE_DIR, SESSION_KEY)` using
+ * tools read/write the conversation file of SESSION_KEY using
  * whatever SESSION_KEY *currently* holds, and that starts at a random
  * FALLBACK_SESSION_KEY until resolveSessionKey() settles it to
  * CLAUDE_CODE_SESSION_ID — which takes up to SESSION_MAP_WAIT_MS even when there
@@ -270,11 +270,8 @@ function connectToolEnv(dir: string, stubPort: number, sessionKey: string): Reco
 }
 
 function readState(dir: string, key: string): string | null {
-  try {
-    return readFileSync(connectStateFileFor(dir, key), "utf8").trim();
-  } catch {
-    return null;
-  }
+  const on = readChoices(dir, key).connect;
+  return on === undefined ? null : on ? "1" : "0";
 }
 
 describe("connect-on-demand: connect/disconnect tools", () => {
@@ -400,7 +397,7 @@ describe("connect-on-demand: connect/disconnect tools", () => {
     const framesBefore = stub.authFrames().length;
     // Fresh process, same session key + state dir, no EINWEAVE_AUTOCONNECT: the
     // persisted "0" from the disconnect above is the only thing that can
-    // decide this — resolution is `readConnectState(...) ?? (EINWEAVE_AUTOCONNECT
+    // decide this — resolution is `readChoices(...).connect ?? (EINWEAVE_AUTOCONNECT
     // === "1")`, and both env inputs are absent here.
     const plugin = Bun.spawn(["bun", SERVER], {
       env: connectToolEnv(dir, stub.port, key),
@@ -569,12 +566,8 @@ describe("connect-on-demand: Finding 2 — pre-settle connect/disconnect intent"
       ).toBeNull();
       expect(readState(dir, key)).toBe("0");
 
-      // Only the real key's connect-state file must exist — nothing under
-      // the fallback key. ".connect-state-" mirrors connect-store.ts's own
-      // (unexported) PREFIX constant.
-      const files = readdirSync(dir).filter((f) => f.startsWith(".connect-state-"));
-      const realKeyFile = connectStateFileFor(dir, key).split("/").pop() ?? "";
-      expect(files).toEqual([realKeyFile]);
+      // Only the real key's file must exist: nothing under the fallback key.
+      expect(readdirSync(conversationsDir(dir))).toEqual([key]);
 
       const statusResult = await client.callTool({ name: "status", arguments: {} });
       const statusBody = JSON.parse((statusResult?.content as any)?.[0]?.text ?? "{}");

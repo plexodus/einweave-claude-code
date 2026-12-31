@@ -272,7 +272,7 @@ describe("EINWEAVE_CHANNELS is the starting scope (RFC-028 D6)", () => {
       expect(await until(() => stub.stats.authDeclared.length >= 3, 15_000)).toBe(true);
       expect(stub.stats.authDeclared[0]).toMatchObject({ scope: { mode: "channels", channelIds: [CH_GENERAL] } });
       expect(stub.stats.authDeclared[1]).toEqual({ kind: "gateway" });
-      expect(stub.stats.authDeclared[2]).toEqual({ kind: "session" }); // scope omitted: the server keeps the one the person set
+      expect(stub.stats.authDeclared[2]).toEqual({ kind: "session", scope: { mode: "channels", channelIds: [CH_OPS] } }); // the person's, said again
     }, { api: h.api, channels: CHANNELS });
   }, 60_000);
 });
@@ -365,7 +365,7 @@ describe("H1: a channel list that cannot be read is never 'no name resolves'", (
 });
 
 describe("H3: a scope a person set survives a restart; a new conversation starts from EINWEAVE_CHANNELS", () => {
-  test("EINWEAVE_CHANNELS=general, scope set to ops, a new process with the same dir and key sends NO scope", async () => {
+  test("EINWEAVE_CHANNELS=general, scope set to ops, a new process with the same dir and key declares ops", async () => {
     const h = holdApi();
     const stub = startAuthStub({ api: h.api, channels: CHANNELS });
     const dir = mkdtempSync(join(tmpdir(), "h3-"));
@@ -380,7 +380,7 @@ describe("H3: a scope a person set survives a restart; a new conversation starts
       const before = stub.stats.authDeclared.length;
       await withPlugin(stub, dir, { EINWEAVE_CHANNELS: "general" }, async () => {
         expect(await until(() => stub.stats.authDeclared.length > before, 20_000)).toBe(true);
-        expect(stub.stats.authDeclared[before]).toEqual({ kind: "session" });
+        expect(stub.stats.authDeclared[before]).toEqual({ kind: "session", scope: { mode: "channels", channelIds: [CH_OPS] } });
       });
     } finally {
       stub.stop();
