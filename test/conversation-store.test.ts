@@ -1,210 +1,167 @@
 /**
- * Pure storage for the per-session connect-intent boolean (connect-on-demand
- * feature). The cursor-persistence idiom: atomic tmp+rename write, filename
- * prefix `.connect-state-`, a boolean value.
+ * What a person chose for a conversation (conversation-store.ts) is kept as long as that conversation can come back.
+ * What the server does with it (what a window declares) is in connection-kind, connect-on-demand and scope-default.
  */
-import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, rmSync, readdirSync, utimesSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { connectStateFileFor, readConnectState, writeConnectState, sweepConnectStateFiles, connectKindFileFor, readConnectKind, writeConnectKind, readScopeSet, writeScopeSet, connectScopeFileFor, touchSessionFiles } from "../connect-store";
+import { conversationDir, conversationsDir, readChoices, removeOldChoices, sweepConversations, touchChoices, writeChoices } from "../conversation-store";
+import { transcriptState, UNUSED_MS } from "../delivery/transcript-path";
 
-let dir = "";
-beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "bridge-connect-store-"));
-});
-afterEach(() => {
-  try { rmSync(dir, { recursive: true, force: true }); } catch {}
-});
+const DAY = 24 * 60 * 60 * 1000;
+const A = "01a114fe-ad51-7000-bad0-4475a0306f00";
+const scope = { mode: "channels" as const, channelIds: [A] };
+const nobody = () => false;
 
-describe("connectStateFileFor", () => {
-  test("returns dir/.connect-state-<key>", () => {
-    expect(connectStateFileFor(dir, "abc123")).toBe(join(dir, ".connect-state-abc123"));
+let dir: string;
+beforeEach(() => void (dir = mkdtempSync(join(tmpdir(), "conv-"))));
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const setAge = (path: string, ms: number) => utimesSync(path, new Date(Date.now() - ms), new Date(Date.now() - ms));
+const age = (key: string, ms: number) => setAge(conversationDir(dir, key), ms);
+const kept = (key: string) => existsSync(conversationDir(dir, key));
+/** A transcript path as Claude Code names it; `where`: the project folder that holds it now, null = deleted. */
+const transcript = (key: string, where: string | null, recorded = "-repo") => {
+  const projects = join(dir, "claude", "projects");
+  mkdirSync(join(projects, recorded), { recursive: true });
+  if (where) {
+    mkdirSync(join(projects, where), { recursive: true });
+    writeFileSync(join(projects, where, `${key}.jsonl`), "");
+  }
+  return join(projects, recorded, `${key}.jsonl`);
+};
+
+describe("the store", () => {
+  // Red: one file for all, written whole → a second process's older copy of the others comes back.
+  test("each choice is its own file, 0600, with no temp file left; nothing chosen reads as {}", () => {
+    expect(readChoices(dir, "k")).toEqual({});
+    writeChoices(dir, "k", { connect: false, kind: "gateway" });
+    const kindFile = join(conversationDir(dir, "k"), "kind.json");
+    const before = statSync(kindFile).ino;
+    writeChoices(dir, "k", { scope, connect: undefined });
+    expect(readChoices(dir, "k")).toEqual({ connect: false, kind: "gateway", scope });
+    writeChoices(dir, "k", { connect: true });
+    expect(readChoices(dir, "k")).toEqual({ connect: true, kind: "gateway", scope });
+    expect(statSync(kindFile).ino).toBe(before);
+    expect(readChoices(dir, "other")).toEqual({});
+    expect(statSync(kindFile).mode & 0o777).toBe(0o600);
+    expect(readdirSync(conversationDir(dir, "k")).sort()).toEqual(["connect.json", "kind.json", "scope.json"]);
   });
 
-  test("sanitises characters outside [a-zA-Z0-9_-]", () => {
-    expect(connectStateFileFor(dir, "abc/def:123 ghi!")).toBe(
-      join(dir, ".connect-state-abc_def_123_ghi_")
-    );
-  });
-});
-
-describe("writeConnectState / readConnectState", () => {
-  test("round-trips true", () => {
-    writeConnectState(dir, "sess1", true);
-    expect(readConnectState(dir, "sess1")).toBe(true);
+  test("channels chosen in another workspace are no choice in this one, and are again back there; all and none hold anywhere", () => {
+    writeChoices(dir, "k", { scope }, "w1");
+    expect(readChoices(dir, "k", "w1").scope).toEqual(scope);
+    expect(readChoices(dir, "k", "w2").scope).toBeUndefined();
+    expect(readChoices(dir, "k", "w1").scope).toEqual(scope);
+    expect(readChoices(dir, "k").scope).toEqual(scope); // signed out: nothing to compare with
+    writeChoices(dir, "k", { scope: { mode: "none", channelIds: [] } }, "w1");
+    expect(readChoices(dir, "k", "w2").scope).toEqual({ mode: "none", channelIds: [] });
   });
 
-  test("round-trips false", () => {
-    writeConnectState(dir, "sess2", false);
-    expect(readConnectState(dir, "sess2")).toBe(false);
+  test("a newer plugin's file is not read as ours, rewritten or swept; the choices beside it still work", () => {
+    writeChoices(dir, "k", { kind: "gateway" });
+    const newer = JSON.stringify({ format: 9, value: "maybe" });
+    const file = join(conversationDir(dir, "k"), "connect.json");
+    writeFileSync(file, newer);
+    writeChoices(dir, "k", { connect: true, kind: "session" });
+    expect(readChoices(dir, "k")).toEqual({ kind: "session" });
+    age("k", 2 * UNUSED_MS);
+    sweepConversations(dir, nobody);
+    expect(readFileSync(file, "utf8")).toBe(newer);
   });
 
-  test("write is atomic — no partial/tmp file left behind", () => {
-    writeConnectState(dir, "sess3", true);
-    const names = readdirSync(dir);
-    expect(names).toEqual([".connect-state-sess3"]);
-    expect(names.some((n) => n.includes(".tmp"))).toBe(false);
+  test("a broken file or value is no choice (never `all`), and the next choice repairs it", () => {
+    mkdirSync(conversationDir(dir, "k"), { recursive: true });
+    for (const bad of ["{", "null", JSON.stringify({ value: "1" }), JSON.stringify({ value: { mode: "channels", channelIds: ["general"] } })]) {
+      for (const c of ["connect", "kind", "scope"]) writeFileSync(join(conversationDir(dir, "k"), `${c}.json`), bad);
+      expect(readChoices(dir, "k"), bad).toEqual({});
+    }
+    writeChoices(dir, "k", { kind: "session" });
+    expect(readChoices(dir, "k")).toEqual({ kind: "session" });
   });
 
-  test("readConnectState returns undefined when the file is missing", () => {
-    expect(readConnectState(dir, "does-not-exist")).toBeUndefined();
-  });
-
-  test("creates a non-existent nested directory before writing", () => {
-    const nested = join(dir, "a", "b");
-    writeConnectState(nested, "sess5", true);
-    expect(readConnectState(nested, "sess5")).toBe(true);
-  });
-});
-
-describe("D8: never clobbers content this store did not write (RFC-017 C7)", () => {
-  test("a foreign / future-format file survives a write attempt byte-identical", () => {
-    const file = connectStateFileFor(dir, "sess6");
-    writeFileSync(file, '{"format":99,"connected":true}');
-    const before = readFileSync(file, "utf8");
-    writeConnectState(dir, "sess6", false);
-    expect(readFileSync(file, "utf8")).toBe(before);
-    // Degrades to the caller's own default rather than crashing — never a partial read.
-    expect(readConnectState(dir, "sess6")).toBeUndefined();
-  });
-
-  test("its OWN values ('0' / '1') are still freely overwritten", () => {
-    writeConnectState(dir, "sess7", true);
-    writeConnectState(dir, "sess7", false);
-    expect(readConnectState(dir, "sess7")).toBe(false);
-  });
-
-  test("finding 11e: plain garbage (not a newer-format record) is corrupt — overwritten, not protected forever", () => {
-    const file = connectStateFileFor(dir, "sess8");
-    writeFileSync(file, "not json at all");
-    writeConnectState(dir, "sess8", true);
-    expect(readConnectState(dir, "sess8")).toBe(true);
-  });
-
-  test("finding 11e: a JSON object with no `format` field (or format 0) is also corrupt, not a newer window's file", () => {
-    const file = connectStateFileFor(dir, "sess9");
-    writeFileSync(file, '{"connected":true}');
-    writeConnectState(dir, "sess9", true);
-    expect(readConnectState(dir, "sess9")).toBe(true);
-
-    const file2 = connectStateFileFor(dir, "sess10");
-    writeFileSync(file2, '{"format":0,"connected":true}');
-    writeConnectState(dir, "sess10", true);
-    expect(readConnectState(dir, "sess10")).toBe(true);
-  });
-});
-
-describe("sweepConnectStateFiles", () => {
-  test("removes stale files, keeps fresh ones, and never removes currentPath", () => {
-    const maxAgeMs = 24 * 60 * 60 * 1000;
-    const oldMtime = new Date(Date.now() - maxAgeMs - 60_000);
-
-    writeConnectState(dir, "stale", true);
-    writeConnectState(dir, "fresh", true);
-    writeConnectState(dir, "current", true);
-
-    const staleFile = connectStateFileFor(dir, "stale");
-    const currentFile = connectStateFileFor(dir, "current");
-
-    // Backdate both the stale file AND the current file — the current file
-    // must survive sweep purely because it IS current, not because it's fresh.
-    utimesSync(staleFile, oldMtime, oldMtime);
-    utimesSync(currentFile, oldMtime, oldMtime);
-
-    sweepConnectStateFiles(dir, currentFile, maxAgeMs);
-
-    expect(existsSync(staleFile), "stale, non-current file must be swept").toBe(false);
-    expect(existsSync(connectStateFileFor(dir, "fresh")), "fresh file must remain").toBe(true);
-    expect(existsSync(currentFile), "currentPath must never be removed, even when backdated").toBe(true);
-  });
-
-  test("never throws on a missing dir", () => {
-    const missing = join(dir, "does-not-exist");
-    expect(() => sweepConnectStateFiles(missing, join(missing, ".connect-state-x"), 1000)).not.toThrow();
+  test("touch: makes the choices young and learns the transcript, and keeps nothing for a window where nothing was chosen", () => {
+    touchChoices(dir, "k", "/x/projects/p/k.jsonl");
+    expect(kept("k")).toBe(false);
+    writeChoices(dir, "k", { scope });
+    age("k", 9 * DAY);
+    touchChoices(dir, "k");
+    expect(Date.now() - statSync(conversationDir(dir, "k")).mtimeMs).toBeLessThan(60_000);
+    touchChoices(dir, "k", "/x/projects/p/k.jsonl");
+    expect(readChoices(dir, "k")).toEqual({ scope, transcript: "/x/projects/p/k.jsonl" });
   });
 });
 
-
-describe("RFC-028 D1: the declared kind rides in its own file", () => {
-  test("round-trips, and the 0/1 intent file a 0.30 window reads is untouched", () => {
-    writeConnectState(dir, "k", true);
-    writeConnectKind(dir, "k", "gateway");
-    expect(readConnectKind(dir, "k")).toBe("gateway");
-    expect(readConnectState(dir, "k")).toBe(true);
-    expect(readFileSync(connectStateFileFor(dir, "k"), "utf8")).toBe("1\n");
-    writeConnectKind(dir, "k", "session");
-    expect(readConnectKind(dir, "k")).toBe("session");
+describe("the sweep: choices go only when their conversation cannot come back", () => {
+  // Red: the rule before (swept by age, and a scope without a connect-state file at any other window's start).
+  test("a scope set alone, in a window closed for months, is kept while Claude Code has the transcript", () => {
+    writeChoices(dir, "k", { scope, transcript: transcript("k", "-repo") });
+    age("k", 90 * DAY);
+    sweepConversations(dir, nobody);
+    expect(readChoices(dir, "k").scope).toEqual(scope);
   });
 
-  test("no file, and content this store did not write, read as undefined (never a crash, never a kind)", () => {
-    expect(readConnectKind(dir, "none")).toBeUndefined();
-    writeFileSync(connectKindFileFor(dir, "junk"), "observer\n");
-    expect(readConnectKind(dir, "junk")).toBeUndefined();
+  test("the transcript moved to another project folder (EnterWorktree): kept", () => {
+    writeChoices(dir, "k", { connect: false, transcript: transcript("k", "-repo-wt") });
+    age("k", 90 * DAY);
+    sweepConversations(dir, nobody);
+    expect(readChoices(dir, "k").connect).toBe(false);
   });
 
-  test("the sweep removes a stale kind file but keeps the current key's, backdated or not", () => {
-    const maxAgeMs = 24 * 60 * 60 * 1000;
-    const old = new Date(Date.now() - maxAgeMs - 60_000);
-    writeConnectKind(dir, "stale", "gateway");
-    writeConnectKind(dir, "current", "gateway");
-    utimesSync(connectKindFileFor(dir, "stale"), old, old);
-    utimesSync(connectKindFileFor(dir, "current"), old, old);
-    sweepConnectStateFiles(dir, connectStateFileFor(dir, "current"), maxAgeMs, connectKindFileFor(dir, "current"));
-    expect(existsSync(connectKindFileFor(dir, "stale"))).toBe(false);
-    expect(existsSync(connectKindFileFor(dir, "current"))).toBe(true);
+  test("the transcript is gone: swept after a day, not before (a new conversation has none yet)", () => {
+    for (const key of ["old", "new"]) writeChoices(dir, key, { scope, transcript: transcript(key, null) });
+    age("old", DAY + 60_000);
+    sweepConversations(dir, nobody);
+    expect(kept("old")).toBe(false);
+    expect(readChoices(dir, "new").scope).toEqual(scope);
+  });
+
+  test("a running window keeps its choices, whatever their age or transcript says", () => {
+    for (const key of ["gone", "unknown", "closed"]) writeChoices(dir, key, { scope, ...(key === "unknown" ? {} : { transcript: transcript(key, null) }) });
+    for (const key of ["gone", "unknown", "closed"]) age(key, 2 * UNUSED_MS);
+    const asked: string[] = [];
+    sweepConversations(dir, (key) => (asked.push(key), key !== "closed"));
+    expect(asked.sort()).toEqual(["closed", "gone", "unknown"]);
+    expect([kept("gone"), kept("unknown"), kept("closed")]).toEqual([true, true, false]);
+  });
+
+  test("no transcript known (a fixed key, no hook), or projects/ unreadable: 30 days without use", () => {
+    writeChoices(dir, "fixed", { kind: "gateway" });
+    writeChoices(dir, "away", { kind: "gateway", transcript: "/no/such/projects/p/away.jsonl" });
+    for (const key of ["fixed", "away"]) age(key, UNUSED_MS - 60_000);
+    sweepConversations(dir, nobody);
+    expect([kept("fixed"), kept("away")]).toEqual([true, true]);
+    for (const key of ["fixed", "away"]) age(key, UNUSED_MS + 60_000);
+    sweepConversations(dir, nobody);
+    expect(readdirSync(conversationsDir(dir))).toEqual([]);
+  });
+
+  test("a missing directory is nothing to do", () => sweepConversations(join(dir, "none"), nobody));
+
+  test("the files of plugin 0.65.0 and before go once no window keeps them young; nothing else in the directory does", () => {
+    const names = [".connect-state-a", ".connect-kind-a", ".connect-scope-a", ".connect-state-young", ".connected", ".env"];
+    for (const n of names) {
+      writeFileSync(join(dir, n), "1\n");
+      if (!n.endsWith("young")) setAge(join(dir, n), 2 * DAY);
+    }
+    removeOldChoices(dir);
+    expect(readdirSync(dir).sort()).toEqual([".connect-state-young", ".connected", ".env"]);
   });
 });
 
-describe("RFC-028 D6: the scope-set marker, and keeping a live window's files out of the sweep", () => {
-  test("round-trips; a missing file reads false", () => {
-    expect(readScopeSet(dir, "k")).toBe(false);
-    writeScopeSet(dir, "k");
-    expect(readScopeSet(dir, "k")).toBe(true);
-  });
-
-  test("touching a window's files refreshes their age, so another window's 24 h sweep leaves them alone", () => {
-    const maxAgeMs = 24 * 60 * 60 * 1000;
-    const old = new Date(Date.now() - maxAgeMs - 60_000);
-    writeConnectState(dir, "alive", true);
-    writeConnectKind(dir, "alive", "gateway");
-    writeScopeSet(dir, "alive");
-    for (const f of [connectStateFileFor(dir, "alive"), connectKindFileFor(dir, "alive"), connectScopeFileFor(dir, "alive")]) utimesSync(f, old, old);
-    touchSessionFiles(dir, "alive");
-    sweepConnectStateFiles(dir, connectStateFileFor(dir, "someone-else"), maxAgeMs);
-    expect(readConnectKind(dir, "alive")).toBe("gateway");
-    expect(readScopeSet(dir, "alive")).toBe(true);
-    expect(readConnectState(dir, "alive")).toBe(true);
-    // Control: untouched, the connect-state file ages out -- and with it, now, the window's kind and scope records.
-    utimesSync(connectStateFileFor(dir, "alive"), old, old);
-    sweepConnectStateFiles(dir, connectStateFileFor(dir, "someone-else"), maxAgeMs);
-    expect(readConnectState(dir, "alive")).toBeUndefined();
-    expect(readConnectKind(dir, "alive")).toBeUndefined();
-    expect(readScopeSet(dir, "alive")).toBe(false);
-  });
-
-  test("a person's kind and scope choices survive an idle night: they are swept only when the window's connect-state file is gone, never on their own age", () => {
-    const maxAgeMs = 24 * 60 * 60 * 1000;
-    const old = new Date(Date.now() - 3 * maxAgeMs);
-    writeConnectState(dir, "idle", true); // the window's own record is young (it was used today)
-    writeConnectKind(dir, "idle", "gateway");
-    writeScopeSet(dir, "idle");
-    for (const f of [connectKindFileFor(dir, "idle"), connectScopeFileFor(dir, "idle")]) utimesSync(f, old, old);
-    sweepConnectStateFiles(dir, connectStateFileFor(dir, "someone-else"), maxAgeMs);
-    expect(readConnectKind(dir, "idle")).toBe("gateway");
-    expect(readScopeSet(dir, "idle")).toBe(true);
-  });
-
-  test("records whose window is gone (no connect-state file) are removed, young or old; the current key's are never", () => {
-    const maxAgeMs = 24 * 60 * 60 * 1000;
-    writeConnectKind(dir, "gone", "gateway");
-    writeScopeSet(dir, "gone");
-    writeConnectKind(dir, "me", "gateway");
-    writeScopeSet(dir, "me");
-    sweepConnectStateFiles(dir, connectStateFileFor(dir, "me"), maxAgeMs, connectKindFileFor(dir, "me"), connectScopeFileFor(dir, "me"));
-    expect(readConnectKind(dir, "gone")).toBeUndefined();
-    expect(readScopeSet(dir, "gone")).toBe(false);
-    expect(readConnectKind(dir, "me")).toBe("gateway");
-    expect(readScopeSet(dir, "me")).toBe(true);
-  });
+test("transcriptState: gone is proof; a project folder we may not read is unknown", () => {
+  const path = transcript("k", null);
+  expect(transcriptState(path)).toBe("gone");
+  expect(transcriptState("/elsewhere/p/k.jsonl")).toBe("unknown");
+  const locked = join(dir, "claude", "projects", "-locked");
+  mkdirSync(locked);
+  chmodSync(locked, 0);
+  try {
+    expect(transcriptState(path)).toBe(process.getuid?.() === 0 ? "gone" : "unknown");
+  } finally {
+    chmodSync(locked, 0o700);
+  }
+  transcript("k", "-moved");
+  expect(transcriptState(path)).toBe("here");
 });

@@ -10,10 +10,8 @@
  * only ANSWERS that question; each caller decides what "unusable" means for it (store.ts
  * treats the whole installation as one unit; see its own comments).
  *
- * `state` and the connect-store are bare scalars with no JSON envelope and are NOT
- * read through here — see their own modules for why they are guarded differently
- * (state: gated on installation.json's format, as part of the same unit; connect-store:
- * guarded by its own value's shape).
+ * `state` is a bare scalar with no JSON envelope and is NOT read through here: it is
+ * gated on installation.json's format, as part of the same unit (see its own module).
  */
 import { readFileSync } from "fs";
 

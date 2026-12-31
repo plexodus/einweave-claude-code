@@ -117,11 +117,12 @@ describe("state files", () => {
     const live = join(dir, "live.jsonl");
     writeFileSync(live, "");
     writeState(dir, "alive", { ...st(["a"]), transcript: live });
-    writeState(dir, "gone", { ...st(["b"]), transcript: join(dir, "gone.jsonl") });
+    mkdirSync(join(dir, "projects", "-wt"), { recursive: true });
+    writeState(dir, "gone", { ...st(["b"]), transcript: join(dir, "projects", "-wt", "gone.jsonl") });
     const day = (Date.now() - 25 * 3600_000) / 1000;
     utimesSync(join(windowNamesDir(dir), "gone.json"), day, day);
     // A fresh start's state is written before its transcript exists (that appears after the first hook): kept.
-    writeState(dir, "fresh", { ...st(["c"]), transcript: join(dir, "fresh.jsonl") });
+    writeState(dir, "fresh", { ...st(["c"]), transcript: join(dir, "projects", "-wt", "fresh.jsonl") });
     sweepStates(dir);
     expect(readState(dir, "alive")).not.toBeNull();
     expect(readState(dir, "gone")).toBeNull();
@@ -137,5 +138,17 @@ describe("state files", () => {
     utimesSync(join(windowNamesDir(dir), "conv-m.json"), day, day);
     sweepStates(dir);
     expect(readState(dir, "conv-m")).not.toBeNull();
+  });
+
+  // Red: keep every `unknown` → these files stay for ever once the Claude config dir is gone.
+  test("sweep: no way to tell whether the transcript exists (projects/ unreadable): kept 30 days, not for ever", () => {
+    for (const [id, days] of [["recent", 29], ["old", 31]] as const) {
+      writeState(dir, id, { ...st(["a"]), transcript: join(dir, "nowhere", "projects", "-wt", `${id}.jsonl`) });
+      const at = Date.now() / 1000 - days * 86_400;
+      utimesSync(join(windowNamesDir(dir), `${id}.json`), at, at);
+    }
+    sweepStates(dir);
+    expect(readState(dir, "recent")).not.toBeNull();
+    expect(readState(dir, "old")).toBeNull();
   });
 });

@@ -50,9 +50,9 @@ import { readFileSync, mkdirSync, chmodSync } from "fs";
 import { homedir, hostname, tmpdir } from "os";
 import { dirname, join } from "path";
 import { createManualNameSetting } from "./session-settings";
-import { readConnectState, writeConnectState, connectStateFileFor, sweepConnectStateFiles, readConnectKind, writeConnectKind, connectKindFileFor, readScopeSet, writeScopeSet, connectScopeFileFor, touchSessionFiles, type ConnectKind } from "./connect-store";
+import { readChoices, writeChoices, touchChoices, sweepConversations, removeOldChoices, type Choices, type ConnectKind } from "./conversation-store";
 import { describeClose, type CloseClass, type HolderIdentity } from "./reconnect-policy";
-import { writeProc, removeProc, updateProcState, patchProc, listProcs, type ProcInfo } from "./proc-registry";
+import { writeProc, removeProc, updateProcState, patchProc, listProcs, newerProcOn, type ProcInfo } from "./proc-registry";
 import { readOrphanedAt, decideStaleNotice, staleNoticeText, findInstalledVersion, INITIAL_STALE_WATCH_STATE, type StaleWatchState } from "./stale-watcher";
 import { resolveProfile, profileLabel } from "./auth/profile";
 import { SignIn, describeCredential, resumedMessage, suspendedMessage, waitFor } from "./auth/login";
@@ -93,7 +93,7 @@ import { prepareDoc } from "./doc-view";
 import { procStartOf, procStartMatches } from "./proc-start";
 import { readLocal, localUi, localForModel, gitBranch, type LocalUi } from "./local-sessions";
 import { readSees, writeSees, seesLocal, sweepSees, writeHidden, readHidden, type WindowId } from "./local-share";
-import { MAX_SCOPE_CHANNELS, readScopeDefault, scopeDefaultFile, writeScopeDefault } from "./scope-default";
+import { asScope, MAX_SCOPE_CHANNELS, readScopeDefault, scopeDefaultFile, writeScopeDefault, type StoredScope } from "./scope-default";
 import { resolveStateDir, migrateLegacyState, sweepMigrationTemps } from "./state-dir";
 import { WORK_TOOLS, callWorkTool, labelOf, type WorkDeps } from "./work-tools";
 import { listAnswer, refuseWithTakeable, similarAnswer, threadListAsk, THREADS_PAGE_MAX } from "./thread-list";
@@ -108,7 +108,7 @@ import { isUnread, type ReadState } from "./read-state";
 import { changeMoves, Reloader, takesStatus, type Change } from "./access-sync";
 import { quoteName, sessionNameOf } from "./session-name";
 import { CheckoutSource, checkoutDetails } from "./checkout";
-import { currentInstallationId, deleteNamingCache, readNamingCache, writeNamingCache, type Naming } from "./naming-cache";
+import { currentInstallationId, currentWorkspaceId, deleteNamingCache, readNamingCache, writeNamingCache, type Naming } from "./naming-cache";
 import { decide as decideWindowName, followerEmitted, inherit as inheritWindowName, readState as readWindowName, sweepStates as sweepWindowNames, writeState as writeWindowName } from "./window-name";
 
 /** Text someone else wrote, for the pane: control characters stripped (control-chars.ts); null stays null. */
@@ -174,14 +174,14 @@ let manualName = createManualNameSetting(SESSION_NAME_OVERRIDE);
 let sessionName: string | null = null;
 
 // Master switch for the startup connect (Task 3, connect-on-demand):
-// persisted per-session intent (connect-store.ts) wins, else EINWEAVE_AUTOCONNECT.
+// persisted per-session intent (conversation-store.ts) wins, else EINWEAVE_AUTOCONNECT.
 // Resolved once SESSION_KEY is (see bottom of file); the `connect`/`disconnect`
 // tools update it in place.
 let wantConnected = false;
 
 // RFC-028 D1: what this window declares on every auth frame -- a work `session` unless a
 // person made it the agent's `gateway` (/einweave:connect gateway, or EINWEAVE_CONNECTION_KIND
-// at launch). Persisted per session key (connect-store.ts), so a restart and a re-key keep it.
+// at launch). Persisted per session key (conversation-store.ts), so a restart and a re-key keep it.
 // The server never infers a kind; it is stored on the grant.
 let connectionKind: ConnectKind = "session";
 // What the server said it stored for this socket (the `authenticated` frame) -- `status` shows it.
@@ -667,9 +667,6 @@ async function getSessionInfoForAuth(): Promise<Record<string, string>> {
   );
   return minimalSessionInfo();
 }
-
-// Label and connect-intent files are keyed by session key and long-lived; swept by age.
-const STATE_SWEEP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 // ── Safety ──────────────────────────────────────────────────────────────────
 
@@ -1226,7 +1223,7 @@ const creds = new SignIn({
     returnedAcks.clear(); // held acks belong to the sign-in that was replaced
     wantConnected = true;
     intentExplicitlySet = true;
-    writeConnectState(STATE_DIR, SESSION_KEY, true);
+    remember({ connect: true });
     restartConnection();
   },
   onLoggedOut: () => {
@@ -1409,6 +1406,21 @@ async function onHookInfo(op: "prompt" | "stop" | "session", info: HookInfo): Pr
  */
 const PROFILE_DIR = "error" in PROFILE ? null : PROFILE.dir;
 if (PROFILE_DIR) sweepWindowNames(PROFILE_DIR);
+/** Where this conversation's choices are kept (conversation-store.ts); a profile we cannot name keeps them beside it. */
+const CHOICES_DIR = PROFILE_DIR ?? STATE_DIR;
+const workspaceNow = () => (PROFILE_DIR ? currentWorkspaceId(PROFILE_DIR) : null);
+/** What the person chose for this conversation, in whichever window or process, as it stands now. */
+const choicesNow = (key = SESSION_KEY) => readChoices(CHOICES_DIR, key, workspaceNow());
+/** This conversation's transcript, when the session key IS the conversation's (not an override, not a launch id). */
+function ownTranscript(): string | undefined {
+  const m = mappedConversation();
+  return (m?.id === SESSION_KEY ? transcriptOf(m) : null) ?? undefined;
+}
+/** Keep what the person chose for this conversation. */
+function remember(choices: Choices): void {
+  const transcript = ownTranscript();
+  writeChoices(CHOICES_DIR, SESSION_KEY, { ...choices, ...(transcript ? { transcript } : {}) }, workspaceNow());
+}
 /** The mod's first `/root` (it is here); the relay's last close (a reload reconnects within MOD_GONE_MS). */
 let modRootAt: number | null = null;
 let modRelayEndedAt: number | null = null;
@@ -1727,7 +1739,7 @@ const modRoutes: ModRoutes = {
   scopeDefault: async (scope) => {
     const place = scopePlace();
     if (!place) throw new ModHttpError(409, "This window's folder is not known yet: no default saved.");
-    if (!writeScopeDefault(place.dir, place.key, scope)) throw new ModHttpError(409, `The default for ${place.folder} could not be saved (${scopeDefaultFile(place.dir, place.key)} is from a newer einweave plugin, or not writable).`);
+    if (!writeScopeDefault(place.dir, place.key, scope, workspaceNow())) throw new ModHttpError(409, `The default for ${place.folder} could not be saved (${scopeDefaultFile(place.dir, place.key)} is from a newer einweave plugin, or not writable).`);
     refreshUi();
     return { ok: true, folder: place.folder };
   },
@@ -1899,8 +1911,16 @@ function disposeStaleLock(stale: SessionLockHandle, staleKey: string): void {
   }
 }
 
+/** The lock is ours: the kind the person chose last may have been chosen in the window that had it. */
+function kindAsChosen(key: string): void {
+  const { kind } = choicesNow(key);
+  if (!kind || key !== SESSION_KEY) return;
+  connectionKind = kind;
+  kindFromRecord = true;
+}
+
 /** A session lock that first asks whether the conversation moved (see conversationMovedTo). */
-function keyCheckedLock(inner: SessionLockHandle): SessionLockHandle {
+function keyCheckedLock(inner: SessionLockHandle, key: string): SessionLockHandle {
   return {
     isHeld: () => inner.isHeld(),
     onLost: (cb) => inner.onLost(cb),
@@ -1913,16 +1933,16 @@ function keyCheckedLock(inner: SessionLockHandle): SessionLockHandle {
         queueMicrotask(() => rekeyTo(moved.id, moved.source));
         return "standby";
       }
-      return inner.acquire(opts);
+      const decision = await inner.acquire(opts);
+      if (decision !== "standby" && decision !== "lost") kindAsChosen(key);
+      return decision;
     },
   };
 }
 
-// True once a person changed this session's scope (/einweave:scope) -- in this process or an earlier one of this
-// session key (the marker file, connect-store.ts): the environment's starting scope must not be sent over it.
-let scopeSetHere = false;
-
 type StartScope = { mode: "channels"; channelIds: string[] } | { mode: "none" } | { mode: "all" };
+/** A stored scope as an auth frame says it. */
+const asStart = (s: StoredScope): StartScope => (s.mode === "channels" ? s : { mode: s.mode });
 
 /**
  * EINWEAVE_CHANNELS as the server resolves it NOW (RFC-032 D8: a typed channel never resolves from a local list): a
@@ -1988,7 +2008,7 @@ function applyStartingScopeWhenMapLoads(): void {
   if (deferredScopeRunning) return;
   deferredScopeRunning = true;
   // A person set one, or (after a /clear) the repo's default did.
-  const settled = () => scopeSetHere || startedFromDefault() !== null;
+  const settled = () => choicesNow().scope !== undefined || startedFromDefault() !== null;
   void (async () => {
     try {
       for (let i = 0; i < 40 && !shuttingDown && !settled(); i++) {
@@ -2044,8 +2064,9 @@ async function startingScopeFromEnv(): Promise<StartScope | null> {
  * Kept for its life: a default another window saves meanwhile is for the next conversation, never this one's next
  * reconnect.
  */
-let startedWith: { key: string; scope: StartScope | null; folder: string } | null = null;
-const startedFromDefault = () => (startedWith?.key === SESSION_KEY && startedWith.scope !== null ? startedWith : null);
+let startedWith: { key: string; workspace: string | null; scope: StartScope | null; folder: string } | null = null;
+const startedHere = () => startedWith?.key === SESSION_KEY && startedWith.workspace === workspaceNow();
+const startedFromDefault = () => (startedWith && startedHere() && startedWith.scope !== null ? startedWith : null);
 
 /** The repo this window works in, as the folder defaults know it. */
 function scopePlace(): { dir: string; key: string; folder: string } | null {
@@ -2053,23 +2074,24 @@ function scopePlace(): { dir: string; key: string; folder: string } | null {
   return c && PROFILE_DIR ? { dir: PROFILE_DIR, key: c.key, folder: c.repoName } : null;
 }
 
-/** The scope a new conversation starts with: the repo's default a person saved, else `EINWEAVE_CHANNELS`, else none. */
+/** The scope a conversation starts with: the repo's default a person saved, else `EINWEAVE_CHANNELS`, else none. */
 async function startingScopeNow(): Promise<StartScope | null> {
-  if (startedWith?.key !== SESSION_KEY) {
+  if (!startedWith || !startedHere()) {
     const key = SESSION_KEY;
+    const workspace = workspaceNow();
     if (!checkout.current) await checkout.read();
     const place = scopePlace();
-    const saved = place && readScopeDefault(place.dir, place.key);
+    const saved = place && readScopeDefault(place.dir, place.key, workspace);
     if (saved === "newer") notifyModel(`⚠️ The default scope saved for ${place!.folder} is from a newer einweave plugin and was not used. Update this window (/einweave:update) or set the scope by hand (/einweave:scope).`, "status");
-    const scope: StartScope | null = !saved || saved === "newer" ? null : saved.mode === "channels" ? saved : { mode: saved.mode };
-    startedWith = { key, scope, folder: place?.folder ?? "" };
+    const scope = !saved || saved === "newer" ? null : asStart(saved);
+    startedWith = { key, workspace, scope, folder: place?.folder ?? "" };
   }
   return startedWith.scope ?? startingScopeFromEnv();
 }
 
 /** Where this session's scope came from, for the person who asks. */
 function scopeFrom(): string {
-  if (scopeSetHere) return "set in this conversation";
+  if (choicesNow().scope) return "set in this conversation";
   if (connectionKind === "gateway") return "a gateway takes every channel";
   const d = startedFromDefault();
   if (d) return `the default saved for ${d.folder}`;
@@ -2114,6 +2136,7 @@ async function openSession(opts: { takeover?: boolean; gatewayTakeover?: boolean
     disposeStaleLock(myLock, myKey); // overtaken while acquiring
     return null;
   }
+  if (decision !== "standby") kindAsChosen(myKey);
   if ((decision === "acquire" || decision === "takeover") && !shuttingDown) {
     // The lock holder is the copy whose Session the hooks must reach: if another copy of the
     // plugin in this Claude holds the socket, take it over (that copy stands by or is exiting).
@@ -2134,7 +2157,10 @@ async function openSession(opts: { takeover?: boolean; gatewayTakeover?: boolean
   await Promise.race([firstRoot, Bun.sleep(FIRST_ROOT_WAIT_MS)]);
   firstRootSeen(); // waited once: a later connect does not wait again
   const info = await getSessionInfoForAuth();
-  const startingScope = connectionKind === "session" && !scopeSetHere ? await startingScopeNow() : null;
+  // Only while the person set none here (the Session's `scope`, below). Standing by: the holder may yet make this
+  // conversation a work session, and then its scope is needed.
+  const starts = !choicesNow().scope && (connectionKind === "session" || decision === "standby");
+  const startingScope = starts ? await startingScopeNow() : null;
   const replace = readPendingReplace(STATE_DIR, SESSION_KEY); // RFC-028 §11 (recordReplace)
   if (gen !== openGen || lock !== myLock || !wantConnected || shuttingDown) {
     disposeStaleLock(myLock, myKey); // overtaken (see openGen), or no longer wanted
@@ -2147,18 +2173,28 @@ async function openSession(opts: { takeover?: boolean; gatewayTakeover?: boolean
   let created: Session | null = null; // the adapter acts on THIS Session, not on whichever is current later
   const s = new Session(rt, client, {
     adapter: adapterFor(() => created),
-    kind: connectionKind,
+    // Both read at each auth frame, not now: this Session may stand by for days while the person changes them in the
+    // window that has the lock (keyCheckedLock reads the kind once the lock is ours).
+    get kind() {
+      return connectionKind;
+    },
+    // What the person set in this conversation is said again, never left to what the server may have kept: a session it
+    // no longer knows starts at `all`.
+    get scope() {
+      if (connectionKind !== "session") return undefined;
+      const { scope: latest } = choicesNow(myKey);
+      return latest ? asStart(latest) : (startingScope ?? undefined);
+    },
     // RFC-029 D13 / owner decision G3: a Claude Code window is a person's window, whatever its
     // kind (a gateway window too): `interactive` on every auth frame.
     interactive: true,
-    ...(startingScope ? { scope: startingScope } : {}),
     // RFC-028 D2: moving the gateway lease is its own, one-time act of a person -- never a retry's
     // and never implied by the session-lock takeover (the SDK says it on this first connect only).
     ...(opts.gatewayTakeover && connectionKind === "gateway" ? { takeover: "gateway" as const } : {}),
     // First connect only (the SDK); answered by the first `authenticated` (announceReplace).
     ...(replace ? { replaces: { sessionKey: replace.from, reason: "clear" as const, carry: "all" as const } } : {}),
     seqStore,
-    lock: keyCheckedLock(myLock),
+    lock: keyCheckedLock(myLock, myKey),
     sessionInfo: authSessionInfoForFrame,
     // RFC-039 D5: this window reports its title (setTitle); 4b adds checkout_title.
     // D7's checkout_title only while the mod is here: it is what reports the window's root.
@@ -2549,7 +2585,7 @@ function onStopped(stop: SessionStop): void {
   if (cls === "gateway-taken-over" && connectionKind === "gateway") {
     connectionKind = "session";
     kindFromRecord = true;
-    writeConnectKind(STATE_DIR, SESSION_KEY, "session");
+    remember({ kind: "session" });
   }
   const why = describeClose(cls, c?.code, c?.reason, { keyDeleted: c?.keyDeleted, myVersion: PLUGIN_VERSION });
   process.stderr.write(`einweave channel: not reconnecting — ${why}\n`);
@@ -2684,11 +2720,13 @@ async function announce(
  * Returns whether it re-keys. Never with an operator override, before the key is settled,
  * for an id the server would reject, or for the id already in use.
  */
-function rekeyTo(conversationId: string, source = ""): boolean {
+function rekeyTo(conversationId: string, source = "", foundLate = false): boolean {
   if (SESSION_KEY_REGEX.test(SESSION_KEY_OVERRIDE)) return false;
   if (!sessionKeySettled || shuttingDown) return false;
   if (!SESSION_KEY_REGEX.test(conversationId) || conversationId === SESSION_KEY) return false;
   const from = SESSION_KEY;
+  // Its id was only learned now: the same conversation, so a scope set meanwhile is its own. After a /clear it is not.
+  const setMeanwhile = foundLate && source !== "clear" ? choicesNow().scope : undefined;
   creds.retire(from);
   if (source === "resume") void endLeftConversation(from);
   // RFC-028 §11: only a /clear replaces the conversation (resume/startup/compact declare nothing).
@@ -2704,16 +2742,14 @@ function rekeyTo(conversationId: string, source = ""): boolean {
   sessionName = null; // the new conversation's session says its own at its auth
   sessionInfoPromise = null;
   // The new conversation's own connect choice wins; else it carries on as this window was.
-  wantConnected = readConnectState(STATE_DIR, SESSION_KEY) ?? wantConnected;
-  writeConnectState(STATE_DIR, SESSION_KEY, wantConnected);
+  const chosen = choicesNow();
+  wantConnected = chosen.connect ?? wantConnected;
   // Same for the kind (RFC-028 D1): the new conversation's own declaration wins; else this window's carries on.
   // A plain re-key declares nothing: the kind goes into the new key's record only if THIS window's kind came from one.
-  const recorded = readConnectKind(STATE_DIR, SESSION_KEY);
-  connectionKind = recorded ?? connectionKind;
-  if (!recorded && kindFromRecord) writeConnectKind(STATE_DIR, SESSION_KEY, connectionKind);
+  connectionKind = chosen.kind ?? connectionKind;
+  remember({ connect: wantConnected, ...(kindFromRecord ? { kind: connectionKind } : {}), ...(chosen.scope ? {} : { scope: setMeanwhile }) });
   // A new conversation starts from the repo's default or EINWEAVE_CHANNELS again (a resumed one keeps the scope a person set in it, which
-  // is the marker file under ITS key). The old conversation's numbered lists and pending question are not this one's.
-  scopeSetHere = readScopeSet(STATE_DIR, SESSION_KEY);
+  // is kept under ITS key, conversation-store.ts). The old conversation's numbered lists and pending question are not this one's.
   serverScope = null;
   // A burst of threads handed here is told now, while `serverHolds` still says which this session holds.
   if (receivedTimer) tellReceivedLive(true);
@@ -4009,8 +4045,7 @@ const holds = createHolds({
   },
   onScope: (scope) => {
     serverScope = scope;
-    scopeSetHere = true;
-    writeScopeSet(STATE_DIR, SESSION_KEY); // survives a restart: the env's starting scope must not undo it
+    remember({ scope: asScope(scope) ?? undefined });
   },
   currentScope: () => (authenticated ? serverScope : null),
   scopeFrom,
@@ -4296,7 +4331,7 @@ async function uiChannel(channelIdArg: string) {
 function uiSnapshot() {
   // The pane names the scope's channels; a name the map lacks is fetched (rate-limited) for the next rebuild.
   const place = scopePlace();
-  const saved = place && readScopeDefault(place.dir, place.key);
+  const saved = place && readScopeDefault(place.dir, place.key, workspaceNow());
   const savedScope = saved && saved !== "newer" ? saved : null;
   if ([...(serverScope?.channelIds ?? []), ...(savedScope?.channelIds ?? [])].some((id) => !channelNameOf(id))) void ensureChannelMap().catch(() => {});
   return buildUiState({
@@ -5415,7 +5450,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
         // Wait for the real SESSION_KEY before persisting — a connect issued
         // before it settles would otherwise write under FALLBACK_SESSION_KEY.
         if (sessionKeyReady) await sessionKeyReady;
-        writeConnectState(STATE_DIR, SESSION_KEY, true);
+        remember({ connect: true });
 
         const problem = creds.configError();
         // A kind is recorded only when the person NAMED one (kind, or a gateway takeover); a plain connect declares
@@ -5423,9 +5458,10 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
         const kindDeclared = args.kind !== undefined || gatewayTakeover;
         const persistKind = () => {
           if (kindDeclared) {
-            writeConnectKind(STATE_DIR, SESSION_KEY, connectionKind);
+            connectionKind = wantedKind; // a retry of the Session being replaced may have read the old record meanwhile
+            remember({ kind: wantedKind });
             kindFromRecord = true;
-          } else touchSessionFiles(STATE_DIR, SESSION_KEY);
+          }
         };
         if (problem) persistKind();
         if (problem) return { content: [{ type: "text", text: `einweave not configured — ${problem}` }] };
@@ -5486,7 +5522,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
         // issued before it settles would otherwise write under
         // FALLBACK_SESSION_KEY.
         if (sessionKeyReady) await sessionKeyReady;
-        writeConnectState(STATE_DIR, SESSION_KEY, false);
+        remember({ connect: false });
         // Cancel anything already scheduled — a socket mid-backoff must not
         // fire a reconnect after this tool returns.
         stopConnection();
@@ -5689,13 +5725,13 @@ SESSION_KEY_IS_CONVERSATION_ID = resolvedSessionKey.source.startsWith("session m
 
 // Whatever the connect/disconnect
 // tools persisted on a previous launch of THIS session key wins; else
-// EINWEAVE_AUTOCONNECT decides. Swept on the same age-based, never-current-file
-// terms as cursors. Guarded on intentExplicitlySet: a
+// EINWEAVE_AUTOCONNECT decides. Guarded on intentExplicitlySet: a
 // connect/disconnect already answered in the pre-settle window set
 // wantConnected (and persisted it under the now-resolved SESSION_KEY via the
 // same sessionKeyReady await) — this must not clobber that with a stale read.
+const chosen = choicesNow();
 if (!intentExplicitlySet) {
-  wantConnected = readConnectState(STATE_DIR, SESSION_KEY)
+  wantConnected = chosen.connect
     ?? (process.env.EINWEAVE_AUTOCONNECT === "1");
 }
 // RFC-028 D1: the launch environment is an explicit statement (claudeb --gateway), then what this
@@ -5705,15 +5741,21 @@ if (!intentExplicitlySet) {
 // not undo that on the next start); the environment applies only when there is no record; the default is session.
 if (!kindExplicitlySet) {
   const fromEnv = process.env.EINWEAVE_CONNECTION_KIND;
-  const record = readConnectKind(STATE_DIR, SESSION_KEY);
-  kindFromRecord = record !== undefined;
-  connectionKind = record ?? (fromEnv === "gateway" ? "gateway" : "session");
+  kindFromRecord = chosen.kind !== undefined;
+  connectionKind = chosen.kind ?? (fromEnv === "gateway" ? "gateway" : "session");
 }
-scopeSetHere = readScopeSet(STATE_DIR, SESSION_KEY);
-touchSessionFiles(STATE_DIR, SESSION_KEY);
-// Another window's startup sweeps files older than a day: a window that stays up keeps its own young.
-setInterval(() => touchSessionFiles(STATE_DIR, SESSION_KEY), 6 * 60 * 60 * 1000).unref();
-sweepConnectStateFiles(STATE_DIR, connectStateFileFor(STATE_DIR, SESSION_KEY), STATE_SWEEP_MAX_AGE_MS, connectKindFileFor(STATE_DIR, SESSION_KEY), connectScopeFileFor(STATE_DIR, SESSION_KEY));
+const stillInUse = () => touchChoices(CHOICES_DIR, SESSION_KEY, ownTranscript());
+stillInUse();
+setInterval(stillInUse, 6 * 60 * 60 * 1000).unref();
+{
+  // Asked only of a file that would go, and then `ps` once per window: a running window's choices are never swept.
+  let keys: Set<string> | null = null;
+  removeOldChoices(STATE_DIR);
+  sweepConversations(CHOICES_DIR, (key) => {
+    keys ??= new Set([SESSION_KEY, ...listProcs(STATE_DIR, process.pid).map((p) => p.sessionKey)]);
+    return keys.has(key) || newerProcOn(STATE_DIR, key) !== null;
+  });
+}
 // The one line someone debugging a lost context will need.
 process.stderr.write(
   `einweave channel: session key ${SESSION_KEY} (source: ${resolvedSessionKey.source})\n`
@@ -5776,7 +5818,8 @@ function watchForClaudePid(): void {
     process.stderr.write(`einweave channel: Claude pid ${mapped.pid} found late (session map)\n`);
     void startCtl(mapped.pid);
     const moved = conversationMovedTo();
-    if (moved) rekeyTo(moved.id, moved.source);
+    if (moved) rekeyTo(moved.id, moved.source, true);
+    else stillInUse(); // its transcript is known now
   }, CLAUDE_PID_LATE_POLL_MS);
   timer.unref();
 }

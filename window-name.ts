@@ -21,7 +21,8 @@
  * older than a day (a fresh start writes its state before Claude Code creates the transcript).
  */
 import { mkdirSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
+import { isOver } from "./delivery/transcript-path";
 import { readVersioned } from "./format-guard";
 
 export type WindowNameState = { format: 0; emitted: string[]; manual: boolean; transcript: string };
@@ -87,9 +88,6 @@ export function inherit(parent: WindowNameState, source: string, title: string, 
   return { ...parent, emitted: generated ? [...parent.emitted, title].slice(-MAX_EMITTED) : parent.emitted, transcript };
 }
 
-/** A state this young is kept though its transcript is missing: a fresh start's transcript appears after its first hook. */
-const SWEEP_GRACE_MS = 24 * 60 * 60 * 1000;
-
 /** Boot: a conversation whose transcript is gone keeps no state (its window can never come back). */
 export function sweepStates(profileDir: string, now = Date.now()): void {
   let names: string[];
@@ -108,37 +106,10 @@ export function sweepStates(profileDir: string, now = Date.now()): void {
     }
     if (!n.endsWith(".json")) continue;
     const s = parse(path);
-    if (!s || s === "newer" || !s.transcript) continue;
+    if (!s || s === "newer") continue;
     try {
-      if (now - statSync(path).mtimeMs < SWEEP_GRACE_MS) continue;
-      statSync(s.transcript);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT" && !movedTranscript(s.transcript)) {
-        try {
-          unlinkSync(path);
-        } catch {}
-      }
-    }
-  }
-}
-
-/**
- * Claude Code moves a transcript to another project folder (EnterWorktree: the new worktree's); a window that closed
- * before its next prompt left the old path in its state. Same file name, any sibling folder under `projects/`.
- */
-function movedTranscript(transcript: string): boolean {
-  const projects = dirname(dirname(transcript));
-  if (basename(projects) !== "projects") return false;
-  try {
-    return readdirSync(projects).some((d) => {
-      try {
-        return statSync(join(projects, d, basename(transcript))).isFile();
-      } catch {
-        return false;
-      }
-    });
-  } catch {
-    return false;
+      if (isOver(s.transcript, now - statSync(path).mtimeMs)) unlinkSync(path);
+    } catch {}
   }
 }
 

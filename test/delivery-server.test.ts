@@ -13,7 +13,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { createAgentAuthRoutes } from "./agent-auth-routes";
 import { mintAgentToken } from "./agent-auth-stub";
-import { readConnectState, readScopeSet, readConnectKind } from "../connect-store";
+import { readChoices } from "../conversation-store";
 import { heldThread, sessionRow } from "./session-row";
 
 const SERVER = join(import.meta.dir, "..", "server.ts");
@@ -485,9 +485,9 @@ describe("plugin ⇄ hook ⇄ server: confirmation reaches the server", () => {
     await waitFor(() => stub.liveSockets() === 1, 5000, "old socket closed");
     expect(stub.authKeys().filter((k) => k === "sess-0301")).toHaveLength(1);
     // The connect choice carried over to the new conversation.
-    expect(readConnectState(dir, "sess-0302")).toBe(true);
+    expect(readChoices(dir, "sess-0302").connect).toBe(true);
     // A re-key declares nothing: no kind record appears for the new conversation unless this window had one.
-    expect(readConnectKind(dir, "sess-0302")).toBeUndefined();
+    expect(readChoices(dir, "sess-0302").kind).toBeUndefined();
   }, 40_000);
 
   test("H3: after /clear the new conversation starts from EINWEAVE_CHANNELS again, even though a person had set another scope in the old one", async () => {
@@ -497,13 +497,13 @@ describe("plugin ⇄ hook ⇄ server: confirmation reaches the server", () => {
     const id = nextId++;
     send(p, { jsonrpc: "2.0", id, method: "tools/call", params: { name: "scope", arguments: { channels: "none" } } });
     await waitFor(() => lines(p).some((m) => m.id === id), 8000, "scope tool");
-    expect(readScopeSet(dir, "sess-0301")).toBe(true);
+    expect(readChoices(dir, "sess-0301").scope).toEqual({ mode: "none", channelIds: [] });
     let err = "";
     const end = Date.now() + 10_000;
     while (Date.now() < end && !/re-keyed/.test(err)) err = await runSessionStart("sess-0302");
     await waitFor(() => stub.authKeys().includes("sess-0302"), 10_000, "auth under the new key");
     expect(stub.authScopes()[stub.authKeys().indexOf("sess-0302")]).toEqual({ mode: "channels", channelIds: [CHANNEL_ID] });
-    expect(readScopeSet(dir, "sess-0302")).toBe(false);
+    expect(readChoices(dir, "sess-0302").scope).toBeUndefined();
   }, 60_000);
 
   test("RFC-028 B4: a SessionStart naming the conversation already in use re-keys nothing", async () => {

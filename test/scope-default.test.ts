@@ -3,14 +3,14 @@
  * first auth frame from it. A window's repo is CLAUDE_PROJECT_DIR's.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startAuthStub } from "./agent-auth-stub";
 import { enrolledProfile } from "./key-fixtures";
 import { connect, setup, status, until, withPlugin, type Stub } from "./plugin-harness";
 import { modSocketPath } from "../delivery/ctl-path";
-import { connectScopeFileFor, writeScopeSet } from "../connect-store";
+import { readChoices, writeChoices } from "../conversation-store";
 import { asScope, readScopeDefault, scopeDefaultFile, writeScopeDefault } from "../scope-default";
 
 const A = "01a114fe-ad51-7000-bad0-4475a0306f00";
@@ -74,14 +74,22 @@ describe("the store", () => {
 });
 
 /** The SessionStart hook, as Claude Code runs it: the plugin's sockets are keyed by the window's process. */
-async function windowStarted(dir: string, id = SESSION, source = "startup"): Promise<void> {
+async function windowStarted(dir: string, id = SESSION, source = "startup", transcript?: string): Promise<void> {
   const p = Bun.spawn(["bun", HOOK, "start"], {
     env: { ...process.env, CLAUDE_PLUGIN_DATA: dir, EINWEAVE_STATE_DIR: dir, CLAUDE_CODE_SSE_PORT: "", CLAUDE_PID: String(process.pid), CLAUDE_CODE_SESSION_ID: SESSION } as Record<string, string>,
     stdin: "pipe", stdout: "ignore", stderr: "ignore",
   });
-  p.stdin.write(JSON.stringify({ hook_event_name: "SessionStart", session_id: id, source, cwd: repo }));
+  p.stdin.write(JSON.stringify({ hook_event_name: "SessionStart", session_id: id, source, cwd: repo, ...(transcript ? { transcript_path: transcript } : {}) }));
   p.stdin.end();
   await p.exited;
+}
+
+/** Every record the plugin keeps, as old as after two months closed (beyond any age it judges by). */
+function longClosed(dir: string): void {
+  const at = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000);
+  for (const f of readdirSync(dir)) if (f.startsWith(".connect-")) utimesSync(join(dir, f), at, at);
+  const kept = join(dir, "conversations");
+  if (existsSync(kept)) for (const f of readdirSync(kept)) utimesSync(join(kept, f), at, at);
 }
 
 /** One start in `cwd` with a profile prepared by `prep`: the scope on its first auth frame. */
@@ -124,18 +132,148 @@ describe("what a new conversation starts with", () => {
     expect(none).toEqual({ kind: "session", scope: { mode: "none" } });
   }, 40_000);
 
-  // Red: read the default although the person set a scope in this conversation → a restart undoes theirs.
-  test("a scope the person set in this conversation, and a gateway, declare no default", async () => {
-    const [set, gateway] = await Promise.all([
+  // Red: read the default although the person set a scope in this conversation → a restart undoes theirs. Declare
+  // nothing for it → a server that no longer knows the session gives it every channel.
+  test("a scope the person set in this conversation is declared again, not the default; a gateway declares none", async () => {
+    const [set, quiet, gateway] = await Promise.all([
       starts(repo, (dir) => {
         writeScopeDefault(dir, place(), only(A));
-        writeScopeSet(dir, SESSION);
-        expect(readFileSync(connectScopeFileFor(dir, SESSION), "utf8")).toBe("set\n");
-      }, {}),
+        writeChoices(dir, SESSION, { scope: only(B) });
+      }, {}, async ({ client }) => {
+        expect((await status(client)).scope_from).toBe("set in this conversation");
+      }),
+      // Red: resolve the starting scope anyway → the person is warned about a setting that does not apply here.
+      starts(repo, (dir) => writeChoices(dir, SESSION, { scope: only(B) }), { EINWEAVE_CHANNELS: "no-such-channel" }, async ({ notices }) => {
+        await Bun.sleep(500);
+        expect(notices().filter((n) => n.includes("EINWEAVE_CHANNELS"))).toEqual([]);
+      }),
       starts(repo, (dir) => void writeScopeDefault(dir, place(), only(A)), { EINWEAVE_CONNECTION_KIND: "gateway" }),
     ]);
-    expect(set).toEqual({ kind: "session" });
+    for (const x of [set, quiet]) expect(x).toEqual({ kind: "session", scope: only(B) });
     expect(gateway).toEqual({ kind: "gateway" });
+  }, 40_000);
+
+  // The bug: any other window's start deleted the record that a person had set the scope, and the next restart took the
+  // repo's default. Red: on plugin 0.65.0 this window declares `only(A)`, the default.
+  test("a scope set by hand survives this window's restart, though another window started meanwhile and days passed", async () => {
+    const stub = startAuthStub({
+      api: async (req, url) => (url.pathname === "/api/sessions/me/scope" && req.method === "PUT" ? Response.json({ scope: await req.json() }) : undefined),
+    });
+    const dir = mkdtempSync(join(root, "s-"));
+    const claude = join(root, "claude");
+    const transcript = join(claude, "projects", "-app", `${SESSION}.jsonl`);
+    mkdirSync(join(claude, "projects", "-app"), { recursive: true });
+    writeFileSync(transcript, "");
+    const env = { CLAUDE_PROJECT_DIR: repo, CLAUDE_CONFIG_DIR: claude };
+    const other = { ...env, CLAUDE_CODE_SESSION_ID: "33333333-4444-5555-6666-777777777777", EINWEAVE_SESSION_KEY: "another-window" };
+    const connected = async (client: any) => expect(await until(async () => (await status(client)).websocket === "connected", 15_000)).toBe(true);
+    try {
+      await enrolledProfile(stub, dir);
+      writeScopeDefault(dir, place(), only(A));
+      await windowStarted(dir, SESSION, "startup", transcript);
+      await withPlugin(stub, dir, env, async (client) => {
+        await connected(client);
+        await client.callTool({ name: "scope", arguments: { channels: "all" } });
+        expect((await status(client)).scope_from).toBe("set in this conversation");
+      });
+      longClosed(dir);
+      await withPlugin(stub, dir, other, connected);
+      const before = stub.stats.authDeclared.length;
+      await windowStarted(dir, SESSION, "resume", transcript);
+      await withPlugin(stub, dir, env, async (client) => {
+        await connected(client);
+        expect(stub.stats.authDeclared[before]).toEqual({ kind: "session", scope: { mode: "all" } });
+        expect((await status(client)).scope_from).toBe("set in this conversation");
+      });
+    } finally {
+      stub.stop();
+    }
+  }, 60_000);
+
+  const scopeApi = async (req: Request, url: URL) => (url.pathname === "/api/sessions/me/scope" && req.method === "PUT" ? Response.json({ scope: await req.json() }) : undefined);
+  const setScope = (client: any, channels: string) => client.callTool({ name: "scope", arguments: { channels } });
+
+  // Two processes on one conversation: B stands by on what it read at its start while the person changes things in A.
+  // Red: declare B's copy from its start → B puts the default (or an older scope, or kind) back over the person's.
+  test("a window that stood by declares, once the conversation is its own, what the person chose last in the other one", async () => {
+    for (const last of ["scope", "gateway"] as const) {
+      const stub = startAuthStub({ api: scopeApi });
+      const dir = mkdtempSync(join(root, "s-"));
+      const env = { CLAUDE_PROJECT_DIR: repo, EINWEAVE_TEST_LOCK_RETRY_MS: "300" };
+      try {
+        await enrolledProfile(stub, dir);
+        writeScopeDefault(dir, place(), only(A));
+        let leave!: () => void;
+        const left = new Promise<void>((r) => (leave = r));
+        let up!: (client: any) => void;
+        const a = new Promise<any>((r) => (up = r));
+        const first = withPlugin(stub, dir, env, async (client) => {
+          expect(await until(async () => (await status(client)).websocket === "connected", 15_000)).toBe(true);
+          up(client);
+          await left;
+        });
+        const client = await a;
+        await withPlugin(stub, dir, env, async (b) => {
+          expect(await until(async () => /stand/.test(JSON.stringify(await status(b))), 15_000), "B never stood by").toBe(true);
+          await setScope(client, "all");
+          if (last === "gateway") await connect(client, { kind: "gateway" });
+          expect(await until(async () => (await status(client)).websocket === "connected", 10_000)).toBe(true);
+          const before = stub.stats.authDeclared.length;
+          leave();
+          await first;
+          expect(await until(() => stub.stats.authDeclared.length > before, 15_000), "B never connected").toBe(true);
+          expect(stub.stats.authDeclared[before]).toEqual(last === "scope" ? { kind: "session", scope: { mode: "all" } } : { kind: "gateway" });
+          expect((await status(b)).kind).toBe(last === "scope" ? "session" : "gateway");
+        });
+      } finally {
+        stub.stop();
+      }
+    }
+  }, 90_000);
+
+  test("an in-window /resume declares the scope set in THAT conversation", async () => {
+    const back = "22222222-3333-4444-5555-666666666666";
+    await starts(repo, async (dir) => {
+      await windowStarted(dir);
+      writeChoices(dir, back, { scope: only(B) });
+    }, {}, async ({ stub, dir }) => {
+      await windowStarted(dir, back, "resume");
+      expect(await until(() => stub.stats.authDeclared.length >= 2, 15_000)).toBe(true);
+      expect(stub.stats.authDeclared[1]).toEqual({ kind: "session", scope: only(B) });
+    });
+  }, 40_000);
+
+  // Red: drop what was set under the launch's id → the window goes back to the default a moment after it was changed.
+  test("a scope set before the window learned its conversation's id goes with it", async () => {
+    const id = "22222222-3333-4444-5555-666666666666";
+    await starts(repo, (dir) => void writeScopeDefault(dir, place(), only(A)), { EINWEAVE_TEST_CLAUDE_PID_LATE_MS: "20000" }, async ({ client, stub, dir }) => {
+      await setScope(client, "all");
+      await windowStarted(dir, id);
+      expect(await until(() => stub.stats.authDeclared.length >= 2, 15_000)).toBe(true);
+      expect(stub.stats.authDeclared[1]).toMatchObject({ kind: "session", scope: { mode: "all" } });
+      expect(readChoices(dir, id).scope).toEqual({ mode: "all", channelIds: [] });
+    }, { api: scopeApi });
+  }, 40_000);
+
+  // Red: declare them as they are → ids that match nothing here: the window takes no work and says a person set it so.
+  test("channels chosen, or saved as the default, in another workspace are not declared in this one", async () => {
+    const inWorkspace = (dir: string, id: string) => {
+      const f = join(dir, "installation.json");
+      writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, "utf8")), workspace: { id, name: id } }), { mode: 0o600 });
+    };
+    const [chosen, saved] = await Promise.all([
+      starts(repo, (dir) => {
+        inWorkspace(dir, "w2");
+        writeChoices(dir, SESSION, { scope: only(B) }, "w1");
+        writeScopeDefault(dir, place(), only(A), "w2");
+      }, {}, async ({ client }) => expect((await status(client)).scope_from).toBe("the default saved for app")),
+      starts(repo, (dir) => {
+        inWorkspace(dir, "w2");
+        writeScopeDefault(dir, place(), only(A), "w1");
+      }, {}, async ({ client }) => expect((await status(client)).scope_from).toBe("no default saved for this repo")),
+    ]);
+    expect(chosen).toEqual({ kind: "session", scope: only(A) });
+    expect(saved).toEqual({ kind: "session", scope: { mode: "none" } });
   }, 40_000);
 
   // What the environment names may be created later: it is resolved at each reconnect, as before.

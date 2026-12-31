@@ -10,10 +10,10 @@
  * The config dir is Claude Code's: `CLAUDE_CONFIG_DIR` (measured 2026-12-03: it reaches the MCP server's
  * environment), else `~/.claude`.
  */
-import { constants, realpathSync } from "node:fs";
+import { constants, readdirSync, realpathSync, statSync } from "node:fs";
 import { open, realpath, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 export function claudeConfigDir(env: NodeJS.ProcessEnv = process.env): string {
   return env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
@@ -52,4 +52,45 @@ export async function openTranscript(candidate: string, configDir = claudeConfig
     await fh.close().catch(() => {});
     throw err;
   }
+}
+
+/**
+ * Can this conversation come back? Only while Claude Code has its transcript. It moves one to another project folder
+ * (EnterWorktree: the new worktree's), and a window that closed before its next prompt left the old path here: same
+ * file name, any folder under `projects/`. `gone` is proof, never a guess: what could not be read is `unknown`.
+ */
+export function transcriptState(transcript: string): "here" | "gone" | "unknown" {
+  const projects = dirname(dirname(transcript));
+  if (basename(projects) !== "projects") return "unknown";
+  let unread = false;
+  const isHere = (path: string): boolean => {
+    try {
+      return statSync(path).isFile();
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") unread = true;
+      return false;
+    }
+  };
+  try {
+    if (isHere(transcript) || readdirSync(projects).some((d) => isHere(join(projects, d, basename(transcript))))) return "here";
+  } catch {
+    return "unknown";
+  }
+  return unread ? "unknown" : "gone";
+}
+
+/** Kept this long though the transcript is missing: a new conversation's appears after its first prompt. */
+const NEW_MS = 24 * 60 * 60 * 1000;
+/** Nothing says whether it can come back: as long as the server keeps an ended session. */
+export const UNUSED_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * Is this conversation over, so that what a window kept for it can go? THE rule for every such file
+ * (conversation-store.ts, window-name.ts); `unusedMs`: since a window last used it.
+ */
+export function isOver(transcript: string | undefined, unusedMs: number): boolean {
+  if (unusedMs < NEW_MS) return false;
+  const state = transcript ? transcriptState(transcript) : "unknown";
+  return state === "gone" || (state === "unknown" && unusedMs >= UNUSED_MS);
 }

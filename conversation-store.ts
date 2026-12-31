@@ -1,181 +1,118 @@
 /**
- * Per-session connect-intent persistence — pure module, no top-level side
- * effects. Mirrors the cursor idiom. Keyed by
- * SESSION_KEY (resume-stable), so a session's connected/disconnected choice
- * survives reconnect and `claude -c`. Wired into server.ts: resolution is
- * `readConnectState(...) ?? (EINWEAVE_AUTOCONNECT==="1")`; connect/disconnect
- * tools write it.
+ * What a person chose for ONE conversation: on einweave or not (`connect` / `disconnect`), the kind they named, the
+ * scope they set. `<profile>/conversations/<session key>/<choice>.json`.
  *
- * D8 audit: this file's whole value space is exactly "0" or "1" — no JSON envelope, so
- * it stays byte-for-byte what 0.25 writes and reads (§7's mixed-period rule: a 0.25 and
- * a 0.26 window sharing a machine must both keep working on it). ANY other content
- * (corrupt, or a hypothetical future release's own encoding) already reads as
- * `undefined` today, degrading to the EINWEAVE_AUTOCONNECT default — never a crash. The
- * one gap that mattered (D8's "never delete/rewrite/sweep a format it does not know")
- * is closed on the WRITE side: `writeConnectState` checks the CURRENT file first and
- * refuses to clobber content that PARSES as a JSON record declaring a `format` this
- * store does not know (a genuinely newer window's own encoding), rather than blindly
- * overwriting. Losing a stale connect-intent flag is recoverable (/einweave:connect); a
- * newer window's own encoding must not be destroyed by an older one passing through.
- * Plain garbage (unparseable, or JSON with no higher `format`) is NOT that — it is
- * corrupt, not a newer plugin's file, and must not wedge this store shut forever: it is
- * overwritten (logged once).
+ * - The CHOICE is kept, never a mark that one was made: a window declares it again at every start, so it holds when the
+ *   server no longer knows the session (a new sign-in, a grant past its retention). Without it the server's own
+ *   starting scope is `all`.
+ * - The files are the one source: read when a choice is used, not copied at start. Two processes may run one
+ *   conversation (a second window standing by); whichever connects declares what the person chose last, in either.
+ * - One file per choice, so two processes writing at once never lose each other's.
+ * - Kept as long as the conversation can come back (`sweepConversations`): while a running window has it, and while
+ *   Claude Code still has its transcript. How long the window was closed says nothing.
+ * - Each carries `format` (format-guard.ts): a newer plugin's file is neither read as ours, rewritten nor swept.
  */
-import { readFileSync, writeFileSync, renameSync, readdirSync, statSync, unlinkSync, mkdirSync, utimesSync, existsSync } from "fs";
-import { join } from "path";
+import { mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { isOver } from "./delivery/transcript-path";
+import { readVersioned } from "./format-guard";
+import { asScope, holdsIn, type StoredScope } from "./scope-default";
 
-const PREFIX = ".connect-state-";
-// RFC-028 D1: what the window declares it is. A file of its own, NOT a new value in the
-// "0"/"1" file above: a 0.30 window sharing this directory reads that one and must go on
-// reading it (the rule at the top of this file).
-const KIND_PREFIX = ".connect-kind-";
-// RFC-028 D6: "a person set this session's scope" -- present means the environment's starting scope
-// (EINWEAVE_CHANNELS) must not be sent over it on the next start.
-const SCOPE_PREFIX = ".connect-scope-";
-
-export function connectStateFileFor(dir: string, key: string): string {
-  return join(dir, `${PREFIX}${key.replace(/[^a-zA-Z0-9_-]/g, "_")}`);
-}
-
+const FORMAT = 0;
 export type ConnectKind = "gateway" | "session";
 
-export function connectKindFileFor(dir: string, key: string): string {
-  return join(dir, `${KIND_PREFIX}${key.replace(/[^a-zA-Z0-9_-]/g, "_")}`);
+export type Choices = {
+  connect?: boolean;
+  kind?: ConnectKind;
+  scope?: StoredScope;
+  /** Claude Code's transcript of this conversation; absent when the key is not a conversation's (EINWEAVE_SESSION_KEY, no hook). */
+  transcript?: string;
+};
+type Choice = keyof Choices;
+const CHOICES: readonly Choice[] = ["connect", "kind", "scope", "transcript"];
+
+export const conversationsDir = (dir: string) => join(dir, "conversations");
+/** `key` is a session key ([A-Za-z0-9_-]): a safe name. */
+export const conversationDir = (dir: string, key: string) => join(conversationsDir(dir), key);
+const fileOf = (dir: string, key: string, choice: Choice) => join(conversationDir(dir, key), `${choice}.json`);
+
+/**
+ * What was chosen; `{}` = nothing (no file, one we cannot read, or a newer plugin's). `workspace`: the one this profile
+ * is signed in to now; channels chosen in another are no choice here (scope-default.ts `holdsIn`).
+ */
+export function readChoices(dir: string, key: string, workspace: string | null = null): Choices {
+  const read = (choice: Choice) => {
+    const f = readVersioned<{ value?: unknown; workspace?: unknown }>(fileOf(dir, key, choice), FORMAT);
+    return f.kind === "ok" ? f.data : {};
+  };
+  const connect = read("connect").value;
+  const kind = read("kind").value;
+  const transcript = read("transcript").value;
+  const s = read("scope");
+  const scope = asScope(s.value as Parameters<typeof asScope>[0]);
+  return {
+    ...(typeof connect === "boolean" ? { connect } : {}),
+    ...(kind === "gateway" || kind === "session" ? { kind } : {}),
+    ...(scope && holdsIn(scope, s.workspace, workspace) ? { scope } : {}),
+    ...(typeof transcript === "string" && transcript ? { transcript } : {}),
+  };
 }
 
-/** The kind this session key last declared, or undefined (no file, or content this store did not write). */
-export function readConnectKind(dir: string, key: string): ConnectKind | undefined {
-  try {
-    const raw = readFileSync(connectKindFileFor(dir, key), "utf8").trim();
-    if (raw === "gateway" || raw === "session") return raw;
-  } catch {}
-  return undefined;
-}
-
-export function writeConnectKind(dir: string, key: string, kind: ConnectKind): void {
-  try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const target = connectKindFileFor(dir, key);
-    const tmp = `${target}.${process.pid}.tmp`;
-    writeFileSync(tmp, kind + "\n", { mode: 0o600 });
-    renameSync(tmp, target);
-  } catch {}
-}
-
-export function connectScopeFileFor(dir: string, key: string): string {
-  return join(dir, `${SCOPE_PREFIX}${key.replace(/[^a-zA-Z0-9_-]/g, "_")}`);
-}
-
-/** Did a person set this session key's scope (so the env's starting scope must stay out of the way)? */
-export function readScopeSet(dir: string, key: string): boolean {
-  try {
-    return readFileSync(connectScopeFileFor(dir, key), "utf8").trim() === "set";
-  } catch {
-    return false;
+/** Keep these; the others stay as they are. Best effort: a disk problem must never cost the person their connection. */
+export function writeChoices(dir: string, key: string, choices: Choices, workspace: string | null = null): void {
+  for (const choice of CHOICES) {
+    const value = choices[choice];
+    const path = fileOf(dir, key, choice);
+    if (value === undefined || readVersioned(path, FORMAT).kind === "newer") continue;
+    const tmp = `${path}.${process.pid}-${Math.random().toString(36).slice(2, 8)}.tmp`;
+    try {
+      mkdirSync(conversationDir(dir, key), { recursive: true, mode: 0o700 });
+      writeFileSync(tmp, JSON.stringify({ format: FORMAT, value, ...(choice === "scope" && workspace ? { workspace } : {}) }) + "\n", { mode: 0o600 });
+      renameSync(tmp, path);
+    } catch {
+      try {
+        unlinkSync(tmp);
+      } catch {}
+    }
   }
 }
 
-export function writeScopeSet(dir: string, key: string): void {
+/** The window is in use: its choices are as young as that, and know their transcript. Nothing chosen: nothing kept. */
+export function touchChoices(dir: string, key: string, transcript?: string): void {
   try {
-    const target = connectScopeFileFor(dir, key);
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const tmp = `${target}.${process.pid}.tmp`;
-    writeFileSync(tmp, "set\n", { mode: 0o600 });
-    renameSync(tmp, target);
-  } catch {}
+    const now = new Date();
+    utimesSync(conversationDir(dir, key), now, now);
+  } catch {
+    return;
+  }
+  if (transcript && readChoices(dir, key).transcript !== transcript) writeChoices(dir, key, { transcript });
 }
 
-/**
- * The sweep is age-based and runs in OTHER windows too, and these small files are only written when something
- * changes -- so a window alive for days would have its kind/scope file swept from under it. Touching them is the
- * liveness stamp the sweep reads.
- */
-export function touchSessionFiles(dir: string, key: string): void {
-  const now = new Date();
-  for (const f of [connectStateFileFor(dir, key), connectKindFileFor(dir, key), connectScopeFileFor(dir, key)]) {
+/** Boot: forget the choices of conversations that are over. `running`: does a window on this machine have `key`? */
+export function sweepConversations(dir: string, running: (key: string) => boolean, now = Date.now()): void {
+  let keys: string[];
+  try {
+    keys = readdirSync(conversationsDir(dir));
+  } catch {
+    return;
+  }
+  for (const key of keys) {
+    const path = conversationDir(dir, key);
     try {
-      utimesSync(f, now, now);
+      if (!isOver(readChoices(dir, key).transcript, now - statSync(path).mtimeMs)) continue;
+      if (readdirSync(path).some((f) => readVersioned(join(path, f), FORMAT).kind === "newer") || running(key)) continue;
+      rmSync(path, { recursive: true, force: true });
     } catch {}
   }
 }
 
-/** true / false as stored, or undefined when there is no file. */
-export function readConnectState(dir: string, key: string): boolean | undefined {
+/** Plugin <= 0.65.0 kept these in `<state>/.connect-{state,kind,scope}-<key>`: read by no one now (a running old window keeps its own young). */
+export function removeOldChoices(stateDir: string, now = Date.now()): void {
   try {
-    const raw = readFileSync(connectStateFileFor(dir, key), "utf8").trim();
-    if (raw === "1") return true;
-    if (raw === "0") return false;
-  } catch {}
-  return undefined;
-}
-
-/** True if `raw` (already trimmed) is exactly what this store has ever written — "0" or "1". */
-function isOwnValue(raw: string): boolean {
-  return raw === "0" || raw === "1";
-}
-
-/**
- * True only when `raw` parses as a JSON object declaring a numeric `format` higher than
- * this store's only known one (0 — the bare "0"/"1" scalar has no format field at all).
- * That is the ONE thing D8 protects: a genuinely newer window's own encoding. Anything
- * else that is not this store's own value — unparseable text, a JSON object with no
- * higher `format` — is corrupt, not a newer plugin's file.
- */
-function isNewerForeignFormat(raw: string): boolean {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return false;
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
-  const format = (parsed as { format?: unknown }).format;
-  return typeof format === "number" && Number.isInteger(format) && format > 0;
-}
-
-export function writeConnectState(dir: string, key: string, on: boolean): void {
-  try {
-    const target = connectStateFileFor(dir, key);
-    try {
-      const existing = readFileSync(target, "utf8").trim();
-      if (existing && !isOwnValue(existing)) {
-        // D8: only a genuinely newer FORMAT is protected — never clobber it, leave it
-        // exactly as found.
-        if (isNewerForeignFormat(existing)) return;
-        // Anything else here is corrupt, not a newer plugin's file: falling through and
-        // overwriting is what keeps this store from wedging shut forever over garbage.
-        process.stderr.write(`einweave channel: connect-state for ${key} was corrupt — overwriting\n`);
-      }
-    } catch {} // absent: nothing to protect
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const tmp = `${target}.${process.pid}.tmp`;
-    writeFileSync(tmp, (on ? "1" : "0") + "\n", { mode: 0o600 });
-    renameSync(tmp, target);
-  } catch {}
-}
-
-export function sweepConnectStateFiles(dir: string, currentPath: string, maxAgeMs: number, ...alsoCurrent: string[]): void {
-  try {
-    const cutoff = Date.now() - maxAgeMs;
-    for (const name of readdirSync(dir)) {
-      if (!name.startsWith(PREFIX)) continue;
-      const path = join(dir, name);
-      if (path === currentPath || alsoCurrent.includes(path)) continue;
+    for (const f of readdirSync(stateDir)) {
+      if (!/^\.connect-(state|kind|scope)-/.test(f)) continue;
       try {
-        if (statSync(path).mtimeMs < cutoff) unlinkSync(path);
-      } catch {}
-    }
-    // The kind record and the scope marker are a person's explicit choices for a window: they are forgotten only
-    // when that window's own connect-state file is gone -- never on their own age (an overnight idle must not
-    // undo a /einweave:scope), and never while another window still lists them as current.
-    for (const name of readdirSync(dir)) {
-      const prefix = name.startsWith(KIND_PREFIX) ? KIND_PREFIX : name.startsWith(SCOPE_PREFIX) ? SCOPE_PREFIX : null;
-      if (!prefix || name.endsWith(".tmp")) continue;
-      const path = join(dir, name);
-      if (path === currentPath || alsoCurrent.includes(path)) continue;
-      if (existsSync(join(dir, `${PREFIX}${name.slice(prefix.length)}`))) continue;
-      try {
-        unlinkSync(path);
+        if (now - statSync(join(stateDir, f)).mtimeMs > 24 * 60 * 60 * 1000) unlinkSync(join(stateDir, f));
       } catch {}
     }
   } catch {}

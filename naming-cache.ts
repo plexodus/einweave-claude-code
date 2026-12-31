@@ -24,6 +24,13 @@ export function currentInstallationId(profileDir: string): string | null {
   return v.kind === "ok" && typeof v.data.installationId === "string" ? v.data.installationId : null;
 }
 
+/** The workspace this profile is signed in to now; null = not signed in, or not said. */
+export function currentWorkspaceId(profileDir: string): string | null {
+  if (existsSync(join(profileDir, "logged-out"))) return null;
+  const v = readVersioned<{ workspace?: { id?: unknown } | null }>(join(profileDir, "installation.json"), KNOWN_FORMAT);
+  return v.kind === "ok" && typeof v.data.workspace?.id === "string" ? v.data.workspace.id : null;
+}
+
 /** The cached settings when they are this profile's current installation's; null = none to believe. */
 export function readNamingCache(profileDir: string): { naming: Naming; readAt: number } | null {
   const v = readVersioned<Partial<CacheFile>>(join(profileDir, NAMING_CACHE_FILE), CACHE_FORMAT);
