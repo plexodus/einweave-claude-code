@@ -120,7 +120,7 @@ function startStub(authOpts: Parameters<typeof createAgentAuthRoutes>[0] = {}) {
     /** Push a message entry to every connected socket, as the server's `message` frame. */
     pushMessage(id: string, content = "hello") {
       const message = { id, channelId: CHANNEL_ID, threadId: THREAD, agentId: "kevin", senderName: "Kevin", content, type: "text", seq: 1, createdAt: "2026-10-11T10:00:00.000Z" };
-      for (const ws of sockets) ws.send(JSON.stringify({ v: 2, type: "message", seq: ++seq, payload: { message, deliveryReasons: ["broadcast"] } }));
+      for (const ws of sockets) ws.send(JSON.stringify({ v: 2, type: "message", seq: ++seq, payload: { message, thread: { key: null, title: "Deploys", titleSource: "explicit", kind: "discussion", status: "open", assignee: null }, work: null, deliveryReasons: ["broadcast"] } }));
     },
     /** bridge #323: addressed work this session was not pushed (a status frame, not an entry). */
     pushForYou(payload: Record<string, unknown>) {
@@ -553,7 +553,7 @@ describe("plugin ⇄ hook ⇄ server: confirmation reaches the server", () => {
   test("for_you (bridge #323) reaches the model and the person as ONE line at the next prompt, and only once; nothing is acked", async () => {
     const plugin = await boot(true);
     await waitFor(() => stub.connected(), 15_000, "plugin to authenticate");
-    stub.pushForYou({ entry: "thread_event", id: mid(7), threadId: THREAD, channelId: CHANNEL_ID, why: "assigned", title: "Renew the TLS wildcard" });
+    stub.pushForYou({ entry: "thread_event", id: mid(7), threadId: THREAD, channelId: CHANNEL_ID, why: "assigned", thread: { key: null, title: "Renew the TLS wildcard", titleSource: "explicit", kind: "task", status: "todo", assignee: null } });
     const line = 'einweave: 1 new for you — assigned "Renew the TLS wildcard". This window\'s scope did not take it; /einweave:take picks it up.';
     let out = "";
     let ctx: string | null = null;

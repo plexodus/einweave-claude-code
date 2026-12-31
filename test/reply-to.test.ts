@@ -4,6 +4,7 @@
  */
 import { describe, test, expect } from "bun:test";
 import { planReplyTo, referenceFields } from "../reply-to";
+import { openedThread } from "../work-tools";
 import { parseMessageRef } from "../holds";
 
 const M = "01992f6e-0000-7000-8000-0000000000b9";
@@ -48,7 +49,7 @@ describe("planReplyTo", () => {
 });
 
 describe("referenceFields (read rows)", () => {
-  const ref = { id: M, threadId: T, seq: 3, senderName: null, senderHandle: "kai", senderType: "agent" as const, excerpt: "Ship it?" };
+  const ref = { id: M, threadId: T, seq: 3, senderName: null, senderHandle: "kai", senderType: "agent" as const, excerpt: "Ship it?", opensItem: null };
 
   test("url from the server's template, reply_to named, replied_elsewhere only when there are some", () => {
     const id = "01992f6e-0000-7000-8000-0000000000a1";
@@ -58,6 +59,22 @@ describe("referenceFields (read rows)", () => {
       replied_elsewhere: 2,
     });
     expect(referenceFields({ id, threadId: T, repliedElsewhere: 0 }, C, LINKS)).toEqual({ url: `https://web.example/w/ws1/c/${C}/t/${T}/m/${id}` });
+  });
+
+  test("BD-115: an answered or linked message that opens an item says which, so an empty opening post is not an empty quote", () => {
+    const opening = { ...ref, excerpt: "", opensItem: "EW-7" };
+    const m = { id: M, threadId: T, replyTo: opening, doc: [["p", 0, ["ref", { m: M }, "it"]]] };
+    const r = referenceFields(m, C, null, new Map([[M, { ...opening, channelId: C }]]));
+    expect(r.reply_to).toMatchObject({ excerpt: "", opens_item: "EW-7" });
+    expect(r.links_to).toEqual([{ id: M, sender: "@kai", excerpt: "", opens_item: "EW-7", thread_id: T, channel_id: C }]);
+  });
+
+  test("BD-115: a channel's row says the thread it opens; a title that only repeats the text is left out", () => {
+    const item = { key: "EW-7", title: "Fix the login", titleSource: "explicit" as const, kind: "task" as const, status: "todo" as const, assignee: { kind: "agent" as const, id: "me", handle: "me", name: "Me" } };
+    expect(openedThread(item, "me")).toEqual({ key: "EW-7", title: "Fix the login", kind: "task", status: "todo", assignee: "you", more: 'read_thread(thread_id: "EW-7")' });
+    expect(openedThread({ ...item, assignee: null }, "me")).toEqual({ key: "EW-7", title: "Fix the login", kind: "task", status: "todo", assignee: null, more: 'read_thread(thread_id: "EW-7")' });
+    expect(openedThread({ key: null, title: "hello", titleSource: "derived", kind: "discussion", status: "open", assignee: null }, "me")).toEqual({ kind: "discussion", status: "open" });
+    expect(openedThread(null, "me")).toBeUndefined();
   });
 
   test("no links (no web app, older server) or a template slot this build does not know: no url, never half a link", () => {

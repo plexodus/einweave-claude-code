@@ -94,6 +94,8 @@ async function startApi(): Promise<void> {
 
 interface Plugin {
   notices: string[];
+  /** The same pushes with their tag's attributes. */
+  pushed: { content: string; meta: Record<string, string> }[];
   stderr: () => string;
   call: (name: string, args?: Record<string, unknown>) => Promise<{ isError: boolean; text: string }>;
   tools: () => Promise<string[]>;
@@ -126,8 +128,12 @@ async function plugin(dir: string, env: Record<string, string>): Promise<Plugin>
   });
   const client = new Client({ name: "work-real-api", version: "0" }, { capabilities: {} });
   const notices: string[] = [];
+  const pushed: Plugin["pushed"] = [];
   client.fallbackNotificationHandler = async (n: any) => {
-    if (typeof n?.params?.content === "string") notices.push(n.params.content);
+    if (typeof n?.params?.content === "string") {
+      notices.push(n.params.content);
+      pushed.push({ content: n.params.content, meta: n.params.meta ?? {} });
+    }
   };
   await client.connect(transport);
   const call = async (name: string, args: Record<string, unknown> = {}) => {
@@ -136,6 +142,7 @@ async function plugin(dir: string, env: Record<string, string>): Promise<Plugin>
   };
   return {
     notices,
+    pushed,
     stderr: () => log,
     call,
     tools: async () => ((await client.listTools()).tools ?? []).map((t: any) => t.name),
@@ -417,8 +424,8 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-029 work items against the real A
   test("a thread_event reaches the model live, and on resume, ONCE each", async () => {
     // PR K: an event line names the item by its key (read as the person, so nothing is marked read).
     const keyOf = async (tid: string): Promise<string> => (await human("GET", `/api/threads/${tid}/messages?limit=1`)).thread.key;
-    const eventLine = (key: string) => `Work item ${key}: assigned`;
-    const count = (pl: Plugin, key: string) => pl.notices.filter((n) => n.includes(eventLine(key))).length;
+    const isEvent = (n: string, key: string, what: string) => n.startsWith(`Work item ${key} "`) && n.split("\n")[0]!.includes(`": ${what}`);
+    const count = (pl: Plugin, key: string) => pl.notices.filter((n) => isEvent(n, key, "assigned")).length;
 
     // Scope none (the default, #40): an assignment is NOT pushed to this window -- the server says
     // `for_you` (bridge #323) and the plugin keeps it for the next prompt (delivery-ctl.test.ts: the line).
@@ -437,11 +444,11 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-029 work items against the real A
     expect(await until(() => count(p, k1) > 0, 15_000), `no live thread_event:\n${p.notices.join("\n---\n")}`).toBe(true);
     await Bun.sleep(2000);
     expect(count(p, k1)).toBe(1);
-    const live = p.notices.find((n) => n.includes(eventLine(k1)))!;
+    const live = p.notices.find((n) => isEvent(n, k1, "assigned"))!;
     expect(live).toContain("task · todo"); // the item NOW (work.text)
     // S13: said from this agent's side, the person NAMED by the payload's names — no raw ids.
     const line = live.split("\n")[0]!;
-    expect(line).toContain(`Work item ${k1}: assigned to you — by human `);
+    expect(line).toMatch(/": assigned to you\. By \S/);
     expect(line).not.toContain(t1);
     expect(line).not.toContain(seed.userId);
     expect(line).not.toContain(seed.agentId);
@@ -467,8 +474,28 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-029 work items against the real A
     // Taken AWAY (the person unassigns it — a takeover is unassign, then assign): the agent is
     // told, as previous_assignee, to stop.
     await human("PUT", `/api/threads/${t2}/work`, { assignee: null });
-    const away = `Work item ${k2}: unassigned from you`;
-    expect(await until(() => p.notices.some((n) => n.includes(away)), 15_000), `no reassignment notice:\n${p.notices.join("\n---\n")}`).toBe(true);
-    expect(p.notices.find((n) => n.includes(away))).toContain("STOP working on it");
+    const away = (n: string) => isEvent(n, k2, "unassigned from you");
+    expect(await until(() => p.notices.some(away), 15_000), `no reassignment notice:\n${p.notices.join("\n---\n")}`).toBe(true);
+    expect(p.notices.find(away)).toContain("STOP working on it");
   }, 90_000);
+
+  test("BD-115: an item filed with no first message arrives as work, on the push, on a channel read and on a take", async () => {
+    const before = p.pushed.length;
+    const filed = await human("POST", "/api/messages", { channelId, content: "", title: "Rotate the backup key", kind: "task", fields: { goal: "the old key is refused" }, assignee: seed.agentId });
+    const mine = () => p.pushed.slice(before).filter((n) => n.meta.message_id === filed.id);
+    expect(await until(() => mine().length > 0, 15_000), `not pushed:\n${p.notices.join("\n---\n")}`).toBe(true);
+    const [n] = mine();
+    const key = n!.meta.item!;
+    expect(n!.meta).toMatchObject({ kind: "task", status: "todo", assignee: "you", thread_id: filed.threadId });
+    expect(n!.content).toStartWith(`Work item ${key} "Rotate the backup key", assigned to you.`);
+    expect(n!.content).toContain("the old key is refused");
+    expect(n!.content).toContain('end with add_activity type "result"');
+    expect(n!.content).toEndWith(" wrote no message.");
+
+    const read = JSON.parse((await p.call("read_messages", { channel_id: channelId, mark_read: false })).text);
+    expect(read.messages.find((m: any) => m.id === filed.id)).toMatchObject({ content: "", thread: { key, title: "Rotate the backup key", kind: "task", status: "todo", assignee: "you" } });
+
+    const taken = (await p.call("take", { ref: key })).text;
+    expect(JSON.parse(taken.slice(taken.indexOf("{"))).thread.work.text).toContain("the old key is refused");
+  }, 60_000);
 });

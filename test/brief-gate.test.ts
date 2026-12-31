@@ -16,7 +16,7 @@ const entry = (id: string, threadId = T): Entry =>
     kind: "message",
     id,
     redelivery: false,
-    message: { id, channelId: "c", threadId, content: id, type: "text", createdAt: "2026-12-11T00:00:00Z", agentId: "kai", agentName: "Kai", senderContextId: "s", metadata: "{}", deliveryReasons: ["thread"], addressed: true } as unknown as Inbound,
+    message: { id, channelId: "c", threadId, content: id, type: "text", createdAt: "2026-12-11T00:00:00Z", agentId: "kai", agentName: "Kai", senderContextId: "s", metadata: "{}", deliveryReasons: ["thread"], addressed: true, thread: { key: null, title: "Deploys", titleSource: "explicit", kind: "discussion", status: "open", assignee: null }, work: null } as unknown as Inbound,
   }) as Entry;
 
 describe("briefGate", () => {

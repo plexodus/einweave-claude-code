@@ -13,7 +13,7 @@
  * model can act on it rather than retry blindly.
  */
 
-import { principalLabel } from "./vendor/einweave-agent-sdk/core/index.js";
+import { principalLabel, type EntryThread } from "./vendor/einweave-agent-sdk/core/index.js";
 import { resolveOptionalThreadArg, resolveThreadArg, THREAD_REF_DOC, type ResolveRef } from "./thread-ref";
 import { stripControlChars } from "./control-chars";
 import { queryEchoView, queryRefusalError } from "./query-refusal";
@@ -89,6 +89,25 @@ export function labelOf(p: unknown, self: string | null | undefined): string | n
     { id: typeof o.id === "string" ? o.id : "", handle: isStr(o.handle) ? o.handle : null, name: isStr(o.name) ? o.name : null, kind: o.kind === "human" ? "human" : "agent" },
     self || null
   );
+}
+
+/** Whether a thread is work: any kind but a conversation, one this build does not know included. */
+export const opensWork = (t: Pick<EntryThread, "kind"> | null | undefined): boolean => !!t && !CONVERSATION_KINDS.has(t.kind);
+
+/**
+ * The thread a channel's row opens, as it is now (BD-115): an item filed with no text is its key, title and assignee.
+ * A derived title only repeats the row's own words, so it is left out.
+ */
+export function openedThread(t: EntryThread | null | undefined, self: string | null | undefined): Record<string, unknown> | undefined {
+  if (!t) return undefined;
+  return {
+    ...(t.key === null ? {} : { key: t.key }),
+    ...(t.titleSource === "derived" ? {} : { title: t.title }),
+    kind: t.kind,
+    status: t.status,
+    // The row has no header (goal, fields, what is missing): it says where that is, and is not confirmed (server.ts).
+    ...(opensWork(t) ? { assignee: labelOf(t.assignee, self), more: `read_thread(thread_id: "${t.key}")` } : {}),
+  };
 }
 
 /**
@@ -587,147 +606,4 @@ export async function callWorkTool(name: string, args: Args, deps: WorkDeps, tou
     }
   }
   throw new Error(`unknown work tool: ${name}`);
-}
-
-/**
- * Detail keys whose value is someone's free TEXT: always quoted (JSON), so a reader can tell
- * what a person wrote from what einweave says. Every other string is a label (an enum such as a
- * resolve `reason`, a status, a cause) or an id, printed bare.
- */
-const FREE_TEXT = new Set(["text", "conclusion", "declineReason", "title", "message"]);
-/** Keys the event line already says (or that only the server needs). */
-const SAID = new Set(["from", "to", "regression", "roundCarried"]);
-
-function clip(s: string): string {
-  return s.length > 300 ? `${s.slice(0, 300)}…` : s;
-}
-
-/**
- * The detail keys that hold a PRINCIPAL id, per action — the server's `PRINCIPAL_DETAIL_KEYS`
- * (S13, work/header.ts) plus `kind`'s doers, which the server leaves unnamed on purpose. A value
- * under one of these is always said as a name, never printed: "someone" when `names` lacks it.
- */
-const PRINCIPAL_KEYS: Readonly<Record<string, readonly string[]>> = {
-  assigned: ["to", "from"],
-  unassigned: ["to", "from"],
-  triage: ["assignee"],
-  needs_input: ["to"],
-  input_answered: ["by"],
-  reopen: ["assignee"],
-  review: ["for"],
-  stuck: ["holder"],
-  kind: ["doers", "doersStrict"],
-};
-
-/**
- * How an event line names a principal (S13; the same rule as OpenClaw 2.2.0's): this agent is
- * "you"; anyone else by the payload's `names` (`@handle`, else the name, else "a removed
- * agent/person"); an id `names` lacks is "someone". A raw id is never printed — agents have no
- * roster, so an id tells the model nothing and invites it to guess.
- */
-interface Namer {
-  isSelf(v: unknown): boolean;
-  /** A name the payload (or self) gives this id, else null. */
-  known(v: unknown): string | null;
-  /** A principal said as a name: known, else "someone". */
-  name(v: unknown): string;
-}
-
-function namer(self: string | null, names: Readonly<Record<string, string>> | null | undefined): Namer {
-  const isSelf = (v: unknown) => !!self && v === self;
-  const table = names && typeof names === "object" ? names : {};
-  const known = (v: unknown) => (isSelf(v) ? "you" : typeof v === "string" && Object.hasOwn(table, v) && isStr(table[v]) ? table[v]! : null);
-  return { isSelf, known, name: (v) => known(v) ?? "someone" };
-}
-
-/** A detail, said in one short line: labels bare, free text quoted, objects as JSON, principals named. */
-function detailLine(action: string, detail: Record<string, unknown>, skip: ReadonlySet<string>, n: Namer, threads: Readonly<Record<string, string>>): string {
-  const parts: string[] = [];
-  const principal = new Set(PRINCIPAL_KEYS[action] ?? []);
-  // A principal key is always a name; any other string is renamed only when it IS a known principal,
-  // or said by its item key when it is a thread the payload's `threads` names (PR K: duplicateOf, childId, parentId).
-  const say = (k: string, x: unknown) => (typeof x !== "string" ? x : principal.has(k) ? n.name(x) : (n.known(x) ?? keyOf(threads, x) ?? x));
-  for (const [k, v] of Object.entries(detail)) {
-    if (v === null || v === undefined || skip.has(k)) continue;
-    const free = FREE_TEXT.has(k);
-    const named = free ? v : Array.isArray(v) ? v.map((x) => say(k, x)) : say(k, v);
-    const s = typeof named === "string" && !free ? named : JSON.stringify(named);
-    parts.push(`${k}: ${clip(s)}`);
-  }
-  return parts.join("; ");
-}
-
-/** A thread id's item key from a payload's `threads` map (id → key), or null. */
-function keyOf(threads: Readonly<Record<string, string>>, id: string): string | null {
-  return Object.hasOwn(threads, id) && isStr(threads[id]) ? threads[id]! : null;
-}
-
-/** What the event means to THIS agent, in words — the parts that change what it should do. */
-function headline(action: string, d: Record<string, unknown>, n: Namer): { what: string; skip: Set<string> } {
-  const skip = new Set(SAID);
-  switch (action) {
-    case "assigned":
-      if (n.isSelf(d.to)) return { what: "assigned to you", skip };
-      if (n.isSelf(d.from)) return { what: `reassigned AWAY from you${isStr(d.to) ? ` (now ${n.name(d.to)})` : ""} — it is no longer yours: STOP working on it`, skip };
-      return { what: `assigned${isStr(d.to) ? ` to ${n.name(d.to)}` : ""}`, skip };
-    case "unassigned":
-      if (n.isSelf(d.from)) return { what: "unassigned from you — it is no longer yours: STOP working on it", skip };
-      return { what: `unassigned${isStr(d.from) ? ` (was ${n.name(d.from)})` : ""}`, skip };
-    case "status":
-      if (d.from === "in_review" && typeof d.text === "string") {
-        skip.add("text");
-        return { what: `CHANGES REQUESTED (${String(d.from)} → ${String(d.to)}): ${JSON.stringify(clip(d.text))}`, skip };
-      }
-      return { what: `status ${String(d.from)} → ${String(d.to)}`, skip };
-    case "needs_input": {
-      const to = Array.isArray(d.to) ? d.to : d.to === undefined || d.to === null ? [] : [d.to];
-      return { what: to.length > 0 ? `NEEDS INPUT from ${to.map(n.name).join(", ")}` : "needs input", skip };
-    }
-    case "reopen":
-      return { what: d.regression === true ? "reopened as a REGRESSION (it came back)" : "reopened", skip };
-    case "resolve":
-      skip.add("reason");
-      return { what: `resolved (reason: ${String(d.reason)})`, skip };
-    default:
-      return { what: action, skip };
-  }
-}
-
-/**
- * A `thread_event` entry (RFC-029 §6) as the model reads it: what happened to which item — said
- * from THIS agent's side (`self`: a reassignment away tells it to stop; it is "you") and naming
- * everyone else by the payload's `names` — and the item NOW, the server's rendered header
- * (`work.text`, G11). The same text on a live push and on `read_deliveries` (a resumed session
- * drains the same entry).
- */
-export function renderThreadEventContent(
-  e: {
-    threadId: string;
-    /** PR K: the item's key; null/absent for a thread that never was a work item (or an older server). */
-    key?: string | null;
-    action: string;
-    detail: Record<string, unknown> | null;
-    actorType: string;
-    actorId: string | null;
-    status: string | null;
-    work: { text: string } | null;
-    names?: Record<string, string> | null;
-    /** PR K: thread id → item key, for the threads `detail` names by id. */
-    threads?: Record<string, string> | null;
-  },
-  self: string | null = null
-): string {
-  const n = namer(self, e.names);
-  // Only a NAMED actor is said: a system event, or one whose actor `names` lacks, has no "by"
-  // part at all ("by someone" would invent a person).
-  const actor = e.actorType === "system" || !e.actorId ? null : n.isSelf(e.actorId) ? "you" : n.known(e.actorId);
-  const by = actor === null ? "" : actor === "you" ? " — by you" : ` — by ${e.actorType} ${actor}`;
-  const detail = e.detail && typeof e.detail === "object" ? e.detail : {};
-  const h = headline(e.action, detail, n);
-  const d = detailLine(e.action, detail, h.skip, n, e.threads && typeof e.threads === "object" ? e.threads : {});
-  // The key names the item for people and for every thread parameter; the id only when it has none.
-  const item = isStr(e.key) ? e.key : e.threadId;
-  const head = `Work item ${item}: ${h.what}${by}${e.status ? ` (status ${e.status})` : ""}${d ? ` — ${d}` : ""}`;
-  const tail = `read_thread(thread_id: "${item}") shows it in full.`;
-  return e.work?.text ? `${head}\n${e.work.text}\n${tail}` : `${head}\n${tail}`;
 }

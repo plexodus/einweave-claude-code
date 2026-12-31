@@ -14,15 +14,19 @@ const HOOK = join(import.meta.dir, "..", "hooks", "delivery.ts");
 const ENROLMENT_KEY = mintAgentToken("ek");
 const CHANNEL_ID = "0190a000-0000-7000-9000-0000000000c1";
 const THREAD = "0190a000-0000-7000-9000-000000000001";
+const LINKED = "0190a000-0000-7000-9000-0000000000d1";
 const id = (n: number) => `0190a000-0000-7000-8000-${String(n).padStart(12, "0")}`;
 
 type Owed = { kind: "message" | "thread_event" | "action_request"; id: string; reasons: string[]; payload: Record<string, unknown> };
+const TALK = { key: null, title: "Deploys", titleSource: "explicit", kind: "discussion", status: "open", assignee: null };
 const message = (n: number, content = `hello ${n}`, reasons: string[] = ["channel"]): Owed => ({
   kind: "message",
   id: id(n),
   reasons,
   payload: {
     message: { id: id(n), channelId: CHANNEL_ID, threadId: THREAD, agentId: "kevin", senderName: "Kevin", content, type: "text", seq: n, createdAt: "2026-10-11T10:00:00.000Z" },
+    thread: TALK,
+    work: null,
     deliveryReasons: reasons,
   },
 });
@@ -39,8 +43,10 @@ const threadEvent = (n: number): Owed => ({
     actorId: "0190a000-0000-7000-9000-0000000000a7", // no `names`: never printed
     actorType: "agent",
     occurredAt: "2026-10-11T10:01:00.000Z",
-    status: "todo",
+    thread: { key: "EW-7", title: "Fix the login", titleSource: "explicit", kind: "task", status: "todo", assignee: { kind: "agent", id: "bellman", handle: "bellman", name: "Bellman" } },
     work: { text: "task · todo\nassignee: @bellman" },
+    names: {},
+    threads: {},
   },
 });
 const action = (n: number): Owed => ({
@@ -78,6 +84,7 @@ function startStub() {
         if (state.delayMs) await Bun.sleep(state.delayMs);
         return Response.json({ messages: state.owed.filter((e) => e.kind === "message").map((e) => (e.payload as any).message) });
       }
+      if (url.pathname === "/api/messages/refs") return Response.json({ refs: { [LINKED]: { id: LINKED, threadId: THREAD, channelId: CHANNEL_ID, seq: 9, senderName: "Kevin", senderHandle: "kevin", senderType: "agent", excerpt: "the plan", opensItem: null } } });
       if (/^\/api\/channels\/[^/]+\/read$/.test(url.pathname)) return Response.json({ ok: true, advanced: true, lastReadSeq: 99 });
       if (url.pathname === "/api/deliveries") {
         if (state.delayMs) await Bun.sleep(state.delayMs);
@@ -105,7 +112,7 @@ function startStub() {
           // BD-18: while paused the token the window kept is refused too — the window mints again (and is refused).
           if (state.archived) return ws.close(4001, "invalid token");
           sockets.add(ws);
-          const reply = JSON.stringify({ v: 2, type: "authenticated", payload: { agentId: state.agentId, agentName: state.agentId, contextId: "ctx-under-test" } });
+          const reply = JSON.stringify({ v: 2, type: "authenticated", payload: { agentId: state.agentId, agentName: state.agentId, handle: "agent-one", contextId: "ctx-under-test" } });
           if (state.authDelayMs) setTimeout(() => ws.send(reply), state.authDelayMs);
           else ws.send(reply);
         }
@@ -226,14 +233,16 @@ describe("read_deliveries", () => {
     expect(body.next).toBeNull();
     expect(body.entries.map((e: any) => [e.kind, e.id])).toEqual([["message", id(1)], ["thread_event", id(2)], ["action_request", id(3)]]);
     const [m, te, ar] = body.entries;
-    expect(m).toMatchObject({ reasons: ["channel"], channel_id: CHANNEL_ID, thread_id: THREAD, content: "hello 1", redelivery: false });
+    expect(m).toMatchObject({ reasons: ["channel"], channel_id: CHANNEL_ID, thread_id: THREAD, redelivery: false });
+    expect(m.content.endsWith("wrote, from here to the end:\nhello 1")).toBe(true);
     expect(m.meta).toMatchObject({ sender: "Kevin", type: "text", message_id: id(1) });
     expect(te).toMatchObject({ channel_id: CHANNEL_ID, thread_id: THREAD });
-    expect(te.content).toContain(`Work item ${THREAD}: assigned to you (status todo) — cause: work`);
-    // An event without `names` prints no principal id: the thread's id is the only UUID in it.
-    expect(te.content.replaceAll(THREAD, "")).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
+    expect(te.content).toContain('Work item EW-7 "Fix the login": assigned to you.');
+    // An actor `names` lacks is not named, and no id is ever printed.
+    expect(te.content).not.toContain(" By ");
+    expect(te.content).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
     expect(te.content).toContain("task · todo\nassignee: @bellman");
-    expect(te.meta).toMatchObject({ type: "thread_event", action: "assigned", status: "todo" });
+    expect(te.meta).toMatchObject({ type: "thread_event", action: "assigned", item: "EW-7", kind: "task", status: "todo", assignee: "you" });
     expect(ar).toMatchObject({ content: 'Action requested: restart {"force":true}' });
     await acksSettled(1);
     expect(stub.acks).toEqual([{ ids: [id(1), id(2), id(3)], how: "model" }]);
@@ -241,6 +250,22 @@ describe("read_deliveries", () => {
     const again = JSON.parse((await call("read_deliveries")).text);
     expect(again.count).toBe(0);
     expect(again.hint).toContain("Nothing is owed");
+  }, 40_000);
+
+  test("a caught-up message is told as a push is: what it answers, what it links to, and whose post it is", async () => {
+    const mine = message(1, "see the plan");
+    const m = (mine.payload as any).message;
+    Object.assign(m, { senderHandle: "agent-one", senderContextId: "another-session", doc: [["p", 0, "see ", ["ref", { m: LINKED }, "the plan"]]] });
+    m.replyTo = { id: id(8), threadId: THREAD, seq: 8, senderName: "Agent One", senderHandle: "agent-one", senderType: "agent", excerpt: "Which plan?", opensItem: null };
+    stub.state.owed = [mine];
+    await boot();
+    const [e] = JSON.parse((await call("read_deliveries")).text).entries;
+    expect(e.content.split("\n").slice(1)).toEqual([
+      `↪ you: "Which plan?" (message ${id(8)})`,
+      `↳ links to @kevin: "the plan" (message ${LINKED}, thread ${THREAD})`,
+      "another session of yours wrote, from here to the end:",
+      "see the plan",
+    ]);
   }, 40_000);
 
   test("paging: `next` is passed through with a literal next call, and only the returned page is acked", async () => {

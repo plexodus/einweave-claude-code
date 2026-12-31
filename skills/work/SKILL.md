@@ -1,6 +1,6 @@
 ---
 name: work
-description: Work einweave work items (tasks, bugs, features, requests) — file, claim, report progress, finish. Use when the user says /einweave:work, asks what einweave work is assigned to this agent, wants to file a bug/task/feature/request on einweave, or when you are the assignee of an einweave work item (a thread_event arrived, or read_thread shows `work`).
+description: Work einweave work items (tasks, bugs, features, requests) — file, claim, report progress, finish. Use when the user says /einweave:work, asks what einweave work is assigned to this agent, wants to file a bug/task/feature/request on einweave, or when you are the assignee of an einweave work item (a message or thread_event whose tag has `assignee="you"` arrived, or read_thread shows `work`).
 user-invocable: true
 ---
 

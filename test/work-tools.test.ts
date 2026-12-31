@@ -8,7 +8,7 @@ import { test, expect, describe } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { queryEchoView } from "../query-refusal";
-import { callWorkTool, labelOf, describeRefusal, renderThreadEventContent, WORK_TOOLS, type WorkDeps } from "../work-tools";
+import { callWorkTool, labelOf, describeRefusal, WORK_TOOLS, type WorkDeps } from "../work-tools";
 
 type Sent = { method: string; path: string; body?: unknown };
 
@@ -361,88 +361,6 @@ describe("the work skill's rules", () => {
   });
 });
 
-describe("an inbound thread_event, said from this agent's side", () => {
-  const ME = "agent-me";
-  const ev = (action: string, detail: Record<string, unknown>, status: string | null = "todo") =>
-    renderThreadEventContent({ threadId: T, action, detail, actorType: "human", actorId: "u1", status, work: { text: "task · todo" }, names: { u1: "@jorgen", "agent-other": "@other" } }, ME);
-
-  test("assigned to me / reassigned AWAY from me (stop) / unassigned from me (stop)", () => {
-    expect(ev("assigned", { from: null, to: ME, cause: "work" })).toContain(`Work item ${T}: assigned to you — by human @jorgen`);
-    const away = ev("assigned", { from: ME, to: "agent-other", cause: "work" });
-    expect(away).toContain("reassigned AWAY from you (now @other)");
-    expect(away).toContain("STOP working on it");
-    expect(ev("unassigned", { from: ME, to: null, cause: "work" })).toContain("unassigned from you — it is no longer yours: STOP working on it");
-    // Someone else's reassignment is not an order to this agent.
-    expect(ev("assigned", { from: "x", to: "y" })).not.toContain("STOP");
-  });
-
-  test("changes requested (in_review → back, with text) quotes the text", () => {
-    const t = ev("status", { from: "in_review", to: "in_progress", text: "add a test" }, "in_progress");
-    expect(t).toContain('CHANGES REQUESTED (in_review → in_progress): "add a test"');
-  });
-
-  test("a regression is a reopen {regression: true}", () => {
-    expect(ev("reopen", { roundCarried: false, regression: true, text: "broke again" })).toContain('reopened as a REGRESSION (it came back) — by human @jorgen (status todo) — text: "broke again"');
-  });
-
-  test("principals are NAMED from the payload's names (S13); this agent is \"you\"; an unnamed principal is \"someone\"", () => {
-    const names = { u1: "@jorgen", k1: "@kai", h1: "a removed agent" };
-    const say = (action: string, detail: Record<string, unknown>, actorId: string | null = "u1") =>
-      renderThreadEventContent({ threadId: T, action, detail, actorType: "human", actorId, status: "todo", work: null, names }, ME);
-    expect(say("assigned", { from: null, to: ME })).toContain("assigned to you — by human @jorgen");
-    expect(say("assigned", { from: ME, to: "k1" })).toContain("reassigned AWAY from you (now @kai)");
-    expect(say("assigned", { from: null, to: "k1" })).toContain("assigned to @kai — by human @jorgen");
-    expect(say("unassigned", { from: "k1", to: null })).toContain("unassigned (was @kai)");
-    expect(say("needs_input", { to: [ME, "k1"], text: "which db?" })).toContain('NEEDS INPUT from you, @kai — by human @jorgen (status todo) — text: "which db?"');
-    expect(say("stuck", { holder: "h1", session: "s1" }, null)).toContain("stuck (status todo) — holder: a removed agent; session: s1");
-    expect(say("input_answered", { by: "u1" })).toContain("by: @jorgen");
-    expect(say("reopen", { assignee: ME })).toContain("assignee: you");
-    expect(say("progress", { text: "k1" }, ME)).toContain('by you (status todo) — text: "k1"'); // free text is never renamed
-    // Not in names: a principal is "someone"; an unnamed actor gets no "by" part (never invent a person).
-    expect(say("assigned", { from: null, to: "zz" }, "yy")).toContain(`Work item ${T}: assigned to someone (status todo)`);
-    expect(say("assigned", { from: null, to: "zz" }, "yy")).not.toContain(" by ");
-    expect(say("unassigned", { from: "zz", to: null })).toContain("unassigned (was someone)");
-    expect(say("needs_input", { to: ["zz"] })).toContain("NEEDS INPUT from someone");
-    expect(say("stuck", { holder: "zz" }, null)).toContain("holder: someone");
-  });
-
-  test("an event with NO names prints no principal id anywhere (actor, assignee, detail)", () => {
-    const U = (n: number) => `0199aaaa-0000-7000-8000-${String(n).padStart(12, "0")}`;
-    const cases: [string, Record<string, unknown>][] = [
-      ["assigned", { from: U(1), to: U(2), cause: "work" }],
-      ["unassigned", { from: U(1), to: null }],
-      ["needs_input", { to: [U(3), U(4)], text: "?" }],
-      ["input_answered", { by: U(5) }],
-      ["reopen", { assignee: U(6) }],
-      ["stuck", { holder: U(7), session: "s" }],
-      ["triage", { assignee: U(8) }],
-      ["kind", { from: "task", to: "bug", doers: [U(9)] }],
-    ];
-    for (const [action, detail] of cases) {
-      const t = renderThreadEventContent({ threadId: T, action, detail, actorType: "agent", actorId: U(10), status: "todo", work: null }, "self-id");
-      expect(t.replaceAll(T, ""), action).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
-      expect(t, action).not.toContain(" by ");
-    }
-    // A system event has no actor to name.
-    expect(renderThreadEventContent({ threadId: T, action: "stuck", detail: {}, actorType: "system", actorId: null, status: "todo", work: null }, null)).not.toContain(" by ");
-  });
-
-  test("with no self yet (not authenticated), nothing is \"you\" — a null from is not this agent", () => {
-    const t = renderThreadEventContent({ threadId: T, action: "assigned", detail: { from: null, to: "k1" }, actorType: "human", actorId: "u1", status: "todo", work: null, names: { k1: "@kai" } }, null);
-    expect(t).toContain("assigned to @kai");
-    expect(t).not.toContain("AWAY");
-    expect(t).not.toContain("STOP");
-  });
-
-  test("resolve: the reason is a label (bare), free text is quoted", () => {
-    const t = ev("resolve", { reason: "not_planned", triage: "decline", declineReason: "out of scope", conclusion: null }, "resolved");
-    expect(t).toContain("resolved (reason: not_planned)");
-    expect(t).toContain('declineReason: "out of scope"');
-    expect(t).not.toContain('"not_planned"');
-    expect(ev("result", { text: "shipped it" })).toContain('text: "shipped it"');
-  });
-});
-
 describe("PR K: work item keys", () => {
   test("every thread param takes a key: the route and body carry the id it names", async () => {
     const f = fake(() => ({ status: 200, body: { threadId: KEYED(7), key: "EW-7", status: "todo", items: [] } }));
@@ -497,17 +415,5 @@ describe("PR K: work item keys", () => {
     expect("key" in created.similar[1]).toBe(false);
     const listed = JSON.parse(await callWorkTool("list_items", {}, f.deps));
     expect(listed.items[0].key).toBe("EW-3");
-  });
-
-  test("event line: the item by its key (head and read_thread hint), threads in the detail by theirs; the id when it has no key", () => {
-    const base = { threadId: T, action: "resolve", actorType: "system", actorId: null, status: "done", work: null };
-    const keyed = renderThreadEventContent({ ...base, key: "EW-3", detail: { reason: "duplicate", duplicateOf: KEYED(1) }, threads: { [KEYED(1)]: "EW-1" } }, null);
-    expect(keyed).toContain("Work item EW-3: resolved (reason: duplicate)");
-    expect(keyed).toContain("duplicateOf: EW-1");
-    expect(keyed).toContain('read_thread(thread_id: "EW-3")');
-    expect(keyed).not.toContain(T);
-    const bare = renderThreadEventContent({ ...base, key: null, detail: { reason: "duplicate", duplicateOf: KEYED(1) } }, null);
-    expect(bare).toContain(`Work item ${T}:`);
-    expect(bare).toContain(`duplicateOf: ${KEYED(1)}`);
   });
 });

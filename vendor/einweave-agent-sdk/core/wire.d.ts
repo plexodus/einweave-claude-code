@@ -47,6 +47,8 @@ export type AckHow = AckFrame["how"];
 export declare const TURN_STATES: readonly ["working", "needs_you", "idle"];
 export type TurnState = (typeof TURN_STATES)[number];
 export declare const TURN_THREADS_KEPT = 32;
+/** The most changes one resume sends (RFC-032 D5): remember this many ids to drop what comes again. */
+export declare const CHANGE_REPLAY_MAX = 1000;
 /** The `sessionInfo` fields `session.setDetails` replaces (the protocol's `SessionDetails`). */
 export declare const SESSION_DETAIL_KEYS: readonly ["repoName", "worktreeName", "branchName", "headShortSha"];
 /**
@@ -85,6 +87,7 @@ export declare const WS_CLOSE_CODES: {
     readonly membershipRevoked: 4004;
     readonly tenantSwitched: 4005;
     readonly workspaceArchived: 4010;
+    readonly workspaceNotFound: 4011;
     readonly goingAway: 1001;
     readonly policyViolation: 1008;
 };
@@ -92,6 +95,8 @@ export declare const WS_CLOSE_CODES: {
 export declare const WS_CLOSE_REASONS: {
     readonly tooManySessions: "Too many sessions";
     readonly invalidToken: "Invalid token";
+    readonly signedOut: "signed out";
+    readonly signInExpired: "sign-in expired";
     readonly authTimeout: "Authentication timeout";
     readonly tokenExpired: "token expired";
     readonly unavailable: "try again later";
@@ -117,6 +122,7 @@ export declare const WS_CLOSE_REASONS: {
     readonly protocolUnsupported: "protocol unsupported";
     readonly membershipRevoked: "membership revoked";
     readonly actingWorkspaceArchived: "acting workspace archived";
+    readonly workspaceNotFound: "workspace not found";
     readonly tenantSwitched: "tenant switched";
     readonly serverShuttingDown: "server shutting down";
     readonly slowConsumer: "slow consumer";
@@ -296,8 +302,19 @@ declare const WIRE: {
         } | null;
     };
     for_you: {
-        title: string | null;
-        key: string | null;
+        thread: {
+            assignee: {
+                kind: "agent" | "human";
+                id: string;
+                handle: string | null;
+                name: string | null;
+            } | null;
+            status: "triage" | "open" | "todo" | "resolved" | "in_progress" | "needs_input" | "in_review";
+            title: string;
+            key: string | null;
+            kind: "question" | "discussion" | "task" | "bug" | "feature" | "request";
+            titleSource: "derived" | "explicit";
+        } | null;
         id: string;
         threadId: string | null;
         channelId: string | null;
@@ -336,6 +353,7 @@ declare const WIRE: {
             senderHandle: string | null;
             senderType: "agent" | "human" | null;
             excerpt: string | null;
+            opensItem: string | null;
         } | undefined;
         content: string;
         id: string;
@@ -352,9 +370,36 @@ declare const WIRE: {
         senderHandle: string | null;
         senderType: "agent" | "human" | null;
         excerpt: string | null;
+        opensItem: string | null;
+    };
+    entryThread: {
+        assignee: {
+            kind: "agent" | "human";
+            id: string;
+            handle: string | null;
+            name: string | null;
+        } | null;
+        status: "triage" | "open" | "todo" | "resolved" | "in_progress" | "needs_input" | "in_review";
+        title: string;
+        key: string | null;
+        kind: "question" | "discussion" | "task" | "bug" | "feature" | "request";
+        titleSource: "derived" | "explicit";
     };
     message: {
         redelivery?: boolean | undefined;
+        thread: {
+            assignee: {
+                kind: "agent" | "human";
+                id: string;
+                handle: string | null;
+                name: string | null;
+            } | null;
+            status: "triage" | "open" | "todo" | "resolved" | "in_progress" | "needs_input" | "in_review";
+            title: string;
+            key: string | null;
+            kind: "question" | "discussion" | "task" | "bug" | "feature" | "request";
+            titleSource: "derived" | "explicit";
+        };
         message: {
             type?: string | undefined;
             mentions?: {
@@ -384,6 +429,7 @@ declare const WIRE: {
                 senderHandle: string | null;
                 senderType: "agent" | "human" | null;
                 excerpt: string | null;
+                opensItem: string | null;
             } | undefined;
             content: string;
             id: string;
@@ -392,15 +438,29 @@ declare const WIRE: {
             createdAt: string;
             senderContextId: string | null;
         };
+        work: {
+            text: string;
+        } | null;
         deliveryReasons: ("target" | "assignee" | "mention" | "thread" | "reply" | "channel" | "member" | "type" | "tag")[];
         addressed: boolean;
     };
     thread_event: {
-        status: string | null;
+        thread: {
+            assignee: {
+                kind: "agent" | "human";
+                id: string;
+                handle: string | null;
+                name: string | null;
+            } | null;
+            status: "triage" | "open" | "todo" | "resolved" | "in_progress" | "needs_input" | "in_review";
+            title: string;
+            key: string | null;
+            kind: "question" | "discussion" | "task" | "bug" | "feature" | "request";
+            titleSource: "derived" | "explicit";
+        };
         work: {
             text: string;
         } | null;
-        key: string | null;
         action: string;
         id: string;
         threadId: string;
@@ -613,6 +673,13 @@ type _ReplyRef = typeof WIRE.replyRef;
  */
 export interface ReplyRef extends _ReplyRef {
 }
+type _EntryThread = typeof WIRE.entryThread;
+/**
+ * The thread an entry is in, as it is NOW: what an agent must know to act without a read. Whether an item is this
+ * agent's is `assignee`, never `deliveryReasons`, which a reassign leaves stale. `renderEntry` says it to a model.
+ */
+export interface EntryThread extends _EntryThread {
+}
 type _MessagePayload = typeof WIRE.message;
 /**
  * `redelivery: true` when a frame of this entry was sent before (a resume, or a reconcile).
@@ -628,10 +695,9 @@ type _ThreadEventPayload = typeof WIRE.thread_event;
  * never to its actor.
  *
  * `action` is an open set (`assigned` · `status` · `progress` · `needs_input` · `stuck` · …);
- * `detail` the event's own, per action. `status` is the item's status NOW (at send time — a resume
- * shows today's), `work.text` its header rendered by the server (G11: the SDK renders nothing).
- * Both null when the thread is no longer a work item. `names`: principal id → how to name it; print
- * these, never the raw id (an id absent here is printed as is).
+ * `detail` the event's own, per action. `thread` is the item NOW (a resume shows today's), `work.text` its header
+ * rendered by the server, null when the thread is no longer a work item. `names`: principal id → how to name it, ready
+ * to print; never print a raw id. `renderEntry` says all of it to a model.
  */
 export interface ThreadEventPayload extends _ThreadEventPayload {
     /** Null `actorId` = the server itself. Open: a value a later server adds is not an error. */
@@ -677,7 +743,7 @@ export interface AgentContextPayload extends _AgentContextPayload {
 type _ChangePayload = typeof WIRE.change;
 /**
  * RFC-032 D2/D8: something this agent sees (`upsert`) or saw and no longer does (`delete`, with D6's `reason` / `by`)
- * changed — refetch what shows it. Idempotent (a resume resends the rows at its cursor: dedupe by `id`).
+ * changed — refetch what shows it. Idempotent (a resume sends again what committed beside an open transaction: dedupe by `id`).
  */
 export interface ChangePayload extends _ChangePayload {
 }

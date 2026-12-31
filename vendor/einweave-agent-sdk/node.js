@@ -1,13 +1,13 @@
 import {
-  KNOWN_FORMAT,
-  classifyVersioned,
-  deadline,
-  decideLock,
-  isJoinState,
-  isP256PrivateJwk,
-  joinStateSeq,
-  randomB64url
-} from "./index-za9n3619.js";
+  decideLock2,
+  KNOWN_FORMAT2,
+  classifyVersioned2,
+  randomB64url,
+  isP256PrivateJwk2,
+  deadline2,
+  isJoinState2,
+  joinStateSeq2
+} from "./index-mkqhz2zd.js";
 
 // src/node/store.ts
 import { mkdirSync as mkdirSync3, readFileSync as readFileSync3, readdirSync as readdirSync2, statSync as statSync2, unlinkSync as unlinkSync2 } from "node:fs";
@@ -15,7 +15,7 @@ import { join as join2 } from "node:path";
 
 // src/node/format-guard.ts
 import { readFileSync } from "node:fs";
-function readVersioned(path, knownMax = KNOWN_FORMAT) {
+function readVersioned(path, knownMax = KNOWN_FORMAT2) {
   let raw;
   try {
     raw = readFileSync(path, "utf8");
@@ -28,7 +28,7 @@ function readVersioned(path, knownMax = KNOWN_FORMAT) {
   } catch {
     return { kind: "absent" };
   }
-  return classifyVersioned(parsed, knownMax);
+  return classifyVersioned2(parsed, knownMax);
 }
 
 // src/node/fs-atomic.ts
@@ -258,7 +258,7 @@ async function withInstallationLock(profileDir, fn, o = {}) {
       throw new Error(`einweave: installation lock ${lockDir} held for over ${waitMs / 1000}s`);
     await sleep(RETRY_MS);
   }
-  const hold = deadline(holdMs);
+  const hold = deadline2(holdMs);
   try {
     return await fn({ signal: hold.signal });
   } finally {
@@ -284,14 +284,14 @@ function readText(path) {
   }
 }
 function readInstallation(dir) {
-  const v = readVersioned(installationFile(dir), KNOWN_FORMAT);
+  const v = readVersioned(installationFile(dir), KNOWN_FORMAT2);
   if (v.kind !== "ok")
     return null;
   const c = v.data;
   return typeof c.apiUrl === "string" && typeof c.installationId === "string" && typeof c.jkt === "string" ? c : null;
 }
 function isNewerInstallation(dir) {
-  return readVersioned(installationFile(dir), KNOWN_FORMAT).kind === "newer";
+  return readVersioned(installationFile(dir), KNOWN_FORMAT2).kind === "newer";
 }
 function readKey(dir) {
   const raw = readText(keyFile(dir));
@@ -303,11 +303,11 @@ function readKey(dir) {
   } catch {
     return null;
   }
-  return isP256PrivateJwk(j) ? { kty: "EC", crv: "P-256", x: j.x, y: j.y, d: j.d } : null;
+  return isP256PrivateJwk2(j) ? { kty: "EC", crv: "P-256", x: j.x, y: j.y, d: j.d } : null;
 }
 function readState(dir) {
   const t = readText(stateFile(dir))?.trim() ?? null;
-  return t !== null && isJoinState(t) ? t : null;
+  return t !== null && isJoinState2(t) ? t : null;
 }
 function fileStore(dir) {
   return {
@@ -322,7 +322,7 @@ function fileStore(dir) {
       return { installation, privateJwk, joinState };
     },
     async write(record) {
-      if (!isJoinState(record.joinState))
+      if (!isJoinState2(record.joinState))
         throw new Error("refusing to write a malformed join state");
       if (isNewerInstallation(dir))
         throw new Error("refusing to write over a newer installation (RFC-017 D8)");
@@ -333,7 +333,7 @@ function fileStore(dir) {
 `, { durable: true });
       const inst = record.installation;
       const out = {
-        format: KNOWN_FORMAT,
+        format: KNOWN_FORMAT2,
         apiUrl: inst.apiUrl,
         installationId: inst.installationId,
         ...inst.installationName !== undefined ? { installationName: inst.installationName } : {},
@@ -346,11 +346,11 @@ function fileStore(dir) {
 `, { durable: true });
     },
     async writeJoinState(joinState) {
-      const next = joinStateSeq(joinState);
-      if (!isJoinState(joinState) || next === null)
+      const next = joinStateSeq2(joinState);
+      if (!isJoinState2(joinState) || next === null)
         throw new Error("refusing to write a malformed join state");
       const cur = readState(dir);
-      const curSeq = cur === null ? null : joinStateSeq(cur);
+      const curSeq = cur === null ? null : joinStateSeq2(cur);
       if (curSeq !== null && curSeq > next)
         return false;
       writeAtomic(stateFile(dir), joinState + `
@@ -680,7 +680,7 @@ function sessionLock(opts) {
             loseIt();
             return "lost";
           }
-          const decision = decideLock({ version: rec.version }, { version: opts.version }, acquireOpts);
+          const decision = decideLock2({ version: rec.version }, { version: opts.version }, acquireOpts);
           if (decision === "standby") {
             stopRenewal();
             held = false;
@@ -706,7 +706,7 @@ function sessionLock(opts) {
       return "acquire";
     }
   }
-  function release2() {
+  function release() {
     stopRenewal();
     if (!held)
       return;
@@ -719,7 +719,7 @@ function sessionLock(opts) {
   }
   return {
     acquire,
-    release: release2,
+    release,
     async holder() {
       return readLockRecord();
     },

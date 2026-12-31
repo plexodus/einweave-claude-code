@@ -12,7 +12,7 @@
  * ("callers MUST call clear() … skipping it leaks both") rather than the
  * plugin's caller-specific workaround.
  */
-import { type AgentSessions, type ChannelThreadList, type HoldRequest, type HoldResult, type ThreadBrief, type ThreadRead, type ThreadReadMark, type DeliveryReason, type DeliveriesResponse, type Doc, type MessageType, type QueryRefusal, type ReplyRef, type Scope, type WorkspaceLinks, type WorkspaceSpace } from "../core";
+import { type AgentSessions, type ChannelThreadList, type HoldRequest, type HoldResult, type ThreadBrief, type ThreadRead, type ThreadReadMark, type DeliveryReason, type DeliveriesResponse, type Doc, type EntryThread, type MessageType, type QueryRefusal, type ReplyRef, type Scope, type WorkspaceLinks, type WorkspaceSpace } from "../core";
 import type { Runtime } from "./ports";
 import type { AgentClient } from "./client";
 export declare class ApiRequestError extends Error {
@@ -28,7 +28,7 @@ interface RequestOpts {
     signal?: AbortSignal;
 }
 /** Exported for the test only: no public call takes a `signal` yet, so the abort is driven here. */
-export declare function request(rt: Runtime, client: AgentClient, method: string, path: string, opts: RequestOpts, retried?: boolean, busyRetried?: boolean): Promise<unknown>;
+export declare function request(rt: Runtime, client: AgentClient, method: string, path: string, opts: RequestOpts, retried?: boolean, resent?: boolean): Promise<unknown>;
 export interface ChannelSummary {
     id: string;
     /** RFC-043 D16: the FULL name — `Space/channel`, bare for a space's home or a channel in the default space. */
@@ -126,7 +126,7 @@ export interface SearchChannelRef {
     name: string;
     archived: boolean;
 }
-/** One page. `next` is an opaque cursor (null = last page); `total.capped` = "1000+". */
+/** One page. `next` is an opaque cursor (null = last page); `total.capped`: there may be more, so show "`count`+" (any count, not only 1000). */
 export interface SearchResponse<T> {
     query: SearchQueryEcho;
     results: T[];
@@ -289,6 +289,8 @@ export interface MessageEnvelope {
     docV?: number;
     /** RFC-035 D3: the message this one answers (same channel, any thread); absent on a non-reply. */
     replyTo?: ReplyRef;
+    /** The thread it opens, as it is now (a channel read, BD-115): what an item filed with no text is. Absent on a thread read. */
+    thread?: EntryThread | null;
     /** RFC-035 D7 (thread reads): replies to THIS message in other threads (`messages.repliesElsewhere`). */
     repliedElsewhere?: number;
     [k: string]: unknown;

@@ -11,7 +11,7 @@
  * An entry is confirmed (`ack model`) only by the adapter's host — `Session.pending.confirm`
  * from a host receipt, or `Session.ack` from a read tool that returned it. Never on push.
  */
-import type { ActionRequestPayload, DeliveryReason, ThreadEventPayload, WireMessage } from "../core";
+import type { ActionRequestPayload, DeliveryReason, EntryThread, ThreadEventPayload, WireMessage } from "../core";
 /**
  * One inbound message, with the reason(s) THIS session was sent it for. `addressed`: the server picked
  * this session's agent specifically (RFC-035 §5: the server's verdict, never re-derived from `deliveryReasons`
@@ -20,6 +20,12 @@ import type { ActionRequestPayload, DeliveryReason, ThreadEventPayload, WireMess
 export type Inbound = WireMessage & {
     deliveryReasons: DeliveryReason[];
     addressed: boolean;
+    /** The thread it is in, as it is now (BD-115). */
+    thread: EntryThread;
+    /** The work item's header, on the message that opens one. */
+    work: {
+        text: string;
+    } | null;
 };
 /** What a host is handed. `redelivery`: a frame of it was sent before (resume, reconcile). */
 export type Entry = {

@@ -157,6 +157,10 @@ export function renderBrief(b: ThreadBrief, o: BriefViewOptions): BriefView {
         status: b.thread.status,
         ...(o.channelName ? { channel: `#${o.channelName}` } : {}),
         reply_count: b.thread.replyCount,
+        // BD-115: a work item's header, as the server rendered (and, for size, cut) it for this reader.
+        ...(b.work
+          ? { work: { text: b.work.text, ...(b.work.excerpt ? { excerpt: `…${b.work.excerpt.shown}/${b.work.excerpt.total} chars — read_thread(thread_id: "${threadId}") for all of it` } : {}) } }
+          : {}),
       },
       ...(arrival ? { arrival } : {}),
       ...(b.root ? { root: rowOf(b.root) } : {}),

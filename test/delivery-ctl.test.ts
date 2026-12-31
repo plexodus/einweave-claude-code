@@ -160,7 +160,7 @@ describe("control socket ⇄ hook", () => {
     const box = forYouBox();
     const t = setup({ promptNote: () => box.take() });
     await t.start();
-    box.add({ entry: "thread_event", id: "e1", threadId: THREAD, channelId: null, why: "assigned", title: "Renew the TLS wildcard" });
+    box.add({ entry: "thread_event", id: "e1", threadId: THREAD, channelId: null, why: "assigned", thread: { key: null, title: "Renew the TLS wildcard", titleSource: "explicit", kind: "task", status: "todo", assignee: null } });
     const line = 'einweave: 1 new for you — assigned "Renew the TLS wildcard". This window\'s scope did not take it; /einweave:take picks it up.';
     expect(await t.hook("prompt", "hi")).toBe(line);
     // The person sees it too: it names a command for them to run.
@@ -175,7 +175,7 @@ describe("control socket ⇄ hook", () => {
     await t.start();
     t.push(A);
     t.at(5000);
-    box.add({ entry: "message", id: "m2", threadId: THREAD, channelId: null, why: "mention", title: "Deploy plan" });
+    box.add({ entry: "message", id: "m2", threadId: THREAD, channelId: null, why: "mention", thread: { key: null, title: "Deploy plan", titleSource: "explicit", kind: "discussion", status: "open", assignee: null } });
     const both = await t.hook("prompt", "what is new?");
     expect(both).toContain(`(id ${A}, thread ${THREAD})`);
     const line = 'einweave: 1 new for you — mentioned you in "Deploy plan". This window\'s scope did not take it; /einweave:take picks it up.';

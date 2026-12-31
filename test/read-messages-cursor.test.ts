@@ -330,6 +330,19 @@ describe("read_messages resumes exactly, or says why it cannot", () => {
     expect(stub.marks).toHaveLength(0); // read position untouched: a peek is still a delivery
   });
 
+  test("BD-115: an item's row names it and where the rest is, and leaves it owed: the row has no goal or fields", async () => {
+    const rows = channelOf(3);
+    const item = { key: "EW-7", title: "Fix the login", titleSource: "explicit", kind: "task", status: "todo", assignee: null };
+    Object.assign(rows[1]!, { content: "", thread: item });
+    Object.assign(rows[2]!, { thread: { ...item, key: null, kind: "question", status: "open" } });
+    stub.setChannel(rows);
+    const { messages } = await read({ since_seq: 0 });
+    expect(messages[1].thread).toEqual({ key: "EW-7", title: "Fix the login", kind: "task", status: "todo", assignee: null, more: 'read_thread(thread_id: "EW-7")' });
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline && stub.acks.length === 0) await Bun.sleep(25);
+    expect(stub.acks).toEqual([{ ids: [rows[0]!.id, rows[2]!.id] as string[], how: "model" }]);
+  });
+
   test("since_seq: 0 is a real cursor, and reads from the beginning", async () => {
     // `!!0` is false, and treating 0 as absent would read the TAIL instead of
     // the start — the same class of bug as the server's own `!== undefined`.

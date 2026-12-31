@@ -31,10 +31,16 @@ var CONNECTION_KINDS = ["gateway", "session", "observer"];
 var TURN_STATES = ["working", "needs_you", "idle"];
 var TURN_THREADS_KEPT = 32;
 var ENTRY_KINDS = ["message", "action_request", "thread_event"];
+var CHANGE_REPLAY_MAX = 1000;
 var SESSION_DETAIL_KEYS = ["repoName", "worktreeName", "branchName", "headShortSha"];
 var CLIENT_CAPABILITIES = ["session_title", "checkout_title"];
 var TITLE_SOURCES = ["hook", "transcript_custom", "transcript_ai"];
 var AGENT_SERVER_CAPABILITIES = ["session_names"];
+var RESEND_SAFE_REFUSALS = ["parser_busy", "not_stored"];
+var isResendSafe = (body) => {
+  const o = body;
+  return typeof o === "object" && o !== null && RESEND_SAFE_REFUSALS.includes(o.code ?? o.error);
+};
 
 // ../protocol/src/v2/close.ts
 var CLOSE_CODES = {
@@ -48,12 +54,15 @@ var CLOSE_CODES = {
   membershipRevoked: 4004,
   tenantSwitched: 4005,
   workspaceArchived: 4010,
+  workspaceNotFound: 4011,
   goingAway: 1001,
   policyViolation: 1008
 };
 var CLOSE_REASONS = {
   tooManySessions: "Too many sessions",
   invalidToken: "Invalid token",
+  signedOut: "signed out",
+  signInExpired: "sign-in expired",
   authTimeout: "Authentication timeout",
   tokenExpired: "token expired",
   unavailable: "try again later",
@@ -79,6 +88,7 @@ var CLOSE_REASONS = {
   protocolUnsupported: "protocol unsupported",
   membershipRevoked: "membership revoked",
   actingWorkspaceArchived: "acting workspace archived",
+  workspaceNotFound: "workspace not found",
   tenantSwitched: "tenant switched",
   serverShuttingDown: "server shutting down",
   slowConsumer: "slow consumer",
@@ -87,6 +97,8 @@ var CLOSE_REASONS = {
 var CLOSE_CODE_OF = {
   tooManySessions: CLOSE_CODES.tooManySessions,
   invalidToken: CLOSE_CODES.invalidToken,
+  signedOut: CLOSE_CODES.invalidToken,
+  signInExpired: CLOSE_CODES.invalidToken,
   authTimeout: CLOSE_CODES.authTimeout,
   tokenExpired: CLOSE_CODES.tokenExpired,
   unavailable: CLOSE_CODES.unavailable,
@@ -112,6 +124,7 @@ var CLOSE_CODE_OF = {
   protocolUnsupported: CLOSE_CODES.policy,
   membershipRevoked: CLOSE_CODES.membershipRevoked,
   actingWorkspaceArchived: CLOSE_CODES.workspaceArchived,
+  workspaceNotFound: CLOSE_CODES.workspaceNotFound,
   tenantSwitched: CLOSE_CODES.tenantSwitched,
   serverShuttingDown: CLOSE_CODES.goingAway,
   slowConsumer: CLOSE_CODES.policyViolation,
@@ -132,6 +145,7 @@ var CONTROL_FRAME_TYPES2 = CONTROL_FRAME_TYPES;
 var CONNECTION_KINDS2 = CONNECTION_KINDS;
 var TURN_STATES2 = TURN_STATES;
 var TURN_THREADS_KEPT2 = TURN_THREADS_KEPT;
+var CHANGE_REPLAY_MAX2 = CHANGE_REPLAY_MAX;
 var SESSION_DETAIL_KEYS2 = SESSION_DETAIL_KEYS;
 var CLIENT_CAPABILITIES2 = CLIENT_CAPABILITIES;
 var TITLE_SOURCES2 = TITLE_SOURCES;
@@ -139,8 +153,8 @@ var AGENT_SERVER_CAPABILITIES2 = AGENT_SERVER_CAPABILITIES;
 var MESSAGE_TYPES2 = MESSAGE_TYPES;
 var MAX_ACK_IDS2 = MAX_ACK_IDS;
 var ENTRY_KINDS2 = ENTRY_KINDS;
-var WS_CLOSE_CODES = CLOSE_CODES;
-var WS_CLOSE_REASONS = CLOSE_REASONS;
+var WS_CLOSE_CODES2 = CLOSE_CODES;
+var WS_CLOSE_REASONS2 = CLOSE_REASONS;
 var WIRE = shape();
 
 // src/core/reconnect-policy.ts
@@ -171,44 +185,44 @@ function reasonPrefix(reason) {
   const i = reason.indexOf(":");
   return i === -1 ? reason : reason.slice(0, i);
 }
-function classifyClose(code, reason) {
+function classifyClose2(code, reason) {
   switch (code) {
-    case WS_CLOSE_CODES.tooManySessions:
+    case WS_CLOSE_CODES2.tooManySessions:
       return "session-cap";
-    case WS_CLOSE_CODES.invalidToken:
-    case WS_CLOSE_CODES.deregisteredOrArchived:
+    case WS_CLOSE_CODES2.invalidToken:
+    case WS_CLOSE_CODES2.deregisteredOrArchived:
       return "credential";
-    case WS_CLOSE_CODES.policy: {
-      if (reason === WS_CLOSE_REASONS.sessionEvicted)
+    case WS_CLOSE_CODES2.policy: {
+      if (reason === WS_CLOSE_REASONS2.sessionEvicted)
         return "evicted";
-      if (reason === WS_CLOSE_REASONS.heartbeatMissed)
+      if (reason === WS_CLOSE_REASONS2.heartbeatMissed)
         return "transient";
-      if (reason === WS_CLOSE_REASONS.sessionInUse)
+      if (reason === WS_CLOSE_REASONS2.sessionInUse)
         return "session-in-use";
-      if (reason === WS_CLOSE_REASONS.conversationReplaced)
+      if (reason === WS_CLOSE_REASONS2.conversationReplaced)
         return "conversation-replaced";
       const prefix = reasonPrefix(reason);
-      if (prefix === WS_CLOSE_REASONS.sessionSuperseded)
+      if (prefix === WS_CLOSE_REASONS2.sessionSuperseded)
         return "superseded";
-      if (prefix === WS_CLOSE_REASONS.clientTooOld || prefix === WS_CLOSE_REASONS.clientBlocked)
+      if (prefix === WS_CLOSE_REASONS2.clientTooOld || prefix === WS_CLOSE_REASONS2.clientBlocked)
         return "too-old";
-      if (prefix === WS_CLOSE_REASONS.gatewayInUse)
+      if (prefix === WS_CLOSE_REASONS2.gatewayInUse)
         return "gateway-in-use";
-      if (prefix === WS_CLOSE_REASONS.gatewayTakenOver)
+      if (prefix === WS_CLOSE_REASONS2.gatewayTakenOver)
         return "gateway-taken-over";
-      if (prefix === WS_CLOSE_REASONS.kindNotAllowed)
+      if (prefix === WS_CLOSE_REASONS2.kindNotAllowed)
         return "kind-not-allowed";
-      if (prefix === WS_CLOSE_REASONS.protocolUnsupported)
+      if (prefix === WS_CLOSE_REASONS2.protocolUnsupported)
         return "protocol-unsupported";
       return "revoked";
     }
-    case WS_CLOSE_CODES.tokenExpired:
+    case WS_CLOSE_CODES2.tokenExpired:
       return "expired";
     default:
       return "transient";
   }
 }
-function reconnectDelay(attempt, cls, rand = Math.random) {
+function reconnectDelay2(attempt, cls, rand = Math.random) {
   if (isTerminal(cls))
     return null;
   const { baseMs, capMs } = SCHEDULE[cls];
@@ -234,15 +248,15 @@ function isNewerThan(other, mine) {
   return false;
 }
 var REVOKED_STOP = {
-  [WS_CLOSE_REASONS.sessionRevoked]: "session-revoked",
-  [WS_CLOSE_REASONS.installationRevoked]: "installation-revoked",
-  [WS_CLOSE_REASONS.installationLocked]: "installation-locked"
+  [WS_CLOSE_REASONS2.sessionRevoked]: "session-revoked",
+  [WS_CLOSE_REASONS2.installationRevoked]: "installation-revoked",
+  [WS_CLOSE_REASONS2.installationLocked]: "installation-locked"
 };
 function detailOf(reason) {
   const i = reason?.indexOf(": ") ?? -1;
   return i !== -1 ? { detail: reason.slice(i + 2) } : {};
 }
-function closeOutcome(cls, code, reason, opts = {}) {
+function closeOutcome2(cls, code, reason, opts = {}) {
   const base = { class: cls, code, reason, retry: !isTerminal(cls) };
   switch (cls) {
     case "revoked":
@@ -275,14 +289,14 @@ function closeOutcome(cls, code, reason, opts = {}) {
   }
 }
 // src/core/lock-decision.ts
-var DEFAULT_HOLDER_VERSION = "0.25.0";
+var DEFAULT_HOLDER_VERSION2 = "0.25.0";
 var VERSION_RE = /^(\d+)\.(\d+)\.(\d+)$/;
 function parse(v) {
   const m = VERSION_RE.exec(v.trim());
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
 }
 function normalize(v) {
-  return (v !== undefined ? parse(v) : null) ?? parse(DEFAULT_HOLDER_VERSION);
+  return (v !== undefined ? parse(v) : null) ?? parse(DEFAULT_HOLDER_VERSION2);
 }
 function compare(a, b) {
   const [am, an, ap] = normalize(a);
@@ -293,7 +307,7 @@ function compare(a, b) {
     return an - bn;
   return ap - bp;
 }
-function decideLock(holder, me, opts = {}) {
+function decideLock2(holder, me, opts = {}) {
   if (!holder)
     return "acquire";
   if (opts.takeover)
@@ -303,8 +317,8 @@ function decideLock(holder, me, opts = {}) {
   return compare(me.version, holder.version) > 0 ? "takeover" : "standby";
 }
 // src/core/format-guard.ts
-var KNOWN_FORMAT = 0;
-function classifyVersioned(parsed, knownMax = KNOWN_FORMAT) {
+var KNOWN_FORMAT2 = 0;
+function classifyVersioned2(parsed, knownMax = KNOWN_FORMAT2) {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
     return { kind: "absent" };
   const rawFormat = parsed.format;
@@ -313,14 +327,14 @@ function classifyVersioned(parsed, knownMax = KNOWN_FORMAT) {
     return { kind: "newer", format };
   return { kind: "ok", format, data: parsed };
 }
-function isNewerFormat(parsed, knownMax = KNOWN_FORMAT) {
-  return classifyVersioned(parsed, knownMax).kind === "newer";
+function isNewerFormat2(parsed, knownMax = KNOWN_FORMAT2) {
+  return classifyVersioned2(parsed, knownMax).kind === "newer";
 }
 // src/core/software.ts
-function userAgent(sdkVersion, id) {
+function userAgent2(sdkVersion, id) {
   return `einweave-agent-sdk/${sdkVersion} (${id.runtimeName}/${id.runtimeVersion}; ${id.os}/${id.arch}) ${id.softwareId}/${id.softwareVersion}`;
 }
-function identityTokenClientOptions(id) {
+function identityTokenClientOptions2(id) {
   return { clientId: id.softwareId, softwareId: id.softwareId, softwareVersion: id.softwareVersion };
 }
 // src/core/http.ts
@@ -400,13 +414,13 @@ function messageText(m, nameOf) {
 // ../protocol/src/v2/doc-corpus.ts
 var DOC_CORPUS = [
   {
-    name: "ref: a bare message link into this workspace",
-    content: "Same as https://app.example/w/01a1b2c7-546f-7000-ab08-cabf380e53ae/c/01a1b2c7-547b-7000-a54a-67fd1444703e/t/01a1b2c7-6fd2-7001-aa85-f1ec2ec906dc/m/01a1b2c7-7060-7000-a5ee-9e016da97563 still open?",
-    refs: {
-      origin: "https://app.example",
-      workspaceId: "01a1b2c7-546f-7000-ab08-cabf380e53ae"
+    "name": "ref: a bare message link into this workspace",
+    "content": "Same as https://app.example/w/01a1b2c7-546f-7000-ab08-cabf380e53ae/c/01a1b2c7-547b-7000-a54a-67fd1444703e/t/01a1b2c7-6fd2-7001-aa85-f1ec2ec906dc/m/01a1b2c7-7060-7000-a5ee-9e016da97563 still open?",
+    "refs": {
+      "origin": "https://app.example",
+      "workspaceId": "01a1b2c7-546f-7000-ab08-cabf380e53ae"
     },
-    doc: [
+    "doc": [
       [
         "p",
         0,
@@ -414,24 +428,24 @@ var DOC_CORPUS = [
         [
           "ref",
           {
-            m: "01a1b2c7-7060-7000-a5ee-9e016da97563",
-            bare: true
+            "m": "01a1b2c7-7060-7000-a5ee-9e016da97563",
+            "bare": true
           },
           "https://app.example/w/01a1b2c7-546f-7000-ab08-cabf380e53ae/c/01a1b2c7-547b-7000-a54a-67fd1444703e/t/01a1b2c7-6fd2-7001-aa85-f1ec2ec906dc/m/01a1b2c7-7060-7000-a5ee-9e016da97563"
         ],
         " still open?"
       ]
     ],
-    text: "Same as https://app.example/w/01a1b2c7-546f-7000-ab08-cabf380e53ae/c/01a1b2c7-547b-7000-a54a-67fd1444703e/t/01a1b2c7-6fd2-7001-aa85-f1ec2ec906dc/m/01a1b2c7-7060-7000-a5ee-9e016da97563 still open?"
+    "text": "Same as https://app.example/w/01a1b2c7-546f-7000-ab08-cabf380e53ae/c/01a1b2c7-547b-7000-a54a-67fd1444703e/t/01a1b2c7-6fd2-7001-aa85-f1ec2ec906dc/m/01a1b2c7-7060-7000-a5ee-9e016da97563 still open?"
   },
   {
-    name: "ref: a labelled message link keeps its words; another workspace stays a link",
-    content: "See [the port discussion](https://app.example/w/01a1b2c7-546f-7000-ab08-cabf380e53ae/recent/t/01a1b2c7-6fd2-7001-aa85-f1ec2ec906dc/m/01a1b2c7-7060-7000-a5ee-9e016da97563) and [theirs](https://app.example/w/01a1b2c7-0000-7000-8000-00000000000f/c/01a1b2c7-547b-7000-a54a-67fd1444703e/t/01a1b2c7-6fd2-7001-aa85-f1ec2ec906dc/m/01a1b2c7-7060-7000-a5ee-9e016da97563).",
-    refs: {
-      origin: "https://app.example",
-      workspaceId: "01a1b2c7-546f-7000-ab08-cabf380e53ae"
+    "name": "ref: a labelled message link keeps its words; another workspace stays a link",
+    "content": "See [the port discussion](https://app.example/w/01a1b2c7-546f-7000-ab08-cabf380e53ae/recent/t/01a1b2c7-6fd2-7001-aa85-f1ec2ec906dc/m/01a1b2c7-7060-7000-a5ee-9e016da97563) and [theirs](https://app.example/w/01a1b2c7-0000-7000-8000-00000000000f/c/01a1b2c7-547b-7000-a54a-67fd1444703e/t/01a1b2c7-6fd2-7001-aa85-f1ec2ec906dc/m/01a1b2c7-7060-7000-a5ee-9e016da97563).",
+    "refs": {
+      "origin": "https://app.example",
+      "workspaceId": "01a1b2c7-546f-7000-ab08-cabf380e53ae"
     },
-    doc: [
+    "doc": [
       [
         "p",
         0,
@@ -439,7 +453,7 @@ var DOC_CORPUS = [
         [
           "ref",
           {
-            m: "01a1b2c7-7060-7000-a5ee-9e016da97563"
+            "m": "01a1b2c7-7060-7000-a5ee-9e016da97563"
           },
           "the port discussion"
         ],
@@ -447,19 +461,19 @@ var DOC_CORPUS = [
         [
           "a",
           {
-            href: "https://app.example/w/01a1b2c7-0000-7000-8000-00000000000f/c/01a1b2c7-547b-7000-a54a-67fd1444703e/t/01a1b2c7-6fd2-7001-aa85-f1ec2ec906dc/m/01a1b2c7-7060-7000-a5ee-9e016da97563"
+            "href": "https://app.example/w/01a1b2c7-0000-7000-8000-00000000000f/c/01a1b2c7-547b-7000-a54a-67fd1444703e/t/01a1b2c7-6fd2-7001-aa85-f1ec2ec906dc/m/01a1b2c7-7060-7000-a5ee-9e016da97563"
           },
           "theirs"
         ],
         "."
       ]
     ],
-    text: "See the port discussion and theirs."
+    "text": "See the port discussion and theirs."
   },
   {
-    name: "inline",
-    content: "Hello **bold** _em_ ~~gone~~ `code`",
-    doc: [
+    "name": "inline",
+    "content": "Hello **bold** _em_ ~~gone~~ `code`",
+    "doc": [
       [
         "p",
         0,
@@ -489,14 +503,14 @@ var DOC_CORPUS = [
         ]
       ]
     ],
-    text: "Hello bold em gone code"
+    "text": "Hello bold em gone code"
   },
   {
-    name: "headings",
-    content: `# One
+    "name": "headings",
+    "content": `# One
 
 ###### Six`,
-    doc: [
+    "doc": [
       [
         "h1",
         0,
@@ -508,17 +522,17 @@ var DOC_CORPUS = [
         "Six"
       ]
     ],
-    text: `One
+    "text": `One
 Six`
   },
   {
-    name: "lists",
-    content: `- a
+    "name": "lists",
+    "content": `- a
 - b
 
 3. three
 4. four`,
-    doc: [
+    "doc": [
       [
         "ul",
         0,
@@ -536,7 +550,7 @@ Six`
       [
         "ol",
         {
-          start: 3
+          "start": 3
         },
         [
           "li",
@@ -550,73 +564,73 @@ Six`
         ]
       ]
     ],
-    text: `a
+    "text": `a
 b
 three
 four`
   },
   {
-    name: "task list",
-    content: `- [x] done
+    "name": "task list",
+    "content": `- [x] done
 - [ ] todo`,
-    doc: [
+    "doc": [
       [
         "ul",
         0,
         [
           "li",
           {
-            checked: true
+            "checked": true
           },
           "done"
         ],
         [
           "li",
           {
-            checked: false
+            "checked": false
           },
           "todo"
         ]
       ]
     ],
-    text: `done
+    "text": `done
 todo`
   },
   {
-    name: "fence",
-    content: "```ts\nconst a = 1;\n```",
-    doc: [
+    "name": "fence",
+    "content": "```ts\nconst a = 1;\n```",
+    "doc": [
       [
         "pre",
         {
-          lang: "ts"
+          "lang": "ts"
         },
         `const a = 1;
 `
       ]
     ],
-    text: "const a = 1;"
+    "text": "const a = 1;"
   },
   {
-    name: "fenced code with a title",
-    content: '```log title="api"\nGET /x 200\n```',
-    doc: [
+    "name": "fenced code with a title",
+    "content": '```log title="api"\nGET /x 200\n```',
+    "doc": [
       [
         "pre",
         {
-          lang: "log",
-          title: "api"
+          "lang": "log",
+          "title": "api"
         },
         `GET /x 200
 `
       ]
     ],
-    text: "GET /x 200"
+    "text": "GET /x 200"
   },
   {
-    name: "unclosed fence",
-    content: "before\n```ts\nconst secret = 1;\nmore lines",
-    doc: [
+    "name": "unclosed fence",
+    "content": "before\n```ts\nconst secret = 1;\nmore lines",
+    "doc": [
       [
         "p",
         0,
@@ -625,22 +639,22 @@ todo`
       [
         "pre",
         {
-          lang: "ts"
+          "lang": "ts"
         },
         `const secret = 1;
 more lines`
       ]
     ],
-    text: `before
+    "text": `before
 const secret = 1;
 more lines`
   },
   {
-    name: "table",
-    content: `| a | b |
+    "name": "table",
+    "content": `| a | b |
 |---|---|
 | 1 | 2 |`,
-    doc: [
+    "doc": [
       [
         "table",
         0,
@@ -682,20 +696,20 @@ more lines`
         ]
       ]
     ],
-    text: `a b
+    "text": `a b
 1 2`
   },
   {
-    name: "links",
-    content: "[site](https://example.com) <mailto:x@example.com> https://auto.example",
-    doc: [
+    "name": "links",
+    "content": "[site](https://example.com) <mailto:x@example.com> https://auto.example",
+    "doc": [
       [
         "p",
         0,
         [
           "a",
           {
-            href: "https://example.com"
+            "href": "https://example.com"
           },
           "site"
         ],
@@ -703,7 +717,7 @@ more lines`
         [
           "a",
           {
-            href: "mailto:x@example.com"
+            "href": "mailto:x@example.com"
           },
           "mailto:x@example.com"
         ],
@@ -711,39 +725,39 @@ more lines`
         [
           "a",
           {
-            href: "https://auto.example"
+            "href": "https://auto.example"
           },
           "https://auto.example"
         ]
       ]
     ],
-    text: "site mailto:x@example.com https://auto.example"
+    "text": "site mailto:x@example.com https://auto.example"
   },
   {
-    name: "image",
-    content: "![alt](https://example.com/i.png)",
-    doc: [
+    "name": "image",
+    "content": "![alt](https://example.com/i.png)",
+    "doc": [
       [
         "p",
         0,
         [
           "img",
           {
-            src: "https://example.com/i.png",
-            alt: "alt"
+            "src": "https://example.com/i.png",
+            "alt": "alt"
           }
         ]
       ]
     ],
-    text: "alt"
+    "text": "alt"
   },
   {
-    name: "breaks",
-    content: `line one  
+    "name": "breaks",
+    "content": `line one  
 line two
 
 ---`,
-    doc: [
+    "doc": [
       [
         "p",
         0,
@@ -759,43 +773,43 @@ line two
         0
       ]
     ],
-    text: `line one
+    "text": `line one
 line two`
   },
   {
-    name: "unsafe urls",
-    content: "[x](javascript:alert(1)) [y](data:text/html,hi) ![z](data:image/png;base64,AA) [r](/relative) [f](ftp://h/x)",
-    doc: [
+    "name": "unsafe urls",
+    "content": "[x](javascript:alert(1)) [y](data:text/html,hi) ![z](data:image/png;base64,AA) [r](/relative) [f](ftp://h/x)",
+    "doc": [
       [
         "p",
         0,
         "[x](javascript:alert(1)) [y](data:text/html,hi) z r f"
       ]
     ],
-    text: "[x](javascript:alert(1)) [y](data:text/html,hi) z r f"
+    "text": "[x](javascript:alert(1)) [y](data:text/html,hi) z r f"
   },
   {
-    name: "raw html",
-    content: "<b>raw</b>",
-    doc: [
+    "name": "raw html",
+    "content": "<b>raw</b>",
+    "doc": [
       [
         "p",
         0,
         "<b>raw</b>"
       ]
     ],
-    text: "<b>raw</b>"
+    "text": "<b>raw</b>"
   },
   {
-    name: "mentions",
-    content: "hi @aio, not `@aio`, not [@aio](https://x.example), not @nobody\n\n> nor @aio",
-    resolved: {
-      aio: {
-        p: "019a0000-0000-7000-8000-00000000a110",
-        h: "aio"
+    "name": "mentions",
+    "content": "hi @aio, not `@aio`, not [@aio](https://x.example), not @nobody\n\n> nor @aio",
+    "resolved": {
+      "aio": {
+        "p": "019a0000-0000-7000-8000-00000000a110",
+        "h": "aio"
       }
     },
-    doc: [
+    "doc": [
       [
         "p",
         0,
@@ -803,8 +817,8 @@ line two`
         [
           "@",
           {
-            p: "019a0000-0000-7000-8000-00000000a110",
-            h: "aio"
+            "p": "019a0000-0000-7000-8000-00000000a110",
+            "h": "aio"
           }
         ],
         ", not ",
@@ -817,7 +831,7 @@ line two`
         [
           "a",
           {
-            href: "https://x.example"
+            "href": "https://x.example"
           },
           "@aio"
         ],
@@ -833,7 +847,7 @@ line two`
         ]
       ]
     ],
-    text: `hi @aio, not @aio, not @aio, not @nobody
+    "text": `hi @aio, not @aio, not @aio, not @nobody
 nor @aio`
   }
 ];
@@ -856,7 +870,7 @@ var messageText2 = messageText;
 var DOC_CORPUS2 = DOC_CORPUS;
 var DOC_FORWARD_CASES2 = DOC_FORWARD_CASES;
 // src/core/dedupe.ts
-class Dedupe {
+class Dedupe2 {
   ttlMs;
   maxSize;
   now;
@@ -904,18 +918,18 @@ class Dedupe {
 // src/core/control-chars.ts
 var ANSI_SEQUENCE = /(?:\x1B\[|\x9B)[0-?]*[ -\/]*[@-~]|(?:\x1B\]|\x9D)[^\x07\x1B\x9C\n]*(?:\x07|\x1B\\|\x9C)?|(?:\x1B[PX^_]|[\x90\x98\x9E\x9F])[^\x1B\x9C\n]*(?:\x1B\\|\x9C)?|\x1B[ -\/]*[0-~]/g;
 var CONTROL_CHARS = /[\x00-\x08\x0B-\x1F\x7F-\x9F]/g;
-function stripControlChars(text) {
+function stripControlChars2(text) {
   return text.replace(/\r\n?/g, `
 `).replace(ANSI_SEQUENCE, "").replace(CONTROL_CHARS, "");
 }
 // src/core/principal-label.ts
-function principalLabel(p, self) {
+function principalLabel2(p, self) {
   if (self && p.id === self)
     return "you";
   return p.handle ? `@${p.handle}` : p.name ?? (p.kind === "agent" ? "a removed agent" : "a removed person");
 }
 // src/core/links.ts
-function expandLink(template, values) {
+function expandLink2(template, values) {
   return template.replace(/\{([A-Za-z0-9_]+)\}/g, (_, name) => {
     const v = values[name];
     if (typeof v !== "string")
@@ -923,11 +937,11 @@ function expandLink(template, values) {
     return encodeURIComponent(v);
   });
 }
-function threadUrl(links, t) {
-  return expandLink(links.thread, { channelId: t.channelId, threadId: t.threadId });
+function threadUrl2(links, t) {
+  return expandLink2(links.thread, { channelId: t.channelId, threadId: t.threadId });
 }
-function messageUrl(links, m) {
-  return expandLink(links.message, { channelId: m.channelId, threadId: m.threadId, id: m.id });
+function messageUrl2(links, m) {
+  return expandLink2(links.message, { channelId: m.channelId, threadId: m.threadId, id: m.id });
 }
 // ../protocol/src/v2/item-key.ts
 var ITEM_PREFIX_MIN = 2;
@@ -948,12 +962,12 @@ function validateItemPrefix(raw) {
 }
 function deriveItemPrefix(name) {
   const words = name.normalize("NFKD").replace(/\p{M}+/gu, "").toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
-  const shape2 = (s) => s.replace(/^[0-9]+/, "").slice(0, ITEM_PREFIX_MAX);
+  const shape = (s) => s.replace(/^[0-9]+/, "").slice(0, ITEM_PREFIX_MAX);
   const joined = words.join("");
-  const first = shape2(words.length >= 2 ? words.map((w) => w[0]).join("") : joined.slice(0, 3));
+  const first = shape(words.length >= 2 ? words.map((w) => w[0]).join("") : joined.slice(0, 3));
   if (first.length >= ITEM_PREFIX_MIN)
     return first;
-  const second = shape2(joined).slice(0, 3);
+  const second = shape(joined).slice(0, 3);
   return second.length >= ITEM_PREFIX_MIN ? second : ITEM_PREFIX_FALLBACK;
 }
 function keyPrefixes(spaces) {
@@ -1011,7 +1025,7 @@ function templateMatcher(template) {
   }).join("");
   return { re: new RegExp(`^${body}/?(?:[?#].*)?$`), slots };
 }
-function parseThreadRef(input, links) {
+function parseThreadRef2(input, links) {
   const text = input.trim();
   if (!text)
     return { kind: "invalid" };
@@ -1060,9 +1074,9 @@ function senderHueIndex(id) {
 var SENDER_HUE_COUNT2 = SENDER_HUE_COUNT;
 var senderHueIndex2 = senderHueIndex;
 // src/core/search.ts
-var SEARCH_MARK_START = "";
-var SEARCH_MARK_END = "";
-function snippetParts(s) {
+var SEARCH_MARK_START2 = "";
+var SEARCH_MARK_END2 = "";
+function snippetParts2(s) {
   const out = [];
   let hit = false;
   let run = "";
@@ -1072,10 +1086,10 @@ function snippetParts(s) {
     run = "";
   };
   for (const ch of s) {
-    if (ch === SEARCH_MARK_START) {
+    if (ch === SEARCH_MARK_START2) {
       flush();
       hit = true;
-    } else if (ch === SEARCH_MARK_END) {
+    } else if (ch === SEARCH_MARK_END2) {
       flush();
       hit = false;
     } else
@@ -1084,19 +1098,40 @@ function snippetParts(s) {
   flush();
   return out;
 }
+// ../threads/src/said.ts
+function said(words, ...parts) {
+  return words.reduce((out, w, i) => out + String(parts[i - 1]) + w);
+}
+var saidList = (items, between) => items.join(between);
+var UNSEEN = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
+var JOINER = /[\u200C\u200D]/;
+var escaped = (c) => JOINER.test(c) ? c : [...Array(c.length).keys()].map((i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`).join("");
+var json = (v) => (JSON.stringify(v) ?? "null").replace(UNSEEN, escaped);
+var quoted = (s) => json(s);
+var WORD = /^[^\s\p{Cc}\p{Cf}"]+$/u;
+var word = (s) => WORD.test(s) ? s : quoted(s);
+var LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/g;
+var prose = (s) => s.replace(LINE_BREAK, `
+  `);
+var principalText = (p) => p.handle ? said`@${word(p.handle)}` : p.name ? quoted(p.name) : p.kind === "agent" ? said`a removed agent` : said`a removed person`;
+
 // src/core/loss-note.ts
-function tellsLoss(c, agentId) {
+function tellsLoss2(c, agentId) {
   if (c.entity !== "channel" || c.op !== "delete" || !c.reason || c.reason === "left")
     return false;
   return !(c.by && c.by.principalId === agentId);
 }
-function lossNote(c, ctx) {
-  if (!tellsLoss(c, ctx.agentId))
+function lossNote2(c, ctx) {
+  if (!tellsLoss2(c, ctx.agentId))
     return null;
-  const clean = (s) => stripControlChars(s).replace(/\s+/g, " ").trim();
+  const clean = (s) => stripControlChars2(s).replace(/\s+/g, " ").trim();
   const name = clean(c.hint?.name ?? ctx.name ?? "");
   const channel = name ? `#${name}` : `channel ${c.entityId}`;
-  const by = c.by ? c.by.manager ? `${clean(c.by.name)} (managed by ${clean(c.by.manager.name)})` : clean(c.by.name) : null;
+  const who = (raw) => {
+    const n = clean(raw);
+    return /^@[^\s"]+$/.test(n) ? n : quoted(n);
+  };
+  const by = c.by ? c.by.manager ? `${who(c.by.name)} (managed by ${who(c.by.manager.name)})` : who(c.by.name) : null;
   const removed = by ? `${by} removed you` : "You were removed";
   switch (c.reason) {
     case "removed":
@@ -1110,6 +1145,17 @@ function lossNote(c, ctx) {
     default:
       return `You no longer have access to ${channel}${by ? ` (${by})` : ""}.`;
   }
+}
+// src/core/reply-rule.ts
+function replyRule2({ claim, quiet }) {
+  return [
+    "Post only when you add something: an answer, a decision, a result, a problem, a question, or progress on your own work.",
+    "Don't post to thank, agree or say you've read it; people can see that you have.",
+    "If asked to do something, say once that you will, unless you finish at once; on a work item your reports say it.",
+    `If anyone may do it, only one should: claim a work item first (${claim}); elsewhere, read the replies, then say you're on it.`,
+    "If it's someone else's or you can't claim it, leave it.",
+    `If a message needs nothing from you, ${quiet}.`
+  ].join(" ");
 }
 // src/core/b64url.ts
 function b64url(bytes) {
@@ -1150,25 +1196,25 @@ var B64URL_32 = /^[A-Za-z0-9_-]{43}$/;
 function isB64url32(v) {
   return typeof v === "string" && B64URL_32.test(v) && b64url(b64urlDecode(v)) === v;
 }
-function isP256PublicJwk(j) {
+function isP256PublicJwk2(j) {
   const o = j;
   return !!o && o.kty === "EC" && o.crv === "P-256" && isB64url32(o.x) && isB64url32(o.y);
 }
-function isP256PrivateJwk(j) {
-  return isP256PublicJwk(j) && isB64url32(j.d);
+function isP256PrivateJwk2(j) {
+  return isP256PublicJwk2(j) && isB64url32(j.d);
 }
 function publicPart(j) {
   return { kty: "EC", crv: "P-256", x: j.x, y: j.y };
 }
-function jwkThumbprint(j) {
+function jwkThumbprint2(j) {
   return sha256B64url(JSON.stringify({ crv: j.crv, kty: j.kty, x: j.x, y: j.y }));
 }
 
 // src/core/signer.ts
 var KEY_ALG = { name: "ECDSA", namedCurve: "P-256" };
 var SIGN_ALG = { name: "ECDSA", hash: "SHA-256" };
-async function softwareSigner(jwk) {
-  if (!isP256PrivateJwk(jwk))
+async function softwareSigner2(jwk) {
+  if (!isP256PrivateJwk2(jwk))
     throw new Error("not a P-256 private JWK");
   const key = await crypto.subtle.importKey("jwk", { ...publicPart(jwk), d: jwk.d }, KEY_ALG, false, ["sign"]);
   const publicJwk = publicPart(jwk);
@@ -1176,7 +1222,7 @@ async function softwareSigner(jwk) {
     alg: "ES256",
     keyStorage: "software",
     publicJwk,
-    jkt: await jwkThumbprint(publicJwk),
+    jkt: await jwkThumbprint2(publicJwk),
     async sign(data) {
       const sig = new Uint8Array(await crypto.subtle.sign(SIGN_ALG, key, new Uint8Array(data)));
       if (sig.length !== 64)
@@ -1185,14 +1231,14 @@ async function softwareSigner(jwk) {
     }
   };
 }
-async function generateSoftwareKey() {
+async function generateSoftwareKey2() {
   const kp = await crypto.subtle.generateKey(KEY_ALG, true, ["sign", "verify"]);
   const j = await crypto.subtle.exportKey("jwk", kp.privateKey);
   const privateJwk = { kty: "EC", crv: "P-256", x: j.x, y: j.y, d: j.d };
-  return { privateJwk, signer: await softwareSigner(privateJwk) };
+  return { privateJwk, signer: await softwareSigner2(privateJwk) };
 }
 // src/core/deadline.ts
-function deadline(ms, ...parents) {
+function deadline2(ms, ...parents) {
   const ac = new AbortController;
   const already = parents.find((p) => p?.aborted);
   if (already) {
@@ -1227,14 +1273,14 @@ async function signJwt(signer, header, claims) {
 var newJti = () => randomB64url(16);
 
 // src/core/dpop.ts
-function normalizeHtu(url) {
+function normalizeHtu2(url) {
   const u = new URL(url);
   if (u.protocol !== "http:" && u.protocol !== "https:")
     throw new Error(`DPoP htu must be http(s), got ${u.protocol}`);
   return `${u.protocol}//${u.host}${u.pathname}`;
 }
 var HTTP_FORM = { "ws:": "http:", "wss:": "https:", "http:": "http:", "https:": "https:" };
-function apiOrigin(apiUrl, allowWsPath = false) {
+function apiOrigin2(apiUrl, allowWsPath = false) {
   const u = new URL(apiUrl);
   const scheme = HTTP_FORM[u.protocol];
   if (!scheme)
@@ -1245,15 +1291,15 @@ function apiOrigin(apiUrl, allowWsPath = false) {
   }
   return new URL(`${scheme}//${u.host}`).origin;
 }
-function httpHtu(apiUrl, path) {
+function httpHtu2(apiUrl, path) {
   const pathname = "/" + path.split(/[?#]/, 1)[0].replace(/^\/+/, "");
-  return normalizeHtu(`${apiOrigin(apiUrl)}${pathname}`);
+  return normalizeHtu2(`${apiOrigin2(apiUrl)}${pathname}`);
 }
-function wsHtu(apiUrl) {
-  return normalizeHtu(`${apiOrigin(apiUrl, true)}/ws`);
+function wsHtu2(apiUrl) {
+  return normalizeHtu2(`${apiOrigin2(apiUrl, true)}/ws`);
 }
 var accessTokenHash = (accessToken) => sha256B64url(accessToken);
-async function dpopProof(signer, clock, p) {
+async function dpopProof2(signer, clock, p) {
   if (p.accessToken === "")
     throw new Error("DPoP proof: empty access token");
   if (p.nonce === "")
@@ -1261,29 +1307,29 @@ async function dpopProof(signer, clock, p) {
   return signJwt(signer, { typ: "dpop+jwt", jwk: signer.publicJwk }, {
     jti: newJti(),
     htm: p.htm.toUpperCase(),
-    htu: normalizeHtu(p.htu),
+    htu: normalizeHtu2(p.htu),
     iat: clock.nowS(),
     ...p.accessToken !== undefined ? { ath: await accessTokenHash(p.accessToken) } : {},
     ...p.nonce !== undefined ? { nonce: p.nonce } : {}
   });
 }
 // src/core/assertion.ts
-var CLIENT_ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
-var ASSERTION_TTL_S = 60;
-function clientAssertion(signer, clock, installationId, issuer) {
+var CLIENT_ASSERTION_TYPE2 = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+var ASSERTION_TTL_S2 = 60;
+function clientAssertion2(signer, clock, installationId, issuer) {
   const iat = clock.nowS();
-  return signJwt(signer, { typ: "client-authentication+jwt", kid: signer.jkt }, { iss: installationId, sub: installationId, aud: issuer, jti: newJti(), iat, exp: iat + ASSERTION_TTL_S });
+  return signJwt(signer, { typ: "client-authentication+jwt", kid: signer.jkt }, { iss: installationId, sub: installationId, aud: issuer, jti: newJti(), iat, exp: iat + ASSERTION_TTL_S2 });
 }
-var SUPERSEDE_ASSERTION_TYP = "einweave-supersede+jwt";
-function supersedeAssertion(oldSigner, clock, oldInstallationId, issuer, newJkt) {
+var SUPERSEDE_ASSERTION_TYP2 = "einweave-supersede+jwt";
+function supersedeAssertion2(oldSigner, clock, oldInstallationId, issuer, newJkt) {
   const iat = clock.nowS();
-  return signJwt(oldSigner, { typ: SUPERSEDE_ASSERTION_TYP, kid: oldSigner.jkt }, { iss: oldInstallationId, sub: oldInstallationId, aud: issuer, jti: newJti(), iat, exp: iat + ASSERTION_TTL_S, new_jkt: newJkt });
+  return signJwt(oldSigner, { typ: SUPERSEDE_ASSERTION_TYP2, kid: oldSigner.jkt }, { iss: oldInstallationId, sub: oldInstallationId, aud: issuer, jti: newJti(), iat, exp: iat + ASSERTION_TTL_S2, new_jkt: newJkt });
 }
 // src/core/clock.ts
 var IMF_FIXDATE = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
-var MAX_CLOCK_OFFSET_MS = 24 * 60 * 60 * 1000;
+var MAX_CLOCK_OFFSET_MS2 = 24 * 60 * 60 * 1000;
 
-class Clock {
+class Clock2 {
   now;
   offsetMs = 0;
   constructor(now = Date.now) {
@@ -1299,7 +1345,7 @@ class Clock {
     if (!Number.isFinite(t))
       return;
     const offset = t - this.now();
-    if (Math.abs(offset) > MAX_CLOCK_OFFSET_MS)
+    if (Math.abs(offset) > MAX_CLOCK_OFFSET_MS2)
       return;
     this.offsetMs = offset;
   }
@@ -1309,10 +1355,10 @@ class Clock {
 }
 // src/core/join-state.ts
 var JOIN_STATE = /^ew_js_(0|[1-9][0-9]{0,14})_[0-9A-Za-z]{49}$/;
-function isJoinState(s) {
+function isJoinState2(s) {
   return typeof s === "string" && JOIN_STATE.test(s);
 }
-function joinStateSeq(s) {
+function joinStateSeq2(s) {
   const m = JOIN_STATE.exec(s);
   return m ? Number(m[1]) : null;
 }
@@ -1354,7 +1400,7 @@ function authRefusalOf(error, description) {
 }
 
 // src/core/token-errors.ts
-class OAuthError extends Error {
+class OAuthError2 extends Error {
   name = "OAuthError";
   error;
   status;
@@ -1370,20 +1416,20 @@ class OAuthError extends Error {
     this.dpopNonce = i.dpopNonce;
   }
 }
-function isOAuthError(e) {
+function isOAuthError2(e) {
   const o = e;
   return typeof o === "object" && o !== null && o.name === "OAuthError" && typeof o.error === "string" && typeof o.status === "number";
 }
 
-class TransportError extends Error {
+class TransportError2 extends Error {
   name = "TransportError";
 }
 
-class DiscoveryError extends Error {
+class DiscoveryError2 extends Error {
   name = "DiscoveryError";
 }
 
-class AbortedError extends Error {
+class AbortedError2 extends Error {
   name = "AbortedError";
 }
 function isTransportFailure(e) {
@@ -1395,9 +1441,9 @@ function isCallerAbort(e) {
   return name === "AbortedError" || name === "AbortError";
 }
 var ofClass = (c) => Object.keys(AUTH_REFUSALS).filter((k) => AUTH_REFUSALS[k].class === c);
-var GONE_REASONS = ofClass("installation_gone");
-var SUSPENDED_REASONS = ofClass("suspended");
-function assertNever(x) {
+var GONE_REASONS2 = ofClass("installation_gone");
+var SUSPENDED_REASONS2 = ofClass("suspended");
+function assertNever2(x) {
   throw new Error(`unhandled case: ${JSON.stringify(x)}`);
 }
 var DEFAULT_RETRY_AFTER_S = 30;
@@ -1415,8 +1461,8 @@ var ACTION_OF_CLASS = {
   too_old: () => ({ kind: "too_old" }),
   refused: () => ({ kind: "refused" })
 };
-function classifyTokenError(e) {
-  if (!isOAuthError(e))
+function classifyTokenError2(e) {
+  if (!isOAuthError2(e))
     return isTransportFailure(e) ? { kind: "transient" } : isCallerAbort(e) ? { kind: "aborted" } : { kind: "refused" };
   if (e.status === 429)
     return { kind: "rate_limited", retryAfterS: retryAfter(e.retryAfterS) };
@@ -1445,17 +1491,17 @@ function classifyTokenError(e) {
 var GRANT_ENROLMENT_KEY = "urn:einweave:params:oauth:grant-type:enrolment-key";
 var GRANT_DEVICE_CODE = "urn:ietf:params:oauth:grant-type:device_code";
 var GRANT_CLIENT_CREDENTIALS = "client_credentials";
-var MINT_TIMEOUT_MS = 30000;
-var MINT_BUDGET_MS = 90000;
+var MINT_TIMEOUT_MS2 = 30000;
+var MINT_BUDGET_MS2 = 90000;
 var DISCOVERY_TIMEOUT_MS = 1e4;
-var METADATA_TTL_MS = 60 * 60000;
+var METADATA_TTL_MS2 = 60 * 60000;
 function callerCancelled(signal) {
   return !!signal?.aborted && signal.reason?.name !== "TimeoutError";
 }
 function abortable(p, signal) {
   if (!signal)
     return p;
-  const why = () => callerCancelled(signal) ? new AbortedError("cancelled by the caller", { cause: signal.reason }) : signal.reason;
+  const why = () => callerCancelled(signal) ? new AbortedError2("cancelled by the caller", { cause: signal.reason }) : signal.reason;
   if (signal.aborted)
     return Promise.reject(why());
   return new Promise((resolve, reject) => {
@@ -1472,8 +1518,8 @@ async function exchange(f, url, init, callerSignal) {
     text = await res.text();
   } catch (e) {
     if (callerCancelled(callerSignal))
-      throw new AbortedError("cancelled by the caller", { cause: callerSignal.reason });
-    throw new TransportError(`einweave agent-auth ${new URL(url).pathname}: no answer (${e?.message ?? e})`, { cause: e });
+      throw new AbortedError2("cancelled by the caller", { cause: callerSignal.reason });
+    throw new TransportError2(`einweave agent-auth ${new URL(url).pathname}: no answer (${e?.message ?? e})`, { cause: e });
   }
   let json = null;
   try {
@@ -1492,7 +1538,7 @@ function retryAfterS(ra, now = Date.now()) {
 function toOAuthError(res, json) {
   const o = json !== null && typeof json === "object" && !Array.isArray(json) ? json : {};
   const retry = retryAfterS(res.headers.get("retry-after"));
-  return new OAuthError({
+  return new OAuthError2({
     error: typeof o.error === "string" && o.error !== "" ? o.error : res.status === 429 ? "rate_limited" : `http_${res.status}`,
     status: res.status,
     description: typeof o.error_description === "string" ? o.error_description : undefined,
@@ -1501,9 +1547,9 @@ function toOAuthError(res, json) {
   });
 }
 function assertSameAuthority(apiUrl, m) {
-  const origin = apiOrigin(apiUrl);
+  const origin = apiOrigin2(apiUrl);
   if (m.issuer !== `${origin}/api/agent-auth`) {
-    throw new DiscoveryError(`einweave agent-auth discovery issuer ${JSON.stringify(m.issuer)} does not match ${origin} — refusing it`);
+    throw new DiscoveryError2(`einweave agent-auth discovery issuer ${JSON.stringify(m.issuer)} does not match ${origin} — refusing it`);
   }
   for (const k of ["token_endpoint", "revocation_endpoint", "authorization_endpoint", "device_authorization_endpoint", "einweave_supersede_endpoint", "einweave_session_naming_endpoint"]) {
     const v = m[k];
@@ -1513,17 +1559,17 @@ function assertSameAuthority(apiUrl, m) {
     try {
       o = new URL(v).origin;
     } catch {
-      throw new DiscoveryError(`einweave agent-auth discovery ${k} is not a URL — refusing it`);
+      throw new DiscoveryError2(`einweave agent-auth discovery ${k} is not a URL — refusing it`);
     }
     if (o !== origin)
-      throw new DiscoveryError(`einweave agent-auth discovery ${k} points at ${o}, not ${origin} — refusing it`);
+      throw new DiscoveryError2(`einweave agent-auth discovery ${k} points at ${o}, not ${origin} — refusing it`);
   }
 }
-function supportsKeyCredentials(m) {
+function supportsKeyCredentials2(m) {
   return Array.isArray(m.grant_types_supported) && m.grant_types_supported.includes(GRANT_CLIENT_CREDENTIALS);
 }
 
-class TokenClient {
+class TokenClient2 {
   nonces = new Map;
   metadata = new Map;
   clock;
@@ -1541,12 +1587,12 @@ class TokenClient {
     this.clock = o.clock;
     this.clientId = o.clientId;
     this.f = o.fetch ?? ((input, init) => globalThis.fetch(input, init));
-    this.ttlMs = o.metadataTtlMs ?? METADATA_TTL_MS;
+    this.ttlMs = o.metadataTtlMs ?? METADATA_TTL_MS2;
     this.softwareId = o.softwareId;
     this.softwareVersion = o.softwareVersion;
     this.discoveryMs = o.timeouts?.discoveryMs ?? DISCOVERY_TIMEOUT_MS;
-    this.mintMs = o.timeouts?.mintMs ?? MINT_TIMEOUT_MS;
-    this.mintBudgetMs = o.timeouts?.mintBudgetMs ?? MINT_BUDGET_MS;
+    this.mintMs = o.timeouts?.mintMs ?? MINT_TIMEOUT_MS2;
+    this.mintBudgetMs = o.timeouts?.mintBudgetMs ?? MINT_BUDGET_MS2;
   }
   identityFields() {
     return {
@@ -1555,12 +1601,12 @@ class TokenClient {
     };
   }
   discover(apiUrl, signal) {
-    const origin = apiOrigin(apiUrl);
+    const origin = apiOrigin2(apiUrl);
     const hit = this.metadata.get(origin);
     if (hit && Date.now() - hit.at < this.ttlMs)
       return abortable(hit.p, signal);
     const p = (async () => {
-      const dl = deadline(this.discoveryMs);
+      const dl = deadline2(this.discoveryMs);
       try {
         const { res, json } = await exchange(this.f, `${origin}/.well-known/oauth-authorization-server/api/agent-auth`, {
           headers: { Accept: "application/json" },
@@ -1570,7 +1616,7 @@ class TokenClient {
           throw toOAuthError(res, json);
         const m = json;
         if (!m || typeof m.token_endpoint !== "string" || typeof m.issuer !== "string") {
-          throw new DiscoveryError(`einweave agent-auth discovery returned no token endpoint — is ${origin} an einweave API?`);
+          throw new DiscoveryError2(`einweave agent-auth discovery returned no token endpoint — is ${origin} an einweave API?`);
         }
         assertSameAuthority(origin, m);
         return m;
@@ -1586,7 +1632,7 @@ class TokenClient {
     return abortable(p, signal);
   }
   async deviceAuthorization(m, installationName, o = {}) {
-    const dl = deadline(this.mintMs, o.signal);
+    const dl = deadline2(this.mintMs, o.signal);
     let res, json;
     try {
       ({ res, json } = await exchange(this.f, m.device_authorization_endpoint, {
@@ -1602,21 +1648,21 @@ class TokenClient {
       throw toOAuthError(res, json);
     const d = json;
     if (typeof d?.device_code !== "string" || typeof d?.user_code !== "string" || typeof d?.verification_uri !== "string") {
-      throw new OAuthError({ error: "invalid_response", status: res.status, description: "device authorization answered without device_code + user_code + verification_uri" });
+      throw new OAuthError2({ error: "invalid_response", status: res.status, description: "device authorization answered without device_code + user_code + verification_uri" });
     }
     return d;
   }
   async postDpop(url, signer, build, hasAssertion, signal) {
     const origin = new URL(url).origin;
-    const budget = deadline(this.mintBudgetMs, signal);
+    const budget = deadline2(this.mintBudgetMs, signal);
     try {
       let nonceRetried = false;
       let proofRetried = false;
       let assertionRetried = false;
       for (;; ) {
         const body = await build();
-        const proof = await dpopProof(signer, this.clock, { htm: "POST", htu: url, nonce: this.nonces.get(origin) });
-        const attempt = deadline(this.mintMs, budget.signal);
+        const proof = await dpopProof2(signer, this.clock, { htm: "POST", htu: url, nonce: this.nonces.get(origin) });
+        const attempt = deadline2(this.mintMs, budget.signal);
         let res, json;
         try {
           ({ res, json } = await exchange(this.f, url, {
@@ -1655,13 +1701,13 @@ class TokenClient {
   }
   static enrolled(json) {
     const j = json;
-    if (typeof j?.installation_id !== "string" || !isJoinState(j?.join_state)) {
-      throw new OAuthError({ error: "invalid_response", status: 200, description: "enrolment answered without installation_id + join_state" });
+    if (typeof j?.installation_id !== "string" || !isJoinState2(j?.join_state)) {
+      throw new OAuthError2({ error: "invalid_response", status: 200, description: "enrolment answered without installation_id + join_state" });
     }
     return j;
   }
   async enrolWithKey(m, signer, p, o = {}) {
-    return TokenClient.enrolled(await this.postDpop(m.token_endpoint, signer, async () => ({
+    return TokenClient2.enrolled(await this.postDpop(m.token_endpoint, signer, async () => ({
       grant_type: GRANT_ENROLMENT_KEY,
       enrolment_key: p.enrolmentKey,
       installation_name: p.installationName,
@@ -1670,7 +1716,7 @@ class TokenClient {
     }), false, o.signal));
   }
   async exchangeCode(m, signer, p, o = {}) {
-    return TokenClient.enrolled(await this.postDpop(m.token_endpoint, signer, async () => ({
+    return TokenClient2.enrolled(await this.postDpop(m.token_endpoint, signer, async () => ({
       grant_type: "authorization_code",
       code: p.code,
       code_verifier: p.verifier,
@@ -1681,14 +1727,14 @@ class TokenClient {
     }), false, o.signal));
   }
   async pollDeviceCode(m, signer, deviceCode, o = {}) {
-    return TokenClient.enrolled(await this.postDpop(m.token_endpoint, signer, async () => ({ grant_type: GRANT_DEVICE_CODE, device_code: deviceCode, client_id: this.clientId, key_storage: signer.keyStorage, ...this.identityFields() }), false, o.signal));
+    return TokenClient2.enrolled(await this.postDpop(m.token_endpoint, signer, async () => ({ grant_type: GRANT_DEVICE_CODE, device_code: deviceCode, client_id: this.clientId, key_storage: signer.keyStorage, ...this.identityFields() }), false, o.signal));
   }
   async mint(m, signer, p, o = {}) {
     const json = await this.postDpop(m.token_endpoint, signer, async () => ({
       grant_type: GRANT_CLIENT_CREDENTIALS,
       client_id: p.installationId,
-      client_assertion_type: CLIENT_ASSERTION_TYPE,
-      client_assertion: await clientAssertion(signer, this.clock, p.installationId, m.issuer),
+      client_assertion_type: CLIENT_ASSERTION_TYPE2,
+      client_assertion: await clientAssertion2(signer, this.clock, p.installationId, m.issuer),
       join_state: p.joinState,
       attempt: p.attempt,
       session_key: p.sessionKey,
@@ -1697,63 +1743,63 @@ class TokenClient {
       ...p.clientVersion ? { client_version: p.clientVersion } : {},
       ...this.identityFields()
     }), true, o.signal);
-    if (json?.token_type !== "DPoP" || typeof json?.access_token !== "string" || !isJoinState(json?.join_state) || typeof json?.session_id !== "string") {
-      throw new OAuthError({ error: "invalid_response", status: 200, description: "mint answered without a DPoP token + join_state + session_id" });
+    if (json?.token_type !== "DPoP" || typeof json?.access_token !== "string" || !isJoinState2(json?.join_state) || typeof json?.session_id !== "string") {
+      throw new OAuthError2({ error: "invalid_response", status: 200, description: "mint answered without a DPoP token + join_state + session_id" });
     }
     return json;
   }
   async revoke(m, signer, p, o = {}) {
     const json = await this.postDpop(m.revocation_endpoint, signer, async () => ({
       client_id: p.installationId,
-      client_assertion_type: CLIENT_ASSERTION_TYPE,
-      client_assertion: await clientAssertion(signer, this.clock, p.installationId, m.issuer),
+      client_assertion_type: CLIENT_ASSERTION_TYPE2,
+      client_assertion: await clientAssertion2(signer, this.clock, p.installationId, m.issuer),
       join_state: p.joinState,
       ...p.attempt ? { attempt: p.attempt } : {},
       scope: p.scope,
       ...p.sessionKey ? { session_key: p.sessionKey } : {}
     }), true, o.signal);
     if (json?.ok !== true)
-      throw new OAuthError({ error: "invalid_response", status: 200, description: 'revoke answered without {"ok":true}' });
+      throw new OAuthError2({ error: "invalid_response", status: 200, description: 'revoke answered without {"ok":true}' });
   }
   async supersede(m, signer, p, o = {}) {
     const url = m.einweave_supersede_endpoint;
     if (!url)
-      throw new OAuthError({ error: "invalid_request", status: 0, description: "supersede_unsupported" });
+      throw new OAuthError2({ error: "invalid_request", status: 0, description: "supersede_unsupported" });
     const json = await this.postDpop(url, signer, async () => ({
       client_id: p.installationId,
-      client_assertion_type: CLIENT_ASSERTION_TYPE,
-      client_assertion: await clientAssertion(signer, this.clock, p.installationId, m.issuer),
+      client_assertion_type: CLIENT_ASSERTION_TYPE2,
+      client_assertion: await clientAssertion2(signer, this.clock, p.installationId, m.issuer),
       join_state: p.joinState,
       ...p.attempt ? { attempt: p.attempt } : {},
       supersedes: {
         client_id: p.old.installationId,
-        client_assertion: await supersedeAssertion(p.old.signer, this.clock, p.old.installationId, m.issuer, signer.jkt),
+        client_assertion: await supersedeAssertion2(p.old.signer, this.clock, p.old.installationId, m.issuer, signer.jkt),
         join_state: p.old.joinState,
         ...p.old.attempt ? { attempt: p.old.attempt } : {}
       }
     }), true, o.signal);
     const s = json?.superseded;
     if (s !== null && typeof s !== "string")
-      throw new OAuthError({ error: "invalid_response", status: 200, description: "supersede answered without superseded" });
+      throw new OAuthError2({ error: "invalid_response", status: 200, description: "supersede answered without superseded" });
     return s;
   }
   async readNaming(m, signer, p, o = {}) {
     const url = m.einweave_session_naming_endpoint;
     if (!url)
-      throw new OAuthError({ error: "invalid_request", status: 0, description: SESSION_NAMING_UNSUPPORTED });
+      throw new OAuthError2({ error: "invalid_request", status: 0, description: SESSION_NAMING_UNSUPPORTED2 });
     const json = await this.postDpop(url, signer, async () => ({
       client_id: p.installationId,
-      client_assertion_type: CLIENT_ASSERTION_TYPE,
-      client_assertion: await clientAssertion(signer, this.clock, p.installationId, m.issuer)
+      client_assertion_type: CLIENT_ASSERTION_TYPE2,
+      client_assertion: await clientAssertion2(signer, this.clock, p.installationId, m.issuer)
     }), true, o.signal);
     if (typeof json?.nameFollowsRuntime !== "boolean" || typeof json?.runtimeNameFollowsCheckout !== "boolean") {
-      throw new OAuthError({ error: "invalid_response", status: 200, description: "session-naming answered without two booleans" });
+      throw new OAuthError2({ error: "invalid_response", status: 200, description: "session-naming answered without two booleans" });
     }
     return { nameFollowsRuntime: json.nameFollowsRuntime, runtimeNameFollowsCheckout: json.runtimeNameFollowsCheckout };
   }
 }
-var SESSION_NAMING_UNSUPPORTED = "session_naming_unsupported";
-function isKeyAlreadyEnrolled(e) {
-  return isOAuthError(e) && e.error === "invalid_dpop_proof" && e.description === "key_already_enrolled";
+var SESSION_NAMING_UNSUPPORTED2 = "session_naming_unsupported";
+function isKeyAlreadyEnrolled2(e) {
+  return isOAuthError2(e) && e.error === "invalid_dpop_proof" && e.description === "key_already_enrolled";
 }
-export { ADDRESSED_REASONS2 as ADDRESSED_REASONS, BROADCAST_REASONS2 as BROADCAST_REASONS, isAddressed2 as isAddressed, PROTOCOL_VERSION2 as PROTOCOL_VERSION, CONTROL_FRAME_TYPES2 as CONTROL_FRAME_TYPES, CONNECTION_KINDS2 as CONNECTION_KINDS, TURN_STATES2 as TURN_STATES, TURN_THREADS_KEPT2 as TURN_THREADS_KEPT, SESSION_DETAIL_KEYS2 as SESSION_DETAIL_KEYS, CLIENT_CAPABILITIES2 as CLIENT_CAPABILITIES, TITLE_SOURCES2 as TITLE_SOURCES, AGENT_SERVER_CAPABILITIES2 as AGENT_SERVER_CAPABILITIES, MESSAGE_TYPES2 as MESSAGE_TYPES, MAX_ACK_IDS2 as MAX_ACK_IDS, ENTRY_KINDS2 as ENTRY_KINDS, WS_CLOSE_CODES, WS_CLOSE_REASONS, classifyClose, reconnectDelay, closeOutcome, DEFAULT_HOLDER_VERSION, decideLock, KNOWN_FORMAT, classifyVersioned, isNewerFormat, userAgent, identityTokenClientOptions, DOC_V2 as DOC_V, docText2 as docText, docToRender2 as docToRender, allowedLink2 as allowedLink, allowedImage2 as allowedImage, fence2 as fence, messageText2 as messageText, DOC_CORPUS2 as DOC_CORPUS, DOC_FORWARD_CASES2 as DOC_FORWARD_CASES, Dedupe, stripControlChars, principalLabel, expandLink, threadUrl, messageUrl, ITEM_PREFIX_MIN2 as ITEM_PREFIX_MIN, ITEM_PREFIX_MAX2 as ITEM_PREFIX_MAX, ITEM_PREFIX_FALLBACK2 as ITEM_PREFIX_FALLBACK, validateItemPrefix2 as validateItemPrefix, deriveItemPrefix2 as deriveItemPrefix, formatItemKey2 as formatItemKey, parseItemKey2 as parseItemKey, keyPrefixes2 as keyPrefixes, matchItemKeys2 as matchItemKeys, parseThreadRef, sessionTag2 as sessionTag, SENDER_HUE_COUNT2 as SENDER_HUE_COUNT, senderHueIndex2 as senderHueIndex, SEARCH_MARK_START, SEARCH_MARK_END, snippetParts, tellsLoss, lossNote, randomB64url, isP256PublicJwk, isP256PrivateJwk, jwkThumbprint, softwareSigner, generateSoftwareKey, deadline, normalizeHtu, apiOrigin, httpHtu, wsHtu, dpopProof, CLIENT_ASSERTION_TYPE, ASSERTION_TTL_S, clientAssertion, SUPERSEDE_ASSERTION_TYP, supersedeAssertion, MAX_CLOCK_OFFSET_MS, Clock, isJoinState, joinStateSeq, OAuthError, isOAuthError, TransportError, DiscoveryError, AbortedError, GONE_REASONS, SUSPENDED_REASONS, assertNever, classifyTokenError, MINT_TIMEOUT_MS, MINT_BUDGET_MS, METADATA_TTL_MS, supportsKeyCredentials, TokenClient, SESSION_NAMING_UNSUPPORTED, isKeyAlreadyEnrolled };
+export { isResendSafe, ADDRESSED_REASONS2, BROADCAST_REASONS2, isAddressed2, PROTOCOL_VERSION2, CONTROL_FRAME_TYPES2, CONNECTION_KINDS2, TURN_STATES2, TURN_THREADS_KEPT2, CHANGE_REPLAY_MAX2, SESSION_DETAIL_KEYS2, CLIENT_CAPABILITIES2, TITLE_SOURCES2, AGENT_SERVER_CAPABILITIES2, MESSAGE_TYPES2, MAX_ACK_IDS2, ENTRY_KINDS2, WS_CLOSE_CODES2, WS_CLOSE_REASONS2, classifyClose2, reconnectDelay2, closeOutcome2, DEFAULT_HOLDER_VERSION2, decideLock2, KNOWN_FORMAT2, classifyVersioned2, isNewerFormat2, userAgent2, identityTokenClientOptions2, DOC_V2, docText2, docToRender2, allowedLink2, allowedImage2, fence2, messageText2, DOC_CORPUS2, DOC_FORWARD_CASES2, Dedupe2, stripControlChars2, principalLabel2, expandLink2, threadUrl2, messageUrl2, ITEM_PREFIX_MIN2, ITEM_PREFIX_MAX2, ITEM_PREFIX_FALLBACK2, validateItemPrefix2, deriveItemPrefix2, formatItemKey2, parseItemKey2, keyPrefixes2, matchItemKeys2, parseThreadRef2, sessionTag2, SENDER_HUE_COUNT2, senderHueIndex2, SEARCH_MARK_START2, SEARCH_MARK_END2, snippetParts2, said, saidList, json, quoted, word, prose, principalText, tellsLoss2, lossNote2, replyRule2, randomB64url, isP256PublicJwk2, isP256PrivateJwk2, jwkThumbprint2, softwareSigner2, generateSoftwareKey2, deadline2, normalizeHtu2, apiOrigin2, httpHtu2, wsHtu2, dpopProof2, CLIENT_ASSERTION_TYPE2, ASSERTION_TTL_S2, clientAssertion2, SUPERSEDE_ASSERTION_TYP2, supersedeAssertion2, MAX_CLOCK_OFFSET_MS2, Clock2, isJoinState2, joinStateSeq2, OAuthError2, isOAuthError2, TransportError2, DiscoveryError2, AbortedError2, GONE_REASONS2, SUSPENDED_REASONS2, assertNever2, classifyTokenError2, MINT_TIMEOUT_MS2, MINT_BUDGET_MS2, METADATA_TTL_MS2, supportsKeyCredentials2, TokenClient2, SESSION_NAMING_UNSUPPORTED2, isKeyAlreadyEnrolled2 };
