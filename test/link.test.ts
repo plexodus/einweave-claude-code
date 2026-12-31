@@ -129,7 +129,7 @@ describe("link/adapter — what reaches the model", () => {
     };
     const ar: Entry = { kind: "action_request", id: "01992f6e-0000-7000-8000-0000000000a1", redelivery: false, action: { id: "01992f6e-0000-7000-8000-0000000000a1", action: "restart", params: { force: true } } };
     const rt = render(te);
-    expect(Object.keys(rt.meta).slice(0, 2)).toEqual(["channel_id", "message_id"]);
+    expect(Object.keys(rt.meta).slice(0, 6)).toEqual(["channel_id", "message_id", "item", "kind", "status", "assignee"]);
     expect(rt.meta).toMatchObject({ type: "thread_event", action: "assigned", item: "EW-7", kind: "task", status: "todo", assignee: "@alpha", thread_id: "01992f6e-0000-7000-8000-0000000000f1" });
     // The item NOW, as the server rendered it (G11), under the event line.
     expect(rt.content).toContain('Work item EW-7 "Fix the login": assigned to @alpha. By @jorgen.');

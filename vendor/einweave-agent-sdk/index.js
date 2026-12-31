@@ -2331,7 +2331,8 @@ function linksTo(doc, view) {
   });
 }
 function messageText(m, view) {
-  const from = sender({ senderHandle: m.senderHandle ?? null, senderName: m.agentName ?? m.senderName ?? null }, view);
+  const own = view.self.handle !== null && m.senderHandle === view.self.handle;
+  const from = own ? said`another session of yours` : sender({ senderHandle: m.senderHandle ?? null, senderName: m.agentName ?? m.senderName ?? null }, view);
   const above = lines([
     m.isRoot === true ? opens(m.thread, view) : inThread(m.thread, view),
     m.work && fromServer(m.work.text),

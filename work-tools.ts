@@ -91,6 +91,9 @@ export function labelOf(p: unknown, self: string | null | undefined): string | n
   );
 }
 
+/** Whether a thread is work: any kind but a conversation, one this build does not know included. */
+export const opensWork = (t: Pick<EntryThread, "kind"> | null | undefined): boolean => !!t && !CONVERSATION_KINDS.has(t.kind);
+
 /**
  * The thread a channel's row opens, as it is now (BD-115): an item filed with no text is its key, title and assignee.
  * A derived title only repeats the row's own words, so it is left out.
@@ -102,8 +105,8 @@ export function openedThread(t: EntryThread | null | undefined, self: string | n
     ...(t.titleSource === "derived" ? {} : { title: t.title }),
     kind: t.kind,
     status: t.status,
-    // A conversation has no assignee; every other kind is work.
-    ...(t.kind === "discussion" || t.kind === "question" ? {} : { assignee: labelOf(t.assignee, self) }),
+    // The row has no header (goal, fields, what is missing): it says where that is, and is not confirmed (server.ts).
+    ...(opensWork(t) ? { assignee: labelOf(t.assignee, self), more: `read_thread(thread_id: "${t.key}")` } : {}),
   };
 }
 

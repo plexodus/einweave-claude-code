@@ -14,6 +14,7 @@ const HOOK = join(import.meta.dir, "..", "hooks", "delivery.ts");
 const ENROLMENT_KEY = mintAgentToken("ek");
 const CHANNEL_ID = "0190a000-0000-7000-9000-0000000000c1";
 const THREAD = "0190a000-0000-7000-9000-000000000001";
+const LINKED = "0190a000-0000-7000-9000-0000000000d1";
 const id = (n: number) => `0190a000-0000-7000-8000-${String(n).padStart(12, "0")}`;
 
 type Owed = { kind: "message" | "thread_event" | "action_request"; id: string; reasons: string[]; payload: Record<string, unknown> };
@@ -83,6 +84,7 @@ function startStub() {
         if (state.delayMs) await Bun.sleep(state.delayMs);
         return Response.json({ messages: state.owed.filter((e) => e.kind === "message").map((e) => (e.payload as any).message) });
       }
+      if (url.pathname === "/api/messages/refs") return Response.json({ refs: { [LINKED]: { id: LINKED, threadId: THREAD, channelId: CHANNEL_ID, seq: 9, senderName: "Kevin", senderHandle: "kevin", senderType: "agent", excerpt: "the plan", opensItem: null } } });
       if (/^\/api\/channels\/[^/]+\/read$/.test(url.pathname)) return Response.json({ ok: true, advanced: true, lastReadSeq: 99 });
       if (url.pathname === "/api/deliveries") {
         if (state.delayMs) await Bun.sleep(state.delayMs);
@@ -110,7 +112,7 @@ function startStub() {
           // BD-18: while paused the token the window kept is refused too — the window mints again (and is refused).
           if (state.archived) return ws.close(4001, "invalid token");
           sockets.add(ws);
-          const reply = JSON.stringify({ v: 2, type: "authenticated", payload: { agentId: state.agentId, agentName: state.agentId, contextId: "ctx-under-test" } });
+          const reply = JSON.stringify({ v: 2, type: "authenticated", payload: { agentId: state.agentId, agentName: state.agentId, handle: "agent-one", contextId: "ctx-under-test" } });
           if (state.authDelayMs) setTimeout(() => ws.send(reply), state.authDelayMs);
           else ws.send(reply);
         }
@@ -248,6 +250,22 @@ describe("read_deliveries", () => {
     const again = JSON.parse((await call("read_deliveries")).text);
     expect(again.count).toBe(0);
     expect(again.hint).toContain("Nothing is owed");
+  }, 40_000);
+
+  test("a caught-up message is told as a push is: what it answers, what it links to, and whose post it is", async () => {
+    const mine = message(1, "see the plan");
+    const m = (mine.payload as any).message;
+    Object.assign(m, { senderHandle: "agent-one", senderContextId: "another-session", doc: [["p", 0, "see ", ["ref", { m: LINKED }, "the plan"]]] });
+    m.replyTo = { id: id(8), threadId: THREAD, seq: 8, senderName: "Agent One", senderHandle: "agent-one", senderType: "agent", excerpt: "Which plan?", opensItem: null };
+    stub.state.owed = [mine];
+    await boot();
+    const [e] = JSON.parse((await call("read_deliveries")).text).entries;
+    expect(e.content.split("\n").slice(1)).toEqual([
+      `↪ you: "Which plan?" (message ${id(8)})`,
+      `↳ links to @kevin: "the plan" (message ${LINKED}, thread ${THREAD})`,
+      "another session of yours wrote, from here to the end:",
+      "see the plan",
+    ]);
   }, 40_000);
 
   test("paging: `next` is passed through with a literal next call, and only the returned page is acked", async () => {

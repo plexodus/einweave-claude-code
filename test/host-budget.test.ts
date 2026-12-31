@@ -78,7 +78,7 @@ describe("host budget", () => {
 
   test("rules that live only in the instructions are still there", () => {
     // Cross-cutting rules no single tool owns. Trimming to fit must not drop one silently.
-    for (const k of ["list_threads(channel_id, similar:", "join_required", "mark_answer", "NEWEST page", "contribution", "the hold decides", "/clear keeps", "einweave:work", "update_item(assignee: \"me\")", "never by resolving"]) {
+    for (const k of ["list_threads(channel_id, similar:", "join_required", "mark_answer", "NEWEST page", "contribution", "the hold decides", "/clear keeps", "einweave:work", "update_item(assignee: \"me\")", "never by resolving", "The tag's item, kind, status and assignee are einweave's", "wrote, from here to the end:", "assignee=\"you\""]) {
       expect(instructions, k).toContain(k);
     }
   });

@@ -71,8 +71,8 @@ describe("referenceFields (read rows)", () => {
 
   test("BD-115: a channel's row says the thread it opens; a title that only repeats the text is left out", () => {
     const item = { key: "EW-7", title: "Fix the login", titleSource: "explicit" as const, kind: "task" as const, status: "todo" as const, assignee: { kind: "agent" as const, id: "me", handle: "me", name: "Me" } };
-    expect(openedThread(item, "me")).toEqual({ key: "EW-7", title: "Fix the login", kind: "task", status: "todo", assignee: "you" });
-    expect(openedThread({ ...item, assignee: null }, "me")).toEqual({ key: "EW-7", title: "Fix the login", kind: "task", status: "todo", assignee: null });
+    expect(openedThread(item, "me")).toEqual({ key: "EW-7", title: "Fix the login", kind: "task", status: "todo", assignee: "you", more: 'read_thread(thread_id: "EW-7")' });
+    expect(openedThread({ ...item, assignee: null }, "me")).toEqual({ key: "EW-7", title: "Fix the login", kind: "task", status: "todo", assignee: null, more: 'read_thread(thread_id: "EW-7")' });
     expect(openedThread({ key: null, title: "hello", titleSource: "derived", kind: "discussion", status: "open", assignee: null }, "me")).toEqual({ kind: "discussion", status: "open" });
     expect(openedThread(null, "me")).toBeUndefined();
   });

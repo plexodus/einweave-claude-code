@@ -95,7 +95,7 @@ import { readLocal, localUi, localForModel, gitBranch, type LocalUi } from "./lo
 import { readSees, writeSees, seesLocal, sweepSees, writeHidden, readHidden, type WindowId } from "./local-share";
 import { asScope, MAX_SCOPE_CHANNELS, readScopeDefault, scopeDefaultFile, writeScopeDefault, type StoredScope } from "./scope-default";
 import { resolveStateDir, migrateLegacyState, sweepMigrationTemps } from "./state-dir";
-import { WORK_TOOLS, callWorkTool, labelOf, openedThread, type WorkDeps } from "./work-tools";
+import { WORK_TOOLS, callWorkTool, labelOf, openedThread, opensWork, type WorkDeps } from "./work-tools";
 import { listAnswer, refuseWithTakeable, similarAnswer, threadListAsk, THREADS_PAGE_MAX } from "./thread-list";
 import { queryRefusalError, queryRefusalText } from "./query-refusal";
 import { resolveOptionalThreadArg, resolveThreadArg, THREAD_REF_DOC, type ResolveRef } from "./thread-ref";
@@ -5112,7 +5112,9 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
         }
 
         const mark = channelMark(sinceSeq ?? 0, data);
-        confirmReturned(messages.map((m: any) => m.id), who);
+        // An item's opening row is not the item (no goal, no fields): still owed, so it comes in full as a push or from
+        // read_deliveries. No other entry says what a newly filed item is.
+        confirmReturned((data.messages ?? []).filter((m: any) => !opensWork(m.thread)).map((m: any) => m.id), who);
 
         return {
           content: [
