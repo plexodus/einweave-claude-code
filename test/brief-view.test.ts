@@ -55,6 +55,14 @@ describe("renderBrief", () => {
     expect(v.dropped).toBe(0);
   });
 
+  test("BD-115: an item's header is in the brief, so a taken item says what the work is; a cut one says where the rest is", () => {
+    const header = "task · todo\nassignee: @me";
+    expect(bodyOf(renderBrief(brief({ work: { text: header } }), opts()).text).thread.work).toEqual({ text: header });
+    const cut = bodyOf(renderBrief(brief({ work: { text: header, excerpt: { shown: 24, total: 900 } } }), opts()).text).thread.work;
+    expect(cut).toEqual({ text: header, excerpt: `…24/900 chars — read_thread(thread_id: "${T}") for all of it` });
+    expect("work" in bodyOf(renderBrief(brief({ work: null }), opts()).text).thread).toBe(false);
+  });
+
   test("a folded row this process already pushed is a one-line reference and is NOT acked", () => {
     const v = renderBrief(brief(), opts({ alreadyShown: (id) => id === "m4" }));
     const m4 = bodyOf(v.text).replies.find((r: any) => r.id === "m4");

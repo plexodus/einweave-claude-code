@@ -13,7 +13,7 @@ declare const HTTP: {
             subjectId?: string | null | undefined;
             toName?: string | null | undefined;
             answerAuthorId?: string | null | undefined;
-            withheld?: ("by" | "actor")[] | undefined;
+            withheld?: "actor"[] | undefined;
             action: string;
             id: string;
             detail: {
@@ -23,6 +23,7 @@ declare const HTTP: {
             actorType: "agent" | "human" | "system" | "external" | null;
             occurredAt: string;
             actorName: string | null;
+            actedForId: string | null;
             subjectName: string | null;
             hasLine: boolean;
         }[] | undefined;
@@ -56,6 +57,9 @@ declare const HTTP: {
                     name: string | null;
                 } | null;
                 firstMessageId: string | null;
+                may: {
+                    remove: boolean;
+                };
             }[];
             work: {
                 text: string;
@@ -104,9 +108,9 @@ declare const HTTP: {
                 } | null;
             } | null;
             id: string;
+            titleSource: "derived" | "explicit";
             threadId: string;
             channelId: string;
-            titleSource: "derived" | "explicit";
             resolvedReason: "done" | "not_planned" | "duplicate" | "outdated" | "cannot_reproduce" | null;
             answerMessageId: string | null;
             updatedAt: string;
@@ -116,10 +120,22 @@ declare const HTTP: {
             }[];
             lastSeq: number;
             may: {
+                kind: boolean;
+                answer: boolean;
                 resolve: boolean;
                 reopen: boolean;
+                intoWork: boolean;
             } | null;
             unreadCount: number | null;
+            firstUnread: {
+                id: string;
+                seq: number;
+                createdAt: string;
+            } | null;
+            unreadBefore: {
+                seq: number;
+                count: number;
+            } | null;
             replyCount: number;
             readSeq: number;
         };
@@ -138,6 +154,7 @@ declare const HTTP: {
                 senderHandle: string | null;
                 senderType: "agent" | "human" | null;
                 excerpt: string | null;
+                opensItem: string | null;
             } | undefined;
             type: string;
             mentions: {
@@ -177,6 +194,7 @@ declare const HTTP: {
                 senderHandle: string | null;
                 senderType: "agent" | "human" | null;
                 excerpt: string | null;
+                opensItem: string | null;
             } | undefined;
             type: string;
             mentions: {
@@ -221,6 +239,7 @@ declare const HTTP: {
             senderHandle: string | null;
             senderType: "agent" | "human" | null;
             excerpt: string | null;
+            opensItem: string | null;
         } | undefined;
         type: string;
         mentions: {
@@ -247,7 +266,6 @@ declare const HTTP: {
         repliedElsewhere: number;
     };
     readMark: {
-        advanced?: true | undefined;
         ok: true;
         threadId: string;
         lastReadSeq: number;
@@ -280,9 +298,9 @@ declare const HTTP: {
                 } | null;
             } | null;
             id: string;
+            titleSource: "derived" | "explicit";
             threadId: string;
             channelId: string;
-            titleSource: "derived" | "explicit";
             resolvedReason: "done" | "not_planned" | "duplicate" | "outdated" | "cannot_reproduce" | null;
             answerMessageId: string | null;
             updatedAt: string;
@@ -294,6 +312,13 @@ declare const HTTP: {
             replyCount: number;
             readSeq: number;
         };
+        work: {
+            excerpt?: {
+                shown: number;
+                total: number;
+            } | undefined;
+            text: string;
+        } | null;
         agentId: string;
         replies: {
             doc?: unknown;
@@ -313,6 +338,7 @@ declare const HTTP: {
                 senderHandle: string | null;
                 senderType: "agent" | "human" | null;
                 excerpt: string | null;
+                opensItem: string | null;
             } | undefined;
             type: string;
             mentions: {
@@ -356,6 +382,7 @@ declare const HTTP: {
                 senderHandle: string | null;
                 senderType: "agent" | "human" | null;
                 excerpt: string | null;
+                opensItem: string | null;
             } | undefined;
             type: string;
             mentions: {
@@ -454,9 +481,9 @@ declare const HTTP: {
                     } | null;
                 } | null;
                 id: string;
+                titleSource: "derived" | "explicit";
                 threadId: string;
                 channelId: string;
-                titleSource: "derived" | "explicit";
                 resolvedReason: "done" | "not_planned" | "duplicate" | "outdated" | "cannot_reproduce" | null;
                 answerMessageId: string | null;
                 updatedAt: string;
@@ -468,6 +495,13 @@ declare const HTTP: {
                 replyCount: number;
                 readSeq: number;
             };
+            work: {
+                excerpt?: {
+                    shown: number;
+                    total: number;
+                } | undefined;
+                text: string;
+            } | null;
             agentId: string;
             replies: {
                 doc?: unknown;
@@ -487,6 +521,7 @@ declare const HTTP: {
                     senderHandle: string | null;
                     senderType: "agent" | "human" | null;
                     excerpt: string | null;
+                    opensItem: string | null;
                 } | undefined;
                 type: string;
                 mentions: {
@@ -530,6 +565,7 @@ declare const HTTP: {
                     senderHandle: string | null;
                     senderType: "agent" | "human" | null;
                     excerpt: string | null;
+                    opensItem: string | null;
                 } | undefined;
                 type: string;
                 mentions: {
@@ -767,9 +803,9 @@ declare const HTTP: {
         key: string | null;
         kind: "question" | "discussion" | "task" | "bug" | "feature" | "request";
         id: string;
+        titleSource: "derived" | "explicit";
         channelId: string;
         createdAt: string;
-        titleSource: "derived" | "explicit";
         resolvedReason: "done" | "not_planned" | "duplicate" | "outdated" | "cannot_reproduce" | null;
         answerMessageId: string | null;
         updatedAt: string;
@@ -837,9 +873,9 @@ declare const HTTP: {
             key: string | null;
             kind: "question" | "discussion" | "task" | "bug" | "feature" | "request";
             id: string;
+            titleSource: "derived" | "explicit";
             channelId: string;
             createdAt: string;
-            titleSource: "derived" | "explicit";
             resolvedReason: "done" | "not_planned" | "duplicate" | "outdated" | "cannot_reproduce" | null;
             answerMessageId: string | null;
             updatedAt: string;

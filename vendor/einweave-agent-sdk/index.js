@@ -1,40 +1,49 @@
 import {
-  CONNECTION_KINDS,
-  Clock,
-  MAX_ACK_IDS,
-  PROTOCOL_VERSION,
-  SENDER_HUE_COUNT,
-  SESSION_DETAIL_KEYS,
-  TURN_STATES,
-  TURN_THREADS_KEPT,
-  TokenClient,
-  WS_CLOSE_REASONS,
-  apiOrigin,
-  assertNever,
-  classifyClose,
-  classifyTokenError,
-  closeOutcome,
-  deadline,
-  dpopProof,
-  generateSoftwareKey,
-  httpHtu,
-  isAddressed,
-  isKeyAlreadyEnrolled,
-  isOAuthError,
-  joinStateSeq,
-  lossNote,
-  parseThreadRef,
-  principalLabel,
+  isResendSafe,
+  isAddressed2,
+  PROTOCOL_VERSION2,
+  CONNECTION_KINDS2,
+  TURN_STATES2,
+  TURN_THREADS_KEPT2,
+  CHANGE_REPLAY_MAX2,
+  SESSION_DETAIL_KEYS2,
+  MAX_ACK_IDS2,
+  WS_CLOSE_REASONS2,
+  classifyClose2,
+  reconnectDelay2,
+  closeOutcome2,
+  userAgent2,
+  principalLabel2,
+  parseThreadRef2,
+  sessionTag2,
+  SENDER_HUE_COUNT2,
+  senderHueIndex2,
+  said,
+  saidList,
+  json,
+  quoted,
+  word,
+  prose,
+  principalText,
+  tellsLoss2,
+  lossNote2,
   randomB64url,
-  reconnectDelay,
-  senderHueIndex,
-  sessionTag,
-  softwareSigner,
-  supportsKeyCredentials,
-  tellsLoss,
-  userAgent,
-  wsHtu
-} from "./index-za9n3619.js";
+  softwareSigner2,
+  generateSoftwareKey2,
+  deadline2,
+  apiOrigin2,
+  httpHtu2,
+  wsHtu2,
+  dpopProof2,
+  Clock2,
+  joinStateSeq2,
+  isOAuthError2,
+  assertNever2,
+  classifyTokenError2,
+  supportsKeyCredentials2,
+  TokenClient2,
+  isKeyAlreadyEnrolled2
+} from "./index-xs5whrwf.js";
 
 // src/runtime/runtime.ts
 function unref(handle) {
@@ -209,7 +218,7 @@ var DEFAULT_LIVENESS_MS = 90000;
 var DEFAULT_STANDBY_RETRY_MS = 30000;
 var DEFAULT_BUFFER_SIZE = 1000;
 var DEFAULT_RECONCILE_MS = 15 * 60000;
-var CHANGE_SEEN_KEPT = 1000;
+var CHANGE_SEEN_KEPT = CHANGE_REPLAY_MAX2;
 var RECONCILE_PAGE = 200;
 var DEFAULT_STATUS_BUFFER_SIZE = 100;
 var SETTLED_MAX = 1e4;
@@ -302,7 +311,7 @@ class Session {
     if (!opts || typeof opts !== "object" || opts.kind === undefined) {
       throw new TypeError('session options with kind are required: client.session({ kind: "session" | "gateway" | "observer" })');
     }
-    if (!CONNECTION_KINDS.includes(opts.kind)) {
+    if (!CONNECTION_KINDS2.includes(opts.kind)) {
       throw new TypeError(`session kind must be "gateway", "session" or "observer", not ${JSON.stringify(opts.kind)}`);
     }
     let resolve;
@@ -387,7 +396,7 @@ class Session {
     this.scheduleAcks();
   }
   turn(state) {
-    if (!TURN_STATES.includes(state))
+    if (!TURN_STATES2.includes(state))
       return;
     if (state === this.turnState)
       return;
@@ -403,7 +412,7 @@ class Session {
       if (typeof id !== "string" || id.length === 0 || next.includes(id))
         continue;
       next.push(id);
-      if (next.length === TURN_THREADS_KEPT)
+      if (next.length === TURN_THREADS_KEPT2)
         break;
     }
     this.turnClaims = true;
@@ -414,7 +423,7 @@ class Session {
     this.turnClaims = true;
     if (typeof id !== "string" || id.length === 0 || this.turnThreadList.includes(id))
       return;
-    this.turnThreadList = [id, ...this.turnThreadList].slice(0, TURN_THREADS_KEPT);
+    this.turnThreadList = [id, ...this.turnThreadList].slice(0, TURN_THREADS_KEPT2);
     this.scheduleTurn();
   }
   removeTurnThread(id) {
@@ -522,7 +531,7 @@ class Session {
     this.finish({ kind: "drain" });
   }
   wsUrl() {
-    return `${this.client.apiUrl().replace(/^http/, "ws")}/ws?v=${PROTOCOL_VERSION}`;
+    return `${this.client.apiUrl().replace(/^http/, "ws")}/ws?v=${PROTOCOL_VERSION2}`;
   }
   emitStatus(s) {
     const dropped = this.statusChannel.push(s);
@@ -666,7 +675,7 @@ class Session {
       try {
         sock.send(JSON.stringify({
           type: "auth",
-          v: PROTOCOL_VERSION,
+          v: PROTOCOL_VERSION2,
           token: cred.token,
           dpop: cred.dpop,
           lastSeq: this.seq.saved,
@@ -698,7 +707,7 @@ class Session {
       this.authenticatedAt = null;
       const code = ev.code;
       const reason = ev.reason || undefined;
-      const cls = classifyClose(code, reason);
+      const cls = classifyClose2(code, reason);
       if (cls !== this.lastClose.cls)
         this.reconnectAttempt = 0;
       this.lastClose = { cls, code, reason };
@@ -711,20 +720,20 @@ class Session {
           const holder = h && typeof h.pid === "number" ? { pid: h.pid, ...h.version !== undefined ? { version: h.version } : {} } : undefined;
           this.finish({
             kind: "superseded",
-            close: closeOutcome(cls, code, reason, { myVersion: this.client.softwareVersion(), ...holder ? { holder } : {} })
+            close: closeOutcome2(cls, code, reason, { myVersion: this.client.softwareVersion(), ...holder ? { holder } : {} })
           });
           this.lock?.markLost();
         });
         return;
       }
       if (cls === "too-old" || cls === "session-in-use" || cls === "gateway-taken-over" || cls === "kind-not-allowed" || cls === "conversation-replaced" || cls === "protocol-unsupported") {
-        const outcome = closeOutcome(cls, code, reason, { myVersion: this.client.softwareVersion() });
+        const outcome = closeOutcome2(cls, code, reason, { myVersion: this.client.softwareVersion() });
         this.finish({ kind: stopKindFromClose(outcome), close: outcome });
         return;
       }
-      if (cls === "revoked" && reason === WS_CLOSE_REASONS.sessionRevoked)
+      if (cls === "revoked" && reason === WS_CLOSE_REASONS2.sessionRevoked)
         this.client.sessionRevoked(this.sockGrant?.sessionId ?? null);
-      if (cls === "revoked" && (reason === WS_CLOSE_REASONS.installationRevoked || reason === WS_CLOSE_REASONS.installationLocked)) {
+      if (cls === "revoked" && (reason === WS_CLOSE_REASONS2.installationRevoked || reason === WS_CLOSE_REASONS2.installationLocked)) {
         this.client.installationRevoked(this.sockGrant?.installationId ?? null).catch(() => "absent").then((r) => {
           if (this.ws !== null && this.ws !== sock)
             return;
@@ -734,14 +743,14 @@ class Session {
           } else {
             this.finish({
               kind: "revoked",
-              close: closeOutcome(cls, code, reason, { keyDeleted: r === "deleted", myVersion: this.client.softwareVersion() })
+              close: closeOutcome2(cls, code, reason, { keyDeleted: r === "deleted", myVersion: this.client.softwareVersion() })
             });
           }
         });
         return;
       }
       if (cls === "revoked") {
-        this.finish({ kind: "revoked", close: closeOutcome(cls, code, reason, { myVersion: this.client.softwareVersion() }) });
+        this.finish({ kind: "revoked", close: closeOutcome2(cls, code, reason, { myVersion: this.client.softwareVersion() }) });
         return;
       }
       if (authenticatedFor >= REMINT_REARM_MS)
@@ -805,7 +814,7 @@ class Session {
       return;
     if (!immediate)
       this.reconnectAttempt++;
-    let delayMs = immediate ? 0 : reconnectDelay(this.reconnectAttempt, this.lastClose.cls, this.rt.random);
+    let delayMs = immediate ? 0 : reconnectDelay2(this.reconnectAttempt, this.lastClose.cls, this.rt.random);
     if (delayMs === null)
       return;
     if (minDelayMs > delayMs)
@@ -866,8 +875,8 @@ class Session {
       return;
     for (const how of ["model", "dismissed"]) {
       const queued = [...this.acks[how]];
-      for (let i = 0;i < queued.length; i += MAX_ACK_IDS) {
-        const ids = queued.slice(i, i + MAX_ACK_IDS);
+      for (let i = 0;i < queued.length; i += MAX_ACK_IDS2) {
+        const ids = queued.slice(i, i + MAX_ACK_IDS2);
         if (!this.sendJson({ type: "ack", ids, how }))
           return;
         for (const id of ids)
@@ -997,7 +1006,7 @@ class Session {
     if (typeof parsed !== "object" || parsed === null)
       return;
     const env = parsed;
-    if (env.v !== undefined && env.v !== PROTOCOL_VERSION || typeof env.type !== "string")
+    if (env.v !== undefined && env.v !== PROTOCOL_VERSION2 || typeof env.type !== "string")
       return;
     const fresh = typeof env.seq !== "number" || env.seq > this.seq.last;
     if (typeof env.seq === "number" && Number.isSafeInteger(env.seq))
@@ -1206,7 +1215,7 @@ class Session {
 function entryFrom(f, redelivery = f.payload.redelivery === true) {
   switch (f.type) {
     case "message": {
-      const { message, deliveryReasons, addressed } = f.payload;
+      const { message, thread, work, deliveryReasons, addressed } = f.payload;
       if (!message || typeof message.id !== "string")
         return null;
       const reasons = Array.isArray(deliveryReasons) ? deliveryReasons : [];
@@ -1217,8 +1226,10 @@ function entryFrom(f, redelivery = f.payload.redelivery === true) {
         message: {
           ...message,
           doc: message.doc,
+          thread,
+          work,
           deliveryReasons: reasons,
-          addressed: typeof addressed === "boolean" ? addressed : isAddressed(reasons)
+          addressed: typeof addressed === "boolean" ? addressed : isAddressed2(reasons)
         }
       };
     }
@@ -1243,7 +1254,7 @@ function pendingMeta(entry) {
 }
 function pickDetails(d) {
   const out = {};
-  for (const k of SESSION_DETAIL_KEYS) {
+  for (const k of SESSION_DETAIL_KEYS2) {
     const v = d[k];
     if (typeof v === "string" && v.length > 0)
       out[k] = v;
@@ -1272,13 +1283,13 @@ function withDetails(base, details) {
   if (!details)
     return { ...base };
   const out = { ...base };
-  for (const k of SESSION_DETAIL_KEYS)
+  for (const k of SESSION_DETAIL_KEYS2)
     delete out[k];
   return { ...out, ...details };
 }
 
 // src/runtime/sdk-version.generated.ts
-var SDK_VERSION = "0.61.0";
+var SDK_VERSION = "0.63.0";
 
 // src/runtime/api.ts
 var HTTP_TIMEOUT_MS = 20000;
@@ -1300,10 +1311,6 @@ function isApiRequestError(e) {
   return typeof o === "object" && o !== null && o.name === "ApiRequestError" && typeof o.status === "number";
 }
 var BUSY_RETRY_CAP_MS = 5000;
-function isParserBusy(json) {
-  const o = json;
-  return typeof o === "object" && o !== null && (o.code === "parser_busy" || o.error === "parser_busy");
-}
 function busyWait(rt, ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted)
@@ -1322,9 +1329,9 @@ function busyWait(rt, ms, signal) {
 function withClientMsgId(body) {
   return { ...body, clientMsgId: body.clientMsgId ?? crypto.randomUUID() };
 }
-async function request(rt, client, method, path, opts, retried = false, busyRetried = false) {
+async function request(rt, client, method, path, opts, retried = false, resent = false) {
   const auth = await client.httpAuth(method, path);
-  const dl = opts.signal ? undefined : deadline(HTTP_TIMEOUT_MS);
+  const dl = opts.signal ? undefined : deadline2(HTTP_TIMEOUT_MS);
   let res;
   let text;
   try {
@@ -1335,7 +1342,7 @@ async function request(rt, client, method, path, opts, retried = false, busyRetr
         Authorization: auth.headers.Authorization,
         DPoP: auth.headers.DPoP,
         "Content-Type": "application/json",
-        "User-Agent": userAgent(SDK_VERSION, {
+        "User-Agent": userAgent2(SDK_VERSION, {
           softwareId: client.softwareId(),
           softwareVersion: client.softwareVersion(),
           runtimeName: rt.userAgent.runtimeName,
@@ -1363,10 +1370,10 @@ async function request(rt, client, method, path, opts, retried = false, busyRetr
     } else {
       client.invalidateAccess(auth.token);
     }
-    return request(rt, client, method, path, opts, true, busyRetried);
+    return request(rt, client, method, path, opts, true, resent);
   }
   const retryAfterS = Number(res.headers.get("retry-after")) || undefined;
-  if (res.status === 503 && !busyRetried && isParserBusy(json)) {
+  if (res.status === 503 && !resent && isResendSafe(json)) {
     await busyWait(rt, Math.min((retryAfterS ?? 1) * 1000, BUSY_RETRY_CAP_MS), opts.signal);
     return request(rt, client, method, path, opts, retried, true);
   }
@@ -1433,7 +1440,7 @@ function createApi(rt, client) {
       keys: (p) => req("GET", `/api/threads/keys${qs({ workspace: p.workspace, keys: p.keys.join(",") })}`),
       resolveRef: async (input, workspace) => {
         const ws = workspace ?? await req("GET", "/api/me/workspace");
-        const ref = parseThreadRef(input, ws.links);
+        const ref = parseThreadRef2(input, ws.links);
         if (ref.kind === "id")
           return { ok: true, threadId: ref.threadId, via: "id" };
         if (ref.kind === "url")
@@ -1504,12 +1511,12 @@ function createApi(rt, client) {
     },
     deliveries: {
       list: (opts = {}) => {
-        const qs2 = new URLSearchParams;
+        const qs = new URLSearchParams;
         if (opts.limit !== undefined)
-          qs2.set("limit", String(opts.limit));
+          qs.set("limit", String(opts.limit));
         if (opts.after !== undefined)
-          qs2.set("after", opts.after);
-        const q = qs2.toString();
+          qs.set("after", opts.after);
+        const q = qs.toString();
         return req("GET", q ? `/api/deliveries?${q}` : "/api/deliveries");
       }
     }
@@ -1529,18 +1536,18 @@ async function pollDeviceCode(rt, poll, auth, opts = {}) {
   });
   let intervalS = Math.max(1, auth.interval || 5);
   let extraS = 0;
-  const deadline2 = rt.clock.now() + auth.expires_in * 1000;
+  const deadline = rt.clock.now() + auth.expires_in * 1000;
   for (;; ) {
     await sleep((intervalS + extraS) * 1000);
     extraS = 0;
     if (opts.signal?.aborted)
       return { ok: false, error: "cancelled" };
-    if (rt.clock.now() > deadline2)
+    if (rt.clock.now() > deadline)
       return { ok: false, error: "expired_token" };
     try {
       return { ok: true, grant: await poll() };
     } catch (e) {
-      const a = classifyTokenError(e);
+      const a = classifyTokenError2(e);
       switch (a.kind) {
         case "pending":
         case "transient":
@@ -1563,9 +1570,9 @@ async function pollDeviceCode(rt, poll, auth, opts = {}) {
         case "update_required":
         case "too_old":
         case "refused":
-          return { ok: false, error: isOAuthError(e) ? e.error : e instanceof Error ? e.message : String(e) };
+          return { ok: false, error: isOAuthError2(e) ? e.error : e instanceof Error ? e.message : String(e) };
         default:
-          return assertNever(a);
+          return assertNever2(a);
       }
     }
   }
@@ -1576,7 +1583,7 @@ var EXPIRY_SLACK_MS = 60000;
 var STOP_CODES = new Set(["refused", "session_limit", "too_old", "server_mismatch", "corrupt_state", "update_required", "clock"]);
 var UNUSABLE_FILE = new Set(["EACCES", "EPERM", "EISDIR"]);
 function tooOldMinimum(e) {
-  return isOAuthError(e) ? e.description?.match(/>=\s*(\d+\.\d+\.\d+)/)?.[1] : undefined;
+  return isOAuthError2(e) ? e.description?.match(/>=\s*(\d+\.\d+\.\d+)/)?.[1] : undefined;
 }
 function readRefused(e, a) {
   const refused = () => new AgentClientError({ code: "refused", message: e instanceof Error ? e.message : String(e), cause: e });
@@ -1602,7 +1609,7 @@ function readRefused(e, a) {
     case "slow_down":
       return refused();
     default:
-      return assertNever(a);
+      return assertNever2(a);
   }
 }
 
@@ -1629,8 +1636,8 @@ class AgentClient {
   constructor(rt, opts) {
     this.rt = rt;
     this.opts = opts;
-    this.clock = new Clock(() => rt.clock.now());
-    this.tokens = new TokenClient({
+    this.clock = new Clock2(() => rt.clock.now());
+    this.tokens = new TokenClient2({
       clock: this.clock,
       clientId: opts.softwareId,
       softwareId: opts.softwareId,
@@ -1641,7 +1648,7 @@ class AgentClient {
     this.api = createApi(rt, this);
   }
   static async open(rt, opts) {
-    apiOrigin(opts.apiUrl);
+    apiOrigin2(opts.apiUrl);
     return new AgentClient(rt, opts);
   }
   apiUrl() {
@@ -1675,7 +1682,7 @@ class AgentClient {
   }
   async httpAuth(method, path) {
     const a = await this.current();
-    const proof = await dpopProof(a.signer, this.clock, { htm: method, htu: httpHtu(this.opts.apiUrl, path), accessToken: a.token, nonce: this.resourceNonce });
+    const proof = await dpopProof2(a.signer, this.clock, { htm: method, htu: httpHtu2(this.opts.apiUrl, path), accessToken: a.token, nonce: this.resourceNonce });
     return { token: a.token, headers: { Authorization: `DPoP ${a.token}`, DPoP: proof } };
   }
   noteResourceNonce(nonce) {
@@ -1690,7 +1697,7 @@ class AgentClient {
     return { token: a.token, dpop: await this.wsProof(a) };
   }
   wsProof(a) {
-    return dpopProof(a.signer, this.clock, { htm: "GET", htu: wsHtu(this.opts.apiUrl), accessToken: a.token });
+    return dpopProof2(a.signer, this.clock, { htm: "GET", htu: wsHtu2(this.opts.apiUrl), accessToken: a.token });
   }
   invalidateAccess(tokenUsed) {
     if (tokenUsed !== undefined && this.access?.token !== tokenUsed)
@@ -1768,10 +1775,10 @@ class AgentClient {
       throw new AgentClientError({ code: "not_enrolled", message: "no installation on this store — enrol first" });
     this.assertInstalledHere(record);
     const meta = await this.tokens.discover(record.installation.apiUrl, signal);
-    if (!supportsKeyCredentials(meta)) {
+    if (!supportsKeyCredentials2(meta)) {
       throw new AgentClientError({ code: "refused", message: "this einweave server does not support key credentials (RFC-016)" });
     }
-    const signer = this.opts.signer ?? await softwareSigner(record.privateJwk);
+    const signer = this.opts.signer ?? await softwareSigner2(record.privateJwk);
     if (signer.jkt !== record.installation.jkt) {
       throw new AgentClientError({ code: "refused", message: "the store's key does not match its installation" });
     }
@@ -1809,15 +1816,15 @@ class AgentClient {
   assertInstalledHere(record) {
     let installedOrigin;
     try {
-      installedOrigin = apiOrigin(record.installation.apiUrl);
+      installedOrigin = apiOrigin2(record.installation.apiUrl);
     } catch (e) {
       throw new AgentClientError({
         code: "server_mismatch",
         message: `this store's credentials carry an unreadable apiUrl (${JSON.stringify(record.installation.apiUrl)}: ${e instanceof Error ? e.message : String(e)}) — re-enrol (or log in again) for ${this.opts.apiUrl}`,
-        configuredApiUrl: apiOrigin(this.opts.apiUrl)
+        configuredApiUrl: apiOrigin2(this.opts.apiUrl)
       });
     }
-    const configuredOrigin = apiOrigin(this.opts.apiUrl);
+    const configuredOrigin = apiOrigin2(this.opts.apiUrl);
     if (installedOrigin !== configuredOrigin) {
       throw new AgentClientError({
         code: "server_mismatch",
@@ -1828,7 +1835,7 @@ class AgentClient {
     }
   }
   async mintRefused(e) {
-    const a = classifyTokenError(e);
+    const a = classifyTokenError2(e);
     switch (a.kind) {
       case "installation_gone":
         await this.opts.store.clear();
@@ -1864,13 +1871,13 @@ class AgentClient {
       case "slow_down":
         return new AgentClientError({ code: "refused", cause: e });
       default:
-        return assertNever(a);
+        return assertNever2(a);
     }
   }
   toClientError(e) {
     if (isAgentClientError(e))
       return e;
-    if (isOAuthError(e))
+    if (isOAuthError2(e))
       return new AgentClientError({ code: "network", message: `${e.error} (${e.status})`, cause: e });
     return new AgentClientError({ code: "network", message: e instanceof Error ? e.message : String(e), cause: e });
   }
@@ -1933,14 +1940,14 @@ class AgentClient {
       if (await this.opts.store.read() || await this.opts.store.isNewer?.())
         return null;
       const meta = await this.discoverOrRefuse(signal);
-      let key = await generateSoftwareKey();
+      let key = await generateSoftwareKey2();
       let g;
       try {
         g = await this.tokens.enrolWithKey(meta, key.signer, { enrolmentKey, installationName }, { signal });
       } catch (e) {
-        if (!isKeyAlreadyEnrolled(e))
+        if (!isKeyAlreadyEnrolled2(e))
           throw this.toClientError(e);
-        key = await generateSoftwareKey();
+        key = await generateSoftwareKey2();
         g = await this.tokens.enrolWithKey(meta, key.signer, { enrolmentKey, installationName }, { signal }).catch((e2) => {
           throw this.toClientError(e2);
         });
@@ -1952,7 +1959,7 @@ class AgentClient {
   async enrolWithAuthorizationCode(p, installationName, opts = {}) {
     await this.refuseOverNewer();
     const meta = await this.discoverOrRefuse();
-    const key = opts.key ?? await generateSoftwareKey();
+    const key = opts.key ?? await generateSoftwareKey2();
     const g = await this.tokens.exchangeCode(meta, key.signer, p).catch((e) => {
       throw this.toClientError(e);
     });
@@ -1965,16 +1972,16 @@ class AgentClient {
     const auth = await this.tokens.deviceAuthorization(meta, installationName).catch((e) => {
       throw this.toClientError(e);
     });
-    let key = await generateSoftwareKey();
+    let key = await generateSoftwareKey2();
     let freshKeyUsed = false;
     const poll = async () => {
       try {
         return await this.tokens.pollDeviceCode(meta, key.signer, auth.device_code);
       } catch (e) {
-        if (!isKeyAlreadyEnrolled(e) || freshKeyUsed)
+        if (!isKeyAlreadyEnrolled2(e) || freshKeyUsed)
           throw e;
         freshKeyUsed = true;
-        key = await generateSoftwareKey();
+        key = await generateSoftwareKey2();
         return await this.tokens.pollDeviceCode(meta, key.signer, auth.device_code);
       }
     };
@@ -2013,7 +2020,7 @@ class AgentClient {
     const meta = await this.tokens.discover(this.opts.apiUrl, signal).catch((e) => {
       throw this.toClientError(e);
     });
-    if (!supportsKeyCredentials(meta)) {
+    if (!supportsKeyCredentials2(meta)) {
       throw new AgentClientError({ code: "refused", message: "this einweave server does not support key credentials (RFC-016)" });
     }
     return meta;
@@ -2067,7 +2074,7 @@ class AgentClient {
             installationId: previous.installation.installationId,
             joinState: previous.joinState,
             attempt: oldAttempt,
-            signer: await softwareSigner(previous.privateJwk)
+            signer: await softwareSigner2(previous.privateJwk)
           }
         }, { signal });
         superseded = answer === null || answer === previous.installation.installationId;
@@ -2087,7 +2094,7 @@ class AgentClient {
       try {
         await this.revokeRecord(previous, oldAttempt, signal);
       } catch (e) {
-        if (isOAuthError(e) && e.error === "invalid_client" && e.description === "installation_revoked")
+        if (isOAuthError2(e) && e.error === "invalid_client" && e.description === "installation_revoked")
           return;
         try {
           opts.onPreviousRevokeFailed?.(previous.installation, e);
@@ -2100,7 +2107,7 @@ class AgentClient {
   }
   async revokeRecord(record, attempt, signal) {
     const oldMeta = await this.tokens.discover(record.installation.apiUrl, signal);
-    const signer = await softwareSigner(record.privateJwk);
+    const signer = await softwareSigner2(record.privateJwk);
     await this.tokens.revoke(oldMeta, signer, { installationId: record.installation.installationId, joinState: record.joinState, attempt, scope: "installation" }, { signal });
   }
   async logout(opts = {}) {
@@ -2111,11 +2118,11 @@ class AgentClient {
       if (record && revoke) {
         try {
           const meta = await this.tokens.discover(record.installation.apiUrl, signal);
-          const signer = this.opts.signer ?? await softwareSigner(record.privateJwk);
+          const signer = this.opts.signer ?? await softwareSigner2(record.privateJwk);
           await this.tokens.revoke(meta, signer, { installationId: record.installation.installationId, joinState: record.joinState, attempt: await this.opts.store.readAttempt(), scope: "installation" }, { signal });
           outcome = "revoked";
         } catch (e) {
-          const a = classifyTokenError(e);
+          const a = classifyTokenError2(e);
           outcome = a.kind === "installation_gone" ? a.reason === "installation_locked" ? "locked" : "revoked" : { failed: e instanceof Error ? e.message : String(e) };
         }
       }
@@ -2143,7 +2150,7 @@ class AgentClient {
         return "kept";
       try {
         const meta = await this.tokens.discover(record.installation.apiUrl, signal);
-        const signer = this.opts.signer ?? await softwareSigner(record.privateJwk);
+        const signer = this.opts.signer ?? await softwareSigner2(record.privateJwk);
         await this.tokens.revoke(meta, signer, {
           installationId: record.installation.installationId,
           joinState: record.joinState,
@@ -2153,7 +2160,7 @@ class AgentClient {
         }, { signal });
         return "ended";
       } catch (e) {
-        if (classifyTokenError(e).kind === "installation_gone")
+        if (classifyTokenError2(e).kind === "installation_gone")
           return "installation_gone";
         throw this.toClientError(e);
       }
@@ -2175,7 +2182,7 @@ class AgentClient {
         const naming = await this.tokens.readNaming(meta, signer, { installationId: record.installation.installationId }, { signal: opts.signal });
         return { ok: true, installationId: record.installation.installationId, naming };
       } catch (e) {
-        const a = classifyTokenError(e);
+        const a = classifyTokenError2(e);
         if (a.kind === "suspended")
           return { ok: false, reason: "suspended" };
         if (a.kind !== "installation_gone")
@@ -2193,7 +2200,7 @@ class AgentClient {
     for (let again = false;; again = true) {
       const record = await this.opts.store.read();
       if (record) {
-        const signer = this.opts.signer ?? await softwareSigner(record.privateJwk);
+        const signer = this.opts.signer ?? await softwareSigner2(record.privateJwk);
         if (signer.jkt === record.installation.jkt)
           return { record, signer };
         if (again)
@@ -2261,6 +2268,192 @@ function queueAdapter() {
     }
   };
 }
+// ../threads/src/kinds.ts
+var WORK_ITEM_KINDS = ["task", "bug", "feature", "request"];
+function isWorkKind(kind) {
+  return WORK_ITEM_KINDS.includes(kind);
+}
+
+// src/runtime/render-entry.ts
+var fromServer = (s) => s;
+var lines = (xs) => saidList(xs.filter((x) => x !== null), `
+`);
+var together = (xs) => xs.length < 2 ? saidList(xs, ", ") : said`${saidList(xs.slice(0, -1), ", ")} and ${xs.at(-1)}`;
+var str = (v) => typeof v === "string" && v.trim() !== "" ? v : null;
+var isMine = (t, view) => t.assignee !== null && t.assignee.id === view.self.agentId;
+var assignee = (t, view) => t.assignee === null ? said`none` : isMine(t, view) ? said`you` : principalText(t.assignee);
+var threadText = (t) => t.key === null ? quoted(t.title) : said`${word(t.key)} ${quoted(t.title)}`;
+function factsOf(t, view) {
+  return { ...t.key === null ? {} : { item: t.key }, kind: t.kind, status: t.status, ...isWorkKind(t.kind) ? { assignee: assignee(t, view) } : {} };
+}
+var inThread = (t, view) => isWorkKind(t.kind) ? said`In work item ${threadText(t)} (${t.kind}, ${t.status}, ${t.assignee === null ? said`unassigned` : said`assigned to ${assignee(t, view)}`}).` : said`In ${threadText(t)} (${t.kind}, ${t.status}).`;
+function opens(t, view) {
+  if (isWorkKind(t.kind))
+    return said`Work item ${threadText(t)}, ${t.assignee === null ? said`not assigned to anyone` : said`assigned to ${assignee(t, view)}`}.`;
+  return t.titleSource === "derived" ? null : said`Opens the ${t.kind} ${threadText(t)}.`;
+}
+var NOT_WORKABLE = new Set(["triage", "needs_input", "in_review", "resolved"]);
+function howToWork(t, view) {
+  if (!isWorkKind(t.kind) || !isMine(t, view) || NOT_WORKABLE.has(t.status))
+    return null;
+  const add = word(view.tools.addActivity);
+  return said`It is yours to work on. Report on it with ${add}, and end with ${add} type "result": an answer in prose does not finish it. Do not resolve it yourself.`;
+}
+var sender = (r, view) => view.self.handle !== null && r.senderHandle === view.self.handle ? said`you` : r.senderHandle ? said`@${word(r.senderHandle)}` : r.senderName ? quoted(r.senderName) : said`someone`;
+var excerpt = (r) => r.excerpt === null ? said`(message unavailable)` : r.excerpt !== "" ? quoted(r.excerpt) : r.opensItem === null ? said`(no text)` : said`the opening post of ${word(r.opensItem)}`;
+function referencedIds(doc) {
+  const out = new Set;
+  const walk = (nodes) => {
+    if (!Array.isArray(nodes))
+      return;
+    for (const n of nodes) {
+      if (!Array.isArray(n))
+        continue;
+      const [tag, attrs, ...kids] = n;
+      if (tag === "ref" && attrs !== null && typeof attrs === "object") {
+        const id = attrs.m;
+        if (typeof id === "string")
+          out.add(id);
+      }
+      walk(kids);
+    }
+  };
+  walk(doc);
+  return [...out];
+}
+function linksTo(doc, view) {
+  const refs = view.refs;
+  if (!refs)
+    return [];
+  return referencedIds(doc).map((id) => {
+    const r = refs.get(id);
+    return r ? said`↳ links to ${sender(r, view)}: ${excerpt(r)} (message ${word(id)}, thread ${word(r.threadId)})` : said`↳ links to a message you cannot see (${word(id)})`;
+  });
+}
+function messageText(m, view) {
+  const from = sender({ senderHandle: m.senderHandle ?? null, senderName: m.agentName ?? m.senderName ?? null }, view);
+  const above = lines([
+    m.isRoot === true ? opens(m.thread, view) : inThread(m.thread, view),
+    m.work && fromServer(m.work.text),
+    m.isRoot === true ? howToWork(m.thread, view) : null,
+    m.replyTo ? said`↪ ${sender(m.replyTo, view)}: ${excerpt(m.replyTo)} (message ${word(m.replyTo.id)})` : null,
+    ...linksTo(m.doc, view),
+    m.content.trim() === "" ? said`${from} wrote no message.` : said`${from} wrote, from here to the end:`
+  ]);
+  return m.content.trim() === "" ? above : `${above}
+${m.content}`;
+}
+function happened(e, view) {
+  const d = e.detail ?? {};
+  const mine = (id) => view.self.agentId !== null && id === view.self.agentId;
+  const who = (id) => mine(id) ? said`you` : typeof id === "string" && Object.hasOwn(e.names, id) ? fromServer(e.names[id]) : said`someone`;
+  const thread = (id) => typeof id !== "string" ? said`another thread` : word(Object.hasOwn(e.threads, id) ? e.threads[id] : id);
+  const state = (v) => word(str(v) ?? "unknown");
+  const label = (v) => str(v) ? said` (${word(str(v))})` : said``;
+  const words = (what, v) => str(v) ? said`${what}: ${prose(str(v))}` : null;
+  const theirs = words(said`Their words`, d.text);
+  switch (e.action) {
+    case "assigned":
+      if (mine(d.to))
+        return { what: said`assigned to you` };
+      if (mine(d.from))
+        return { what: said`reassigned away from you${str(d.to) ? said`, to ${who(d.to)}` : said``}` };
+      return { what: said`assigned to ${who(d.to)}` };
+    case "unassigned":
+      return { what: said`unassigned${str(d.from) ? said` from ${who(d.from)}` : said``}` };
+    case "status":
+      if (d.from === "in_review")
+        return { what: said`CHANGES REQUESTED on the result (${state(d.from)} → ${state(d.to)})`, words: [theirs] };
+      return { what: said`status ${state(d.from)} → ${state(d.to)}`, words: [theirs] };
+    case "needs_input": {
+      const to = Array.isArray(d.to) ? d.to : [];
+      return { what: to.length ? said`input was asked of ${together(to.map(who))}` : said`input was asked for`, words: [words(said`The question`, d.text)] };
+    }
+    case "input_answered":
+      return { what: said`the question on it was answered in the thread` };
+    case "result": {
+      const resolved = d.resolved && typeof d.resolved === "object" ? d.resolved : null;
+      return {
+        what: resolved ? said`a result was posted, which resolved it${label(resolved.reason)}` : said`a result was posted for review`,
+        words: [words(said`The result`, d.text), words(said`Conclusion`, d.conclusion), d.fix ? said`Fix: ${json(d.fix)}` : null]
+      };
+    }
+    case "failed":
+      return { what: said`reported as failed`, words: [theirs] };
+    case "resolve": {
+      if (d.triage === "decline")
+        return { what: said`declined in triage`, words: [words(said`The reason`, d.declineReason)] };
+      const bypass = d.withoutReview && typeof d.withoutReview === "object" ? d.withoutReview.reason : null;
+      return {
+        what: said`${d.withdrawn ? said`withdrawn` : said`resolved`}${str(d.duplicateOf) ? said` (duplicate of ${thread(d.duplicateOf)})` : label(d.reason)}`,
+        words: [words(said`Conclusion`, d.conclusion), words(said`Resolved without review`, bypass)]
+      };
+    }
+    case "reopen":
+      return { what: d.regression === true ? said`reopened as a REGRESSION: it came back` : said`reopened`, words: [theirs] };
+    case "fields": {
+      const changed = d.changes && typeof d.changes === "object" ? Object.keys(d.changes) : [];
+      return { what: said`its scope was changed${changed.length ? said` (${saidList(changed.map(word), ", ")})` : said``}` };
+    }
+    case "stuck":
+      return { what: said`it looked stuck: ${who(d.holder)} had gone quiet` };
+    case "parent_resolved":
+      return { what: said`its parent ${thread(d.parentId)} was resolved${label(d.reason)}` };
+    case "child_resolved":
+      return { what: said`its sub-item ${thread(d.childId)} was resolved${label(d.reason)}` };
+    default:
+      return { what: said`changed (${word(e.action)})` };
+  }
+}
+function whoseNow(e, view) {
+  if (e.action !== "assigned" && e.action !== "unassigned")
+    return null;
+  const me = view.self.agentId;
+  const { from, to } = e.detail ?? {};
+  if (me === null || from !== me && to !== me)
+    return null;
+  if (!isMine(e.thread, view))
+    return said`It is no longer yours: STOP working on it.`;
+  return to === me ? null : said`It has been given back to you since.`;
+}
+var HANDS_OVER = new Set(["assigned", "unassigned", "status", "input_answered", "reopen"]);
+function eventText(e, view) {
+  const { what, words = [] } = happened(e, view);
+  const by = e.actorId === null ? said`` : e.actorId === view.self.agentId ? said` By you.` : Object.hasOwn(e.names, e.actorId) ? said` By ${fromServer(e.names[e.actorId])}.` : said``;
+  return lines([
+    said`${isWorkKind(e.thread.kind) ? said`Work item ` : said``}${threadText(e.thread)}: ${what}.${by}`,
+    whoseNow(e, view),
+    e.work ? fromServer(e.work.text) : said`It is no longer a work item but a ${e.thread.kind}.`,
+    HANDS_OVER.has(e.action) ? howToWork(e.thread, view) : null,
+    said`${word(view.tools.readThread)} (thread ${word(e.thread.key ?? e.threadId)}) shows it in full.`,
+    ...words
+  ]);
+}
+function renderEntry(entry, view) {
+  switch (entry.kind) {
+    case "message":
+      return { facts: factsOf(entry.message.thread, view), text: messageText(entry.message, view) };
+    case "thread_event":
+      return { facts: factsOf(entry.event.thread, view), text: eventText(entry.event, view) };
+    case "action_request": {
+      const { action, params } = entry.action;
+      return { facts: {}, text: said`Action requested: ${word(action)}${params === undefined || params === null ? said`` : said` ${json(params)}`}` };
+    }
+  }
+}
+var FOR_YOU = {
+  mention: said`mentioned you in`,
+  assignee: said`new post on your item`,
+  thread: said`new reply in`,
+  target: said`sent to you in`,
+  reply: said`replied to your message in`,
+  assigned: said`assigned`
+};
+function renderForYou(p) {
+  if (p.entry === "action_request" || p.thread === null)
+    return said`action request ${word(p.why)}`;
+  return said`${Object.hasOwn(FOR_YOU, p.why) ? FOR_YOU[p.why] : said`${word(p.why)} on`} ${threadText(p.thread)}`;
+}
 // src/runtime/turn-trigger.ts
 function isTurnTrigger(msg, self) {
   if (msg.id && self.ownMessageIds?.has(msg.id))
@@ -2284,8 +2477,8 @@ function memoryCredentialStore() {
     async writeJoinState(joinState) {
       if (!record)
         return false;
-      const next = joinStateSeq(joinState);
-      const cur = joinStateSeq(record.joinState);
+      const next = joinStateSeq2(joinState);
+      const cur = joinStateSeq2(record.joinState);
       if (next === null)
         throw new Error("refusing to write a malformed join state");
       if (cur !== null && cur > next)
@@ -2393,7 +2586,7 @@ export {
   AgentClientError,
   ApiRequestError,
   Pending,
-  SENDER_HUE_COUNT,
+  SENDER_HUE_COUNT2 as SENDER_HUE_COUNT,
   Session,
   WS_READY_STATE,
   createRuntime,
@@ -2401,13 +2594,16 @@ export {
   isApiRequestError,
   isTerminalCredentialError,
   isTurnTrigger,
-  lossNote,
+  lossNote2 as lossNote,
   memoryCredentialStore,
   memorySeqStore,
   memorySessionLock,
-  principalLabel,
+  principalLabel2 as principalLabel,
   queueAdapter,
-  senderHueIndex,
-  sessionTag,
-  tellsLoss
+  referencedIds,
+  renderEntry,
+  renderForYou,
+  senderHueIndex2 as senderHueIndex,
+  sessionTag2 as sessionTag,
+  tellsLoss2 as tellsLoss
 };

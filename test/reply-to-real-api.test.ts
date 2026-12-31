@@ -277,12 +277,12 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-035 D8: reply-to against the real
     const n = p.notices.slice(before).find((x) => x.meta.message_id === h.id)!;
     expect(n.meta.reply_to).toBe(agentMsg);
     // The answered message is this agent's own: it reads "you".
-    expect(n.content.split("\n")[0]).toBe('↪ you: "Migration 23 is applied everywhere."');
+    expect(n.content.split("\n").slice(1)).toEqual([`↪ you: "Migration 23 is applied everywhere." (message ${agentMsg})`, expect.stringMatching(/ wrote, from here to the end:$/), "Great, thanks"]);
   });
 
   // RFC-035 D5: a message that links to another one reaches the agent with a ↳ line naming it; read
   // rows carry links_to. The link is the server's own template (a person's Copy link).
-  test("a linked message: the inbound ends with ↳ links to …; read_thread rows carry links_to", async () => {
+  test("a linked message: the inbound says ↳ links to … above the words; read_thread rows carry links_to", async () => {
     const target = await humanRoot("The deploy runs at 18:00 on Fridays.");
     const ws = await human("GET", "/api/me/workspace");
     const link = String(ws.links.message).replace("{channelId}", channelId).replace("{threadId}", target.threadId).replace("{id}", target.id);
@@ -294,8 +294,9 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-035 D8: reply-to against the real
     expect(await until(() => p.notices.slice(before).some((n) => n.meta.message_id === h.id), 15_000), `no inbound:\n${p.stderr().slice(-2000)}`).toBe(true);
     const n = p.notices.slice(before).find((x) => x.meta.message_id === h.id)!;
     const lines = n.content.split("\n");
-    expect(lines[0]).toBe('↪ you: "Holding this thread."'); // the reply line names this agent "you"
-    expect(lines.at(-1)).toBe(`↳ links to Owner: "The deploy runs at 18:00 on Fridays." (message ${target.id}, thread ${target.threadId})`);
+    expect(lines[1]).toStartWith('↪ you: "Holding this thread."'); // the reply line names this agent "you"
+    expect(lines[2]).toMatch(/^↳ links to /);
+    expect(lines[2]).toEndWith(`: "The deploy runs at 18:00 on Fridays." (message ${target.id}, thread ${target.threadId})`);
 
     const read = JSON.parse((await p.call("read_thread", { thread_id: t.threadId, mark_read: false })).text);
     const row = read.replies.find((r: any) => r.id === h.id);

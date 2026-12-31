@@ -17,12 +17,15 @@ const THREAD = "0190a000-0000-7000-9000-000000000001";
 const id = (n: number) => `0190a000-0000-7000-8000-${String(n).padStart(12, "0")}`;
 
 type Owed = { kind: "message" | "thread_event" | "action_request"; id: string; reasons: string[]; payload: Record<string, unknown> };
+const TALK = { key: null, title: "Deploys", titleSource: "explicit", kind: "discussion", status: "open", assignee: null };
 const message = (n: number, content = `hello ${n}`, reasons: string[] = ["channel"]): Owed => ({
   kind: "message",
   id: id(n),
   reasons,
   payload: {
     message: { id: id(n), channelId: CHANNEL_ID, threadId: THREAD, agentId: "kevin", senderName: "Kevin", content, type: "text", seq: n, createdAt: "2026-10-11T10:00:00.000Z" },
+    thread: TALK,
+    work: null,
     deliveryReasons: reasons,
   },
 });
@@ -39,8 +42,10 @@ const threadEvent = (n: number): Owed => ({
     actorId: "0190a000-0000-7000-9000-0000000000a7", // no `names`: never printed
     actorType: "agent",
     occurredAt: "2026-10-11T10:01:00.000Z",
-    status: "todo",
+    thread: { key: "EW-7", title: "Fix the login", titleSource: "explicit", kind: "task", status: "todo", assignee: { kind: "agent", id: "bellman", handle: "bellman", name: "Bellman" } },
     work: { text: "task · todo\nassignee: @bellman" },
+    names: {},
+    threads: {},
   },
 });
 const action = (n: number): Owed => ({
@@ -226,14 +231,16 @@ describe("read_deliveries", () => {
     expect(body.next).toBeNull();
     expect(body.entries.map((e: any) => [e.kind, e.id])).toEqual([["message", id(1)], ["thread_event", id(2)], ["action_request", id(3)]]);
     const [m, te, ar] = body.entries;
-    expect(m).toMatchObject({ reasons: ["channel"], channel_id: CHANNEL_ID, thread_id: THREAD, content: "hello 1", redelivery: false });
+    expect(m).toMatchObject({ reasons: ["channel"], channel_id: CHANNEL_ID, thread_id: THREAD, redelivery: false });
+    expect(m.content.endsWith("wrote, from here to the end:\nhello 1")).toBe(true);
     expect(m.meta).toMatchObject({ sender: "Kevin", type: "text", message_id: id(1) });
     expect(te).toMatchObject({ channel_id: CHANNEL_ID, thread_id: THREAD });
-    expect(te.content).toContain(`Work item ${THREAD}: assigned to you (status todo) — cause: work`);
-    // An event without `names` prints no principal id: the thread's id is the only UUID in it.
-    expect(te.content.replaceAll(THREAD, "")).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
+    expect(te.content).toContain('Work item EW-7 "Fix the login": assigned to you.');
+    // An actor `names` lacks is not named, and no id is ever printed.
+    expect(te.content).not.toContain(" By ");
+    expect(te.content).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
     expect(te.content).toContain("task · todo\nassignee: @bellman");
-    expect(te.meta).toMatchObject({ type: "thread_event", action: "assigned", status: "todo" });
+    expect(te.meta).toMatchObject({ type: "thread_event", action: "assigned", item: "EW-7", kind: "task", status: "todo", assignee: "you" });
     expect(ar).toMatchObject({ content: 'Action requested: restart {"force":true}' });
     await acksSettled(1);
     expect(stub.acks).toEqual([{ ids: [id(1), id(2), id(3)], how: "model" }]);

@@ -116,7 +116,7 @@ const msgFrame = (m: Record<string, unknown>, deliveryReasons?: string[], redeli
   v: 2,
   type: "message",
   seq: ++seq,
-  payload: { message: { senderContextId: null, threadId: null, ...m }, ...(deliveryReasons ? { deliveryReasons } : {}), ...(redelivery ? { redelivery: true } : {}) },
+  payload: { message: { senderContextId: null, threadId: null, ...m }, thread: { key: null, title: "Deploys", titleSource: "explicit", kind: "discussion", status: "open", assignee: null }, work: null, ...(deliveryReasons ? { deliveryReasons } : {}), ...(redelivery ? { redelivery: true } : {}) },
 });
 
 /** The host's MCP handshake — channel pushes wait for `initialized`. */
@@ -209,10 +209,10 @@ describe("RFC-028 D6: the client filters nothing -- addressed or not, what the s
       if (!notification) await Bun.sleep(25);
     }
     expect(notification?.method).toBe("notifications/claude/channel");
-    expect(notification.params.content).toBe("Alert: deploy failed\nFAKE");
+    expect(notification.params.content.endsWith("wrote, from here to the end:\nAlert: deploy failed\nFAKE")).toBe(true);
     expect(notification.params.meta.sender).toBe("aio");
-    // JSON writes ESC as \u001b and BEL as \u0007 — neither may be anywhere in the frame.
-    expect(JSON.stringify(notification)).not.toMatch(/\\u001b|\\u0007/);
+    // No control character reaches the host. (The sender's name in the text is quoted, so its ESC is spelled out there.)
+    expect(notification.params.content + Object.values(notification.params.meta).join("")).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f]/);
   }, 30_000);
 
   test("a mention in a filtered channel SURFACES", async () => {

@@ -19,6 +19,7 @@ export { senderHueIndex, SENDER_HUE_COUNT, type SenderHueIndex } from "../core/s
 export { tellsLoss, lossNote, type LossNoteContext } from "../core/loss-note";
 export { Session, type DeliveriesPage, type ReadDeliveriesOptions, type ReceiptEvent, type SessionClient, type SessionOptions, type SessionStatus, type SessionStop, type StopKind } from "./session";
 export { queueAdapter, type DeliveryAdapter, type Entry, type Inbound } from "./delivery";
+export { renderEntry, renderForYou, referencedIds, type EntryView, type RenderedEntry } from "./render-entry";
 export { Pending, type PendingEntry, type PendingOptions } from "./pending";
 export { isTurnTrigger, type TurnSelf } from "./turn-trigger";
 export { memoryCredentialStore, memorySeqStore, memorySessionLock, type CredentialStore, type CredentialRecord, type Installation, type SeqStore, type SessionLock, type LockHolderInfo, } from "./store";

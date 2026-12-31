@@ -57,7 +57,7 @@ import { readOrphanedAt, decideStaleNotice, staleNoticeText, findInstalledVersio
 import { resolveProfile, profileLabel } from "./auth/profile";
 import { SignIn, describeCredential, resumedMessage, suspendedMessage, waitFor } from "./auth/login";
 import { PLUGIN_CLIENT_ID } from "./auth/client-id";
-import { Session, createRuntime, isApiRequestError, lossNote, tellsLoss, type Api, type MyWorkspace, type SearchResponse, type SearchThreadRow, type SearchMessageRow, type ReadOutcome, type ThreadReadMark, type DeliveryAdapter, type Entry, type PendingEntry, type ThreadBrief, type SessionStatus, type SessionStop, type MessageRefPreview } from "./vendor/einweave-agent-sdk/index.js";
+import { Session, createRuntime, isApiRequestError, lossNote, referencedIds, tellsLoss, type Api, type MyWorkspace, type SearchResponse, type SearchThreadRow, type SearchMessageRow, type ReadOutcome, type ThreadReadMark, type DeliveryAdapter, type Entry, type PendingEntry, type ThreadBrief, type SessionStatus, type SessionStop, type MessageRefPreview } from "./vendor/einweave-agent-sdk/index.js";
 import { deadline, snippetParts, type SnippetPart, type ReceivedThread, type ReleasedThread } from "./vendor/einweave-agent-sdk/core/index.js";
 import { sessionLock, fileSeqStore, type SessionLockHandle, type LockRecord } from "./vendor/einweave-agent-sdk/node.js";
 import { createHolds } from "./holds";
@@ -69,7 +69,7 @@ import type { HookInfo, SessionSource } from "./delivery/ctl-protocol";
 import { acceptTranscript, openTranscript } from "./delivery/transcript-path";
 import { TitleReader } from "./claude-title";
 import { TitleTracker } from "./title-tracker";
-import { channelAdapter, refIdsOf, render, shouldDismiss } from "./link/adapter";
+import { channelAdapter, render, shouldDismiss } from "./link/adapter";
 import { briefGate } from "./link/brief-gate";
 import { renderBrief } from "./brief-view";
 import { planReplyTo, referenceFields } from "./reply-to";
@@ -95,7 +95,7 @@ import { readLocal, localUi, localForModel, gitBranch, type LocalUi } from "./lo
 import { readSees, writeSees, seesLocal, sweepSees, writeHidden, readHidden, type WindowId } from "./local-share";
 import { asScope, MAX_SCOPE_CHANNELS, readScopeDefault, scopeDefaultFile, writeScopeDefault, type StoredScope } from "./scope-default";
 import { resolveStateDir, migrateLegacyState, sweepMigrationTemps } from "./state-dir";
-import { WORK_TOOLS, callWorkTool, labelOf, type WorkDeps } from "./work-tools";
+import { WORK_TOOLS, callWorkTool, labelOf, openedThread, type WorkDeps } from "./work-tools";
 import { listAnswer, refuseWithTakeable, similarAnswer, threadListAsk, THREADS_PAGE_MAX } from "./thread-list";
 import { queryRefusalError, queryRefusalText } from "./query-refusal";
 import { resolveOptionalThreadArg, resolveThreadArg, THREAD_REF_DOC, type ResolveRef } from "./thread-ref";
@@ -3086,14 +3086,14 @@ async function readDeliveries(args: Record<string, unknown>, touched: string[] =
   let cut = false;
   const deps = { myGrant: () => myContextId, myAgentId: () => agentId, isOwnSend: (id: string) => ownSentIds.has(id) };
   // RFC-035 D5: the page's references, looked up once.
-  const pageRefIds = page.entries.flatMap((e) => (e.kind === "message" ? refIdsOf(e.message.doc) : []));
+  const pageRefIds = page.entries.flatMap((e) => (e.kind === "message" ? referencedIds(e.message.doc) : []));
   const pageRefs = pageRefIds.length > 0 ? await loadRefs([...new Set(pageRefIds)]) : undefined;
   for (const e of page.entries) {
     if (shouldDismiss(e, deps)) {
       echoes.push(e.id);
       continue;
     }
-    const r = render(e, agentId || null, { selfHandle: agentHandle || undefined, selfGrant: myContextId || undefined, refs: pageRefs });
+    const r = render(e, { self: { agentId: agentId || null, handle: agentHandle || null }, selfGrant: myContextId || undefined, refs: pageRefs });
     const { channel_id, thread_id, ...meta } = r.meta; // the two ids ride at the top level, once
     const item = {
       kind: e.kind,
@@ -3317,7 +3317,7 @@ async function takeWithBrief(args: Record<string, any>, o: { channel?: string; t
           try {
             const rows = [...(b.root ? [b.root] : []), ...b.replies];
             const links = await workspaceLinks();
-            const refs = await loadRefs([...new Set(rows.flatMap((r) => refIdsOf((r as any).doc)))] as string[]);
+            const refs = await loadRefs([...new Set(rows.flatMap((r) => referencedIds((r as any).doc)))] as string[]);
             if (!channelNameOf(b.thread.channelId)) await ensureChannelMap().catch(() => {});
             if (BRIEF_RENDER_DELAY_MS) await Bun.sleep(BRIEF_RENDER_DELAY_MS);
             // After the last await: from here to the ack nothing yields, so "shown already?" and the ack are one step.
@@ -4979,7 +4979,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
           })
         )) as any;
         const links = await workspaceLinks();
-        const refs = await loadRefs([...new Set((data.messages ?? []).flatMap((m: any) => refIdsOf(m.doc)))] as string[]);
+        const refs = await loadRefs([...new Set((data.messages ?? []).flatMap((m: any) => referencedIds(m.doc)))] as string[]);
         const messages = (data.messages ?? []).map((m: any) => ({
           id: m.id,
           // ⚠️ THE CURSOR, AND IT USED TO BE DROPPED HERE. This projection is a
@@ -4996,6 +4996,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
           // legacy parent id. Channel view is roots-only, so this is each root's
           // own thread — reply into it with reply(thread_id: <this>).
           threadId: m.threadId,
+          thread: openedThread(m.thread, agentId),
           replies: m.replyCount ?? 0,
           ts: m.createdAt,
           // RFC-035 D8: its url, and the message it answers.
@@ -5192,7 +5193,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
 
         const links = await workspaceLinks();
         const threadRefs = await loadRefs([
-          ...new Set([...refIdsOf(data.parent?.doc), ...(data.replies ?? []).flatMap((r: any) => refIdsOf(r.doc))]),
+          ...new Set([...referencedIds(data.parent?.doc), ...(data.replies ?? []).flatMap((r: any) => referencedIds(r.doc))]),
         ] as string[]);
         // RFC-038 D3 (held-read): a read counts for the turn only on a thread this session holds or whose item
         // the agent is assigned -- reading around is not working on it.

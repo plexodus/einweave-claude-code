@@ -8,8 +8,7 @@
  */
 import { parseMessageRef } from "./holds";
 import { messageUrl, type ReplyRef, type WorkspaceLinks } from "./vendor/einweave-agent-sdk/core/index.js";
-import type { MessageRefPreview } from "./vendor/einweave-agent-sdk/index.js";
-import { refIdsOf, replySender } from "./link/adapter";
+import { referencedIds, type MessageRefPreview } from "./vendor/einweave-agent-sdk/index.js";
 
 export type ReplyToPlan =
   | { kind: "none" }
@@ -45,6 +44,15 @@ export function planReplyTo(args: Record<string, unknown>): ReplyToPlan {
   return threadId ? { kind: "in_thread", replyTo, silent } : { kind: "target_thread", replyTo, silent };
 }
 
+/** RFC-035 D3: who wrote a referenced/answered message, in a read row — "you" when it was this agent. */
+function replySender(r: Pick<ReplyRef, "senderName" | "senderHandle">, selfHandle?: string): string {
+  if (selfHandle && r.senderHandle === selfHandle) return "you";
+  return r.senderName ?? (r.senderHandle ? `@${r.senderHandle}` : "someone");
+}
+
+/** What a referenced message says; the item it opens by key, since an item filed with no text has an empty excerpt (BD-115). */
+const said = (r: Pick<ReplyRef, "excerpt" | "opensItem">) => ({ excerpt: r.excerpt, ...(r.opensItem ? { opens_item: r.opensItem } : {}) });
+
 /**
  * RFC-035 D8: what a read row says about references -- its own `url` (from the server's link template;
  * absent when the workspace has no web app), the message it answers, and how many replies to it went
@@ -66,16 +74,16 @@ export function referenceFields(
     }
   }
   if (m.replyTo) {
-    out.reply_to = { id: m.replyTo.id, sender: replySender(m.replyTo, selfHandle), excerpt: m.replyTo.excerpt, thread_id: m.replyTo.threadId };
+    out.reply_to = { id: m.replyTo.id, sender: replySender(m.replyTo, selfHandle), ...said(m.replyTo), thread_id: m.replyTo.threadId };
   }
   // RFC-035 D5: the messages its text links to (when they were looked up): who and what, or that this
   // agent may not see it. A failed lookup adds nothing — never a false "cannot see".
-  const ids = refs ? refIdsOf(m.doc) : [];
+  const ids = refs ? referencedIds(m.doc) : [];
   if (ids.length > 0) {
     out.links_to = ids.map((id) => {
       const r = refs!.get(id);
       return r
-        ? { id, sender: replySender(r, selfHandle), excerpt: r.excerpt, thread_id: r.threadId, channel_id: r.channelId }
+        ? { id, sender: replySender(r, selfHandle), ...said(r), thread_id: r.threadId, channel_id: r.channelId }
         : { id, unavailable: true };
     });
   }
