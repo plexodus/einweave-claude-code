@@ -25,6 +25,7 @@ export * from "./session-tag";
 export * from "./sender-hue";
 export * from "./search";
 export * from "./loss-note";
+export * from "./reply-rule";
 /**
  * auth/core's public surface — the future `@einweave/agent-sdk` entry point. Encoding
  * helpers (base64url, raw JWS signing) stay internal: every signature goes through a

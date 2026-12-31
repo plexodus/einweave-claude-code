@@ -258,8 +258,8 @@ describe("reply posts a threaded reply to the thread-native route", () => {
     expect(reply.inputSchema.properties.type.enum).toEqual(["text", "question", "status", "response"]);
     expect(reply.description).toContain("type (text, question, status, response)");
     expect(reply.description).toContain('```lang title="name"');
-    expect(instructions).toContain("Message types: text (default), question, status, response.");
-    expect(instructions).toContain('```lang title="name"');
+    // The instructions leave the types to reply's own description, read before it is called: one list, not two.
+    expect(instructions).not.toMatch(/\btypes?\b[^.]*\bcode\b/i);
   });
 
   test("type code is refused with the fence, nothing sent", async () => {

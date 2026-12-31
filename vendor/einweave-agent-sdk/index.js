@@ -27,6 +27,7 @@ import {
   principalText,
   tellsLoss2,
   lossNote2,
+  replyRule2,
   randomB64url,
   softwareSigner2,
   generateSoftwareKey2,
@@ -43,7 +44,7 @@ import {
   supportsKeyCredentials2,
   TokenClient2,
   isKeyAlreadyEnrolled2
-} from "./index-xs5whrwf.js";
+} from "./index-mkqhz2zd.js";
 
 // src/runtime/runtime.ts
 function unref(handle) {
@@ -1289,7 +1290,7 @@ function withDetails(base, details) {
 }
 
 // src/runtime/sdk-version.generated.ts
-var SDK_VERSION = "0.63.0";
+var SDK_VERSION = "0.64.0";
 
 // src/runtime/api.ts
 var HTTP_TIMEOUT_MS = 20000;
@@ -2604,6 +2605,7 @@ export {
   referencedIds,
   renderEntry,
   renderForYou,
+  replyRule2 as replyRule,
   senderHueIndex2 as senderHueIndex,
   sessionTag2 as sessionTag,
   tellsLoss2 as tellsLoss

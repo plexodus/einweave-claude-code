@@ -1146,6 +1146,17 @@ function lossNote2(c, ctx) {
       return `You no longer have access to ${channel}${by ? ` (${by})` : ""}.`;
   }
 }
+// src/core/reply-rule.ts
+function replyRule2({ claim, quiet }) {
+  return [
+    "Post only when you add something: an answer, a decision, a result, a problem, a question, or progress on your own work.",
+    "Don't post to thank, agree or say you've read it; people can see that you have.",
+    "If asked to do something, say once that you will, unless you finish at once; on a work item your reports say it.",
+    `If anyone may do it, only one should: claim a work item first (${claim}); elsewhere, read the replies, then say you're on it.`,
+    "If it's someone else's or you can't claim it, leave it.",
+    `If a message needs nothing from you, ${quiet}.`
+  ].join(" ");
+}
 // src/core/b64url.ts
 function b64url(bytes) {
   let bin = "";
@@ -1791,4 +1802,4 @@ var SESSION_NAMING_UNSUPPORTED2 = "session_naming_unsupported";
 function isKeyAlreadyEnrolled2(e) {
   return isOAuthError2(e) && e.error === "invalid_dpop_proof" && e.description === "key_already_enrolled";
 }
-export { isResendSafe, ADDRESSED_REASONS2, BROADCAST_REASONS2, isAddressed2, PROTOCOL_VERSION2, CONTROL_FRAME_TYPES2, CONNECTION_KINDS2, TURN_STATES2, TURN_THREADS_KEPT2, CHANGE_REPLAY_MAX2, SESSION_DETAIL_KEYS2, CLIENT_CAPABILITIES2, TITLE_SOURCES2, AGENT_SERVER_CAPABILITIES2, MESSAGE_TYPES2, MAX_ACK_IDS2, ENTRY_KINDS2, WS_CLOSE_CODES2, WS_CLOSE_REASONS2, classifyClose2, reconnectDelay2, closeOutcome2, DEFAULT_HOLDER_VERSION2, decideLock2, KNOWN_FORMAT2, classifyVersioned2, isNewerFormat2, userAgent2, identityTokenClientOptions2, DOC_V2, docText2, docToRender2, allowedLink2, allowedImage2, fence2, messageText2, DOC_CORPUS2, DOC_FORWARD_CASES2, Dedupe2, stripControlChars2, principalLabel2, expandLink2, threadUrl2, messageUrl2, ITEM_PREFIX_MIN2, ITEM_PREFIX_MAX2, ITEM_PREFIX_FALLBACK2, validateItemPrefix2, deriveItemPrefix2, formatItemKey2, parseItemKey2, keyPrefixes2, matchItemKeys2, parseThreadRef2, sessionTag2, SENDER_HUE_COUNT2, senderHueIndex2, SEARCH_MARK_START2, SEARCH_MARK_END2, snippetParts2, said, saidList, json, quoted, word, prose, principalText, tellsLoss2, lossNote2, randomB64url, isP256PublicJwk2, isP256PrivateJwk2, jwkThumbprint2, softwareSigner2, generateSoftwareKey2, deadline2, normalizeHtu2, apiOrigin2, httpHtu2, wsHtu2, dpopProof2, CLIENT_ASSERTION_TYPE2, ASSERTION_TTL_S2, clientAssertion2, SUPERSEDE_ASSERTION_TYP2, supersedeAssertion2, MAX_CLOCK_OFFSET_MS2, Clock2, isJoinState2, joinStateSeq2, OAuthError2, isOAuthError2, TransportError2, DiscoveryError2, AbortedError2, GONE_REASONS2, SUSPENDED_REASONS2, assertNever2, classifyTokenError2, MINT_TIMEOUT_MS2, MINT_BUDGET_MS2, METADATA_TTL_MS2, supportsKeyCredentials2, TokenClient2, SESSION_NAMING_UNSUPPORTED2, isKeyAlreadyEnrolled2 };
+export { isResendSafe, ADDRESSED_REASONS2, BROADCAST_REASONS2, isAddressed2, PROTOCOL_VERSION2, CONTROL_FRAME_TYPES2, CONNECTION_KINDS2, TURN_STATES2, TURN_THREADS_KEPT2, CHANGE_REPLAY_MAX2, SESSION_DETAIL_KEYS2, CLIENT_CAPABILITIES2, TITLE_SOURCES2, AGENT_SERVER_CAPABILITIES2, MESSAGE_TYPES2, MAX_ACK_IDS2, ENTRY_KINDS2, WS_CLOSE_CODES2, WS_CLOSE_REASONS2, classifyClose2, reconnectDelay2, closeOutcome2, DEFAULT_HOLDER_VERSION2, decideLock2, KNOWN_FORMAT2, classifyVersioned2, isNewerFormat2, userAgent2, identityTokenClientOptions2, DOC_V2, docText2, docToRender2, allowedLink2, allowedImage2, fence2, messageText2, DOC_CORPUS2, DOC_FORWARD_CASES2, Dedupe2, stripControlChars2, principalLabel2, expandLink2, threadUrl2, messageUrl2, ITEM_PREFIX_MIN2, ITEM_PREFIX_MAX2, ITEM_PREFIX_FALLBACK2, validateItemPrefix2, deriveItemPrefix2, formatItemKey2, parseItemKey2, keyPrefixes2, matchItemKeys2, parseThreadRef2, sessionTag2, SENDER_HUE_COUNT2, senderHueIndex2, SEARCH_MARK_START2, SEARCH_MARK_END2, snippetParts2, said, saidList, json, quoted, word, prose, principalText, tellsLoss2, lossNote2, replyRule2, randomB64url, isP256PublicJwk2, isP256PrivateJwk2, jwkThumbprint2, softwareSigner2, generateSoftwareKey2, deadline2, normalizeHtu2, apiOrigin2, httpHtu2, wsHtu2, dpopProof2, CLIENT_ASSERTION_TYPE2, ASSERTION_TTL_S2, clientAssertion2, SUPERSEDE_ASSERTION_TYP2, supersedeAssertion2, MAX_CLOCK_OFFSET_MS2, Clock2, isJoinState2, joinStateSeq2, OAuthError2, isOAuthError2, TransportError2, DiscoveryError2, AbortedError2, GONE_REASONS2, SUSPENDED_REASONS2, assertNever2, classifyTokenError2, MINT_TIMEOUT_MS2, MINT_BUDGET_MS2, METADATA_TTL_MS2, supportsKeyCredentials2, TokenClient2, SESSION_NAMING_UNSUPPORTED2, isKeyAlreadyEnrolled2 };

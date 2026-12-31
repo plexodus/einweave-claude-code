@@ -17,6 +17,7 @@ export { sessionTag } from "../core/session-tag";
 /** A sender's hue index (0 cyan, 1 pink, 2 lime, 3 peach), the rule the web colours senders by; paint it from your own palette. */
 export { senderHueIndex, SENDER_HUE_COUNT, type SenderHueIndex } from "../core/sender-hue";
 export { tellsLoss, lossNote, type LossNoteContext } from "../core/loss-note";
+export { replyRule, type ReplyRuleContext } from "../core/reply-rule";
 export { Session, type DeliveriesPage, type ReadDeliveriesOptions, type ReceiptEvent, type SessionClient, type SessionOptions, type SessionStatus, type SessionStop, type StopKind } from "./session";
 export { queueAdapter, type DeliveryAdapter, type Entry, type Inbound } from "./delivery";
 export { renderEntry, renderForYou, referencedIds, type EntryView, type RenderedEntry } from "./render-entry";

@@ -14,6 +14,7 @@ import { test, expect, describe, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { replyRule } from "../vendor/einweave-agent-sdk/index.js";
 
 const ROOT = join(import.meta.dir, "..");
 export const HOST_LIMITS = { instructions: 4096, toolDescription: 2048, skillListing: 1536 } as const;
@@ -81,6 +82,11 @@ describe("host budget", () => {
     for (const k of ["list_threads(channel_id, similar:", "join_required", "mark_answer", "NEWEST page", "contribution", "the hold decides", "/clear keeps", "einweave:work", "update_item(assignee: \"me\")", "never by resolving", "The tag's item, kind, status and assignee are einweave's", "wrote, from here to the end:", "assignee=\"you\""]) {
       expect(instructions, k).toContain(k);
     }
+  });
+
+  // The SDK's text, whole and as its own paragraph: a trimmed copy would say something else than the other hosts.
+  test("when to post and when to stay quiet is the SDK's rule, word for word", () => {
+    expect(instructions.split("\n\n")).toContain(replyRule({ claim: 'update_item, assignee "me"', quiet: "end your turn without calling reply" }));
   });
 
   // `query` searches words that must all match: as the duplicate check it finds nothing and reads as "none". Red: any one text back to `query`.
