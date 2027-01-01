@@ -12,6 +12,8 @@ import { senderHueIndex } from '../vendor/einweave-agent-sdk/core/index.js'
  * Accents only: body text and dim text follow the person's theme, so a light terminal stays legible.
  */
 export const PALETTE = { brand: '#4cc3ad', amber: '#e8b04a', blue: '#7ab4ff', red: '#f07a7a', pillBg: '#e4e4e4', pillFg: '#121212' } as const
+/** The pane's subtle rules: under the tabs, over the footer, the scroll bar's track. */
+export const RULE = '#3a3d40'
 
 /**
  * Other senders' name colours, in the SDK's hue order (0 cyan, 1 pink, 2 lime, 3 peach): none of PALETTE's,
