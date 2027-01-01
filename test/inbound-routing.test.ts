@@ -146,13 +146,18 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("inbound routing", () => {
       // Agents have NO static token: `me` (the plugin) enrols from EINWEAVE_ENROLMENT_KEY at
       // boot; `other` enrols over HTTP below to post as a second agent. Each gets its @handle
       // (mentions resolve through `tenant_handles`) — without it the @mention case cannot resolve.
+      // Their owner, a person: only an agent's owner makes its keys (RFC-014 §7.3).
+      const OWNER = crypto.randomUUID();
+      await q(`INSERT INTO users (id, name, email, email_verified, created_at, updated_at) VALUES ($1, 'Owner', 'owner@test.local', true, now(), now())`, [OWNER]);
+      await q(`INSERT INTO tenant_members (tenant_id, principal_id, role, added_by, created_at) VALUES ($1, $2, 'owner', NULL, now())`, [T, OWNER]);
       for (const [id, name] of [[ME, "me"], [OTHER, "other"]]) {
         await q(`INSERT INTO agents (tenant_id, id, name, created_at) VALUES ($1, $2, $3, now())`, [T, id, name]);
         await q(`INSERT INTO tenant_handles (tenant_id, principal_id, handle, folded_handle, created_at) VALUES ($1, $2, $3, $3, now())`, [T, id, name]);
+        await q(`INSERT INTO agent_managers (tenant_id, agent_id, principal_id, role, created_at) VALUES ($1, $2, $3, 'owner', now())`, [T, id, OWNER]);
       }
       const creds: any = await import(join(API_DIR, "src/agent-credentials.ts"));
       const keyFor = async (id: string) => {
-        const k = await creds.mintEnrolmentKey(id, T, { id, type: "agent", contextId: null }, {});
+        const k = await creds.mintEnrolmentKey(id, T, { id: OWNER, type: "human", contextId: null }, {});
         if (!k.ok) throw new Error(`mintEnrolmentKey(${id}): ${k.error}`);
         return k.key as string;
       };

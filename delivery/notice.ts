@@ -7,7 +7,7 @@
  * arrive as text that cannot open a new line or a tag.
  *
  * Every kind points at `read_deliveries`: it returns what THIS session's model still owes
- * (messages, work-item events, action requests) and clears it. `read_thread` only knows messages.
+ * (messages, thread events, action requests) and clears it. `read_thread` only knows messages.
  */
 import { stripControlChars } from "../control-chars";
 

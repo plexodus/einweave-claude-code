@@ -479,6 +479,39 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-029 work items against the real A
     expect(p.notices.find(away)).toContain("STOP working on it");
   }, 90_000);
 
+  test("a question this agent asked is answered: it is told while connected, and after it was away", async () => {
+    const ask = async (title: string) => {
+      const sent = await p.call("reply", { channel_id: channelId, text: `${title} Please check.`, title, type: "question" });
+      expect(sent.isError, sent.text).toBe(false);
+      const { threads } = JSON.parse((await p.call("list_threads", { channel_id: channelId, query: "kind:question" })).text);
+      const threadId = threads.find((t: any) => t.title === title).thread_id as string;
+      return { threadId, answer: (await human("POST", `/api/threads/${threadId}/messages`, { content: "4000" })).id as string };
+    };
+    const told = (pl: Plugin, threadId: string) => pl.pushed.filter((n) => n.meta.type === "thread_event" && n.meta.thread_id === threadId);
+
+    const live = await ask("Which port does staging use?");
+    await human("PUT", `/api/threads/${live.threadId}/answer`, { messageId: live.answer });
+    expect(await until(() => told(p, live.threadId).length > 0, 15_000), `not told:\n${p.notices.join("\n---\n")}`).toBe(true);
+    const [n] = told(p, live.threadId);
+    expect(n!.content).toStartWith(`The question "Which port does staging use?": a reply was accepted as its answer (message ${live.answer}).`);
+    expect(n!.content).toContain("You asked it: read the accepted answer");
+    expect(n!.meta).toMatchObject({ action: "answer", kind: "question", status: "resolved" });
+    expect(n!.meta).not.toHaveProperty("item");
+    // Caught up instead of pushed, it says why this agent is told, and reading clears it.
+    const owed = JSON.parse((await p.call("read_deliveries")).text).entries.filter((e: any) => e.thread_id === live.threadId && e.kind === "thread_event");
+    expect(owed).toHaveLength(1);
+    expect(owed[0].reasons).toContain("requester");
+
+    const away = await ask("Which region holds the backups?");
+    await p.call("read_deliveries");
+    await p.close();
+    await human("PUT", `/api/threads/${away.threadId}/answer`, { messageId: away.answer });
+    p = await plugin(dir, { EINWEAVE_SESSION_KEY: "work-s1", EINWEAVE_CHANNELS: CHANNEL });
+    expect(await until(p.connected, 20_000), p.stderr()).toBe(true);
+    expect(await until(() => told(p, away.threadId).length > 0, 15_000), `not told after being away:\n${p.notices.join("\n---\n")}`).toBe(true);
+    expect(told(p, live.threadId), "the one it had read is not told again").toHaveLength(0);
+  }, 90_000);
+
   test("BD-115: an item filed with no first message arrives as work, on the push, on a channel read and on a take", async () => {
     const before = p.pushed.length;
     const filed = await human("POST", "/api/messages", { channelId, content: "", title: "Rotate the backup key", kind: "task", fields: { goal: "the old key is refused" }, assignee: seed.agentId });

@@ -3045,9 +3045,9 @@ async function requireHolder(): Promise<{ content: { type: "text"; text: string 
 }
 
 /**
- * `read_deliveries`: everything this session's model still OWES — messages, work-item events
- * (`thread_event`) and action requests, oldest first, full payloads, rendered exactly as a push
- * renders them. The one way to clear a missed event or action request, and the
+ * `read_deliveries`: everything this session's model still OWES — messages, thread events
+ * (`thread_event`: a work item's, or a question or discussion answered, resolved or reopened) and action
+ * requests, oldest first, full payloads, rendered exactly as a push renders them. The one way to clear a missed event or action request, and the
  * way to catch up after a gap without knowing where to look.
  *
  * The C1 rule: nothing is acked until the result is completely built — an entry acked here
@@ -3099,7 +3099,7 @@ async function readDeliveries(args: Record<string, unknown>, touched: string[] =
       kind: e.kind,
       id: e.id,
       redelivery: e.redelivery,
-      ...(e.kind === "message" ? { reasons: e.message.deliveryReasons } : {}),
+      ...(e.kind === "message" ? { reasons: e.message.deliveryReasons } : e.kind === "thread_event" ? { reasons: e.event.deliveryReasons } : {}),
       ...(channel_id ? { channel_id } : {}),
       ...(thread_id ? { thread_id } : {}),
       content: r.content,
@@ -3674,10 +3674,10 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: "read_deliveries",
       description:
-        "Read everything einweave still owes THIS session's model — messages, work-item events (thread_event) and action " +
+        "Read everything einweave still owes THIS session's model — messages, thread events (thread_event) and action " +
         "requests that were pushed but not confirmed as received (the \"entries are not reaching you\" " +
         "notice, a gap, a reconnect) — oldest first, with full content, as they would have arrived. " +
-        "Reading them clears them (the sender sees ✓✓). It is the only way to clear a missed work-item " +
+        "Reading them clears them (the sender sees ✓✓). It is the only way to clear a missed thread " +
         "event or action request. If `next` comes back, call again with after: next.",
       inputSchema: {
         type: "object",

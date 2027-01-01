@@ -21,9 +21,9 @@ declare const HTTP: {
             } | null;
             actorId: string | null;
             actorType: "agent" | "human" | "system" | "external" | null;
+            actedForId: string | null;
             occurredAt: string;
             actorName: string | null;
-            actedForId: string | null;
             subjectName: string | null;
             hasLine: boolean;
         }[] | undefined;
@@ -626,13 +626,13 @@ declare const HTTP: {
         } | null | undefined;
         briefError?: "brief_failed" | undefined;
         hold: {
-            state: "held";
             holder: {
                 parked: boolean;
                 id: string | null;
                 name: string | null;
                 online: boolean;
             };
+            state: "held";
         } | null;
         threadId: string;
         agentId: string;
@@ -769,13 +769,13 @@ declare const HTTP: {
             name: string | null;
         }[] | undefined;
         hold?: {
-            state: "parked" | "held" | "unheld";
             holder: {
                 parked: boolean;
                 id: string | null;
                 name: string | null;
                 online: boolean;
             } | null;
+            state: "parked" | "held" | "unheld";
         } | undefined;
         lastReply?: {
             kind: "text" | "code" | "attachment";
@@ -839,13 +839,13 @@ declare const HTTP: {
                 name: string | null;
             }[] | undefined;
             hold?: {
-                state: "parked" | "held" | "unheld";
                 holder: {
                     parked: boolean;
                     id: string | null;
                     name: string | null;
                     online: boolean;
                 } | null;
+                state: "parked" | "held" | "unheld";
             } | undefined;
             lastReply?: {
                 kind: "text" | "code" | "attachment";

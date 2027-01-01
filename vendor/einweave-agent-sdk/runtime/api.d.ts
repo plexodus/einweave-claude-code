@@ -27,6 +27,10 @@ interface RequestOpts {
     body?: unknown;
     signal?: AbortSignal;
 }
+/** The longest a busy server's `Retry-After` is honoured: a call waits, it does not hang. */
+export declare const BUSY_RETRY_CAP_MS = 5000;
+/** The wait before a resend, abortable: an abort rejects at once (like the fetch it stands in for) and the retry is never sent. */
+export declare function busyWait(rt: Runtime, ms: number, signal?: AbortSignal): Promise<void>;
 /** Exported for the test only: no public call takes a `signal` yet, so the abort is driven here. */
 export declare function request(rt: Runtime, client: AgentClient, method: string, path: string, opts: RequestOpts, retried?: boolean, resent?: boolean): Promise<unknown>;
 export interface ChannelSummary {
