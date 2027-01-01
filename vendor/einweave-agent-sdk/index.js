@@ -1235,7 +1235,7 @@ function entryFrom(f, redelivery = f.payload.redelivery === true) {
       };
     }
     case "thread_event":
-      return typeof f.payload.id === "string" ? { kind: "thread_event", id: f.payload.id, redelivery, event: f.payload } : null;
+      return typeof f.payload.id === "string" ? { kind: "thread_event", id: f.payload.id, redelivery, event: { ...f.payload, deliveryReasons: Array.isArray(f.payload.deliveryReasons) ? f.payload.deliveryReasons : [] } } : null;
     case "action_request":
       return typeof f.payload.id === "string" ? { kind: "action_request", id: f.payload.id, redelivery, action: f.payload } : null;
     default:
@@ -1290,7 +1290,7 @@ function withDetails(base, details) {
 }
 
 // src/runtime/sdk-version.generated.ts
-var SDK_VERSION = "0.64.0";
+var SDK_VERSION = "0.65.1";
 
 // src/runtime/api.ts
 var HTTP_TIMEOUT_MS = 20000;
@@ -2067,7 +2067,7 @@ class AgentClient {
     let superseded = false;
     if (previous) {
       try {
-        const answer = await this.tokens.supersede(meta, key.signer, {
+        const supersede = async () => this.tokens.supersede(meta, key.signer, {
           installationId: g.installation_id,
           joinState: g.join_state,
           attempt: null,
@@ -2078,6 +2078,12 @@ class AgentClient {
             signer: await softwareSigner2(previous.privateJwk)
           }
         }, { signal });
+        const answer = await supersede().catch(async (e) => {
+          if (!isOAuthError2(e) || e.status !== 503)
+            throw e;
+          await busyWait(this.rt, Math.min((e.retryAfterS ?? 1) * 1000, BUSY_RETRY_CAP_MS), signal);
+          return supersede();
+        });
         superseded = answer === null || answer === previous.installation.installationId;
       } catch {}
     }
@@ -2382,6 +2388,10 @@ function happened(e, view) {
     }
     case "failed":
       return { what: said`reported as failed`, words: [theirs] };
+    case "answer":
+      return { what: said`${str(d.from) ? said`another reply was accepted as its answer` : said`a reply was accepted as its answer`}${str(d.messageId) ? said` (message ${word(str(d.messageId))})` : said``}` };
+    case "unanswer":
+      return { what: said`its accepted answer was withdrawn, which reopened it` };
     case "resolve": {
       if (d.triage === "decline")
         return { what: said`declined in triage`, words: [words(said`The reason`, d.declineReason)] };
@@ -2418,14 +2428,28 @@ function whoseNow(e, view) {
     return said`It is no longer yours: STOP working on it.`;
   return to === me ? null : said`It has been given back to you since.`;
 }
+function settledNow(e) {
+  if (e.thread.status !== "resolved")
+    return null;
+  if (e.action === "answer" && e.deliveryReasons.includes("requester"))
+    return said`You asked it: read the accepted answer, then go on with what you asked it for.`;
+  if (e.action === "resolve" || e.action === "answer" || e.action === "result" && !!e.detail?.resolved)
+    return said`What was asked there until then is settled: stop any work on it. A later message in the thread is a new request.`;
+  return null;
+}
+var ANY_THREAD = new Set(["resolve", "reopen", "answer", "unanswer"]);
 var HANDS_OVER = new Set(["assigned", "unassigned", "status", "input_answered", "reopen"]);
 function eventText(e, view) {
   const { what, words = [] } = happened(e, view);
-  const by = e.actorId === null ? said`` : e.actorId === view.self.agentId ? said` By you.` : Object.hasOwn(e.names, e.actorId) ? said` By ${fromServer(e.names[e.actorId])}.` : said``;
+  const party = (id) => id === null ? null : id === view.self.agentId ? said`you` : Object.hasOwn(e.names, id) ? fromServer(e.names[id]) : null;
+  const actor = e.actorId !== null && e.actorId === view.self.agentId ? said`another session of yours` : party(e.actorId);
+  const actedFor = party(e.actedForId);
+  const by = actor ? said` By ${actor}${actedFor ? said`, for ${actedFor}` : said``}.` : said``;
   return lines([
-    said`${isWorkKind(e.thread.kind) ? said`Work item ` : said``}${threadText(e.thread)}: ${what}.${by}`,
+    said`${isWorkKind(e.thread.kind) ? said`Work item` : said`The ${e.thread.kind}`} ${threadText(e.thread)}: ${what}.${by}`,
     whoseNow(e, view),
-    e.work ? fromServer(e.work.text) : said`It is no longer a work item but a ${e.thread.kind}.`,
+    settledNow(e),
+    e.work ? fromServer(e.work.text) : ANY_THREAD.has(e.action) ? null : said`It is no longer a work item but a ${e.thread.kind}.`,
     HANDS_OVER.has(e.action) ? howToWork(e.thread, view) : null,
     said`${word(view.tools.readThread)} (thread ${word(e.thread.key ?? e.threadId)}) shows it in full.`,
     ...words
@@ -2449,7 +2473,11 @@ var FOR_YOU = {
   thread: said`new reply in`,
   target: said`sent to you in`,
   reply: said`replied to your message in`,
-  assigned: said`assigned`
+  assigned: said`assigned`,
+  resolve: said`resolved`,
+  reopen: said`reopened`,
+  answer: said`accepted an answer in`,
+  unanswer: said`withdrew the answer in`
 };
 function renderForYou(p) {
   if (p.entry === "action_request" || p.thread === null)

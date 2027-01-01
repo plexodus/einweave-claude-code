@@ -125,6 +125,8 @@ describe("link/adapter — what reaches the model", () => {
         work: { text: "task · todo\nassignee: @alpha" },
         names: { "01992f6e-0000-7000-8000-0000000000aa": "@alpha", "01992f6e-0000-7000-8000-0000000000bb": "@jorgen" },
         threads: {},
+        actedForId: null,
+        deliveryReasons: ["assignee"],
       },
     };
     const ar: Entry = { kind: "action_request", id: "01992f6e-0000-7000-8000-0000000000a1", redelivery: false, action: { id: "01992f6e-0000-7000-8000-0000000000a1", action: "restart", params: { force: true } } };
@@ -159,10 +161,46 @@ describe("link/adapter — what reaches the model", () => {
         work: null,
         names: { "01992f6e-0000-7000-8000-0000000000bb": "@jorgen" },
         threads: {},
+        actedForId: null,
+        deliveryReasons: ["assignee"],
       },
     };
     await h.adapter.push!(te);
     expect(h.notified[0]!.content).toContain('Work item EW-7 "Fix the login": assigned to you. By @jorgen.');
+  });
+
+  test("a question's accepted answer is pushed as a question's: no item on the tag, and the asker is told to go on", async () => {
+    const h = harness();
+    const te = (deliveryReasons: ("requester" | "holder")[]): Entry => ({
+      kind: "thread_event",
+      id: "01992f6e-0000-7000-8000-0000000000e3",
+      redelivery: false,
+      event: {
+        id: "01992f6e-0000-7000-8000-0000000000e3",
+        threadId: "01992f6e-0000-7000-8000-0000000000f3",
+        channelId: "01992f6e-0000-7000-8000-0000000000c1",
+        action: "answer",
+        detail: { messageId: "01992f6e-0000-7000-8000-0000000000d3" },
+        actorId: "01992f6e-0000-7000-8000-0000000000bb",
+        actorType: "human",
+        occurredAt: "2027-01-01T10:00:00Z",
+        thread: { key: null, title: "Which port?", titleSource: "explicit", kind: "question", status: "resolved", assignee: null },
+        work: null,
+        names: { "01992f6e-0000-7000-8000-0000000000bb": "@jorgen" },
+        threads: {},
+        actedForId: null,
+        deliveryReasons,
+      },
+    });
+    await h.adapter.push!(te(["requester"]));
+    const [asked] = h.notified;
+    expect(asked!.content).toStartWith('The question "Which port?": a reply was accepted as its answer (message 01992f6e-0000-7000-8000-0000000000d3). By @jorgen.');
+    expect(asked!.content).toContain("read the accepted answer, then go on");
+    expect(asked!.content).not.toMatch(/work item/i);
+    expect(asked!.meta).toMatchObject({ type: "thread_event", action: "answer", kind: "question", status: "resolved", thread_id: "01992f6e-0000-7000-8000-0000000000f3" });
+    expect(asked!.meta).not.toHaveProperty("item");
+    // One that only held it stops.
+    expect(render(te(["holder"])).content).toContain("stop any work on it");
   });
 
   test("own send coming back (by grant, or by sent id) → dismissed, never surfaced", async () => {

@@ -287,6 +287,12 @@ declare const WIRE: {
     };
     hold_update: {
         eventId?: string | undefined;
+        holder: {
+            parked: boolean;
+            id: string | null;
+            name: string | null;
+            online: boolean;
+        } | null;
         via: "reply" | "start" | "take" | "handover" | "release" | "settled" | "access_lost" | "grant_end" | "unassigned" | "replaced" | "carry" | "lease";
         threadId: string;
         agentId: string;
@@ -294,12 +300,6 @@ declare const WIRE: {
             principalId: string;
             sessionId: string | null;
         };
-        holder: {
-            parked: boolean;
-            id: string | null;
-            name: string | null;
-            online: boolean;
-        } | null;
     };
     for_you: {
         thread: {
@@ -465,11 +465,13 @@ declare const WIRE: {
         id: string;
         threadId: string;
         channelId: string;
+        deliveryReasons: ("assignee" | "previous_assignee" | "requester" | "follower" | "input_requested" | "holder" | "acted_for")[];
         redelivery?: boolean | undefined;
         detail: {
             [x: string]: unknown;
         } | null;
         actorId: string | null;
+        actedForId: string | null;
         occurredAt: string;
         names: {
             [x: string]: string;

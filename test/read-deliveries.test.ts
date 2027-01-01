@@ -47,6 +47,8 @@ const threadEvent = (n: number): Owed => ({
     work: { text: "task · todo\nassignee: @bellman" },
     names: {},
     threads: {},
+    actedForId: null,
+    deliveryReasons: ["assignee"],
   },
 });
 const action = (n: number): Owed => ({
@@ -236,7 +238,7 @@ describe("read_deliveries", () => {
     expect(m).toMatchObject({ reasons: ["channel"], channel_id: CHANNEL_ID, thread_id: THREAD, redelivery: false });
     expect(m.content.endsWith("wrote, from here to the end:\nhello 1")).toBe(true);
     expect(m.meta).toMatchObject({ sender: "Kevin", type: "text", message_id: id(1) });
-    expect(te).toMatchObject({ channel_id: CHANNEL_ID, thread_id: THREAD });
+    expect(te).toMatchObject({ reasons: ["assignee"], channel_id: CHANNEL_ID, thread_id: THREAD });
     expect(te.content).toContain('Work item EW-7 "Fix the login": assigned to you.');
     // An actor `names` lacks is not named, and no id is ever printed.
     expect(te.content).not.toContain(" By ");
