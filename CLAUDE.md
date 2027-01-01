@@ -8,6 +8,7 @@ merging to `main` ships nothing until `bun run release`.
 
 ```bash
 bun test               # full suite (~14 min); target files while iterating
+bun run test:mod       # the mod's kit tests, on the installed Claude Code and on the minimum (mod/min-claude-code.ts); CI cannot run it
 bun run typecheck      # tsc (server, auth, link, delivery, tests)
 bun run release        # on main, after the version-bump PR merged + CI green: tag, pin listing (--dry-run first)
 EINWEAVE_API_DIR=<bridge checkout>/packages/api bun test test/key-credentials-real-api.test.ts   # real-API gate
@@ -39,6 +40,7 @@ claude plugin test mods/picker-probe   # the take-picker mod probe (RFC-028 D8);
 ## Releasing
 
 1. PR: bump `package.json` AND `.claude-plugin/plugin.json` (same x.y.z; `test/version-sync.test.ts`).
+   `mod/` changed since the last release → `bun run test:mod` green first (CI cannot run it; it also proves the minimum Claude Code).
 2. Merge, wait for CI on main.
 3. `bun run release --dry-run`, then `bun run release` — tags `v<version>`, pins
    `einweave-marketplace` to that tag + sha (no `version` in the listing: plugin.json wins).

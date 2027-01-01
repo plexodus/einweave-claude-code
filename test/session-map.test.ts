@@ -26,6 +26,7 @@ import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ctlSocketPath } from "../delivery/ctl-path.ts";
+import { MIN_CLAUDE_CODE } from "../mod/min-claude-code.ts";
 
 const HOOK = join(import.meta.dir, "..", "hooks", "session-map.ts");
 const SSE_PORT = "40249";
@@ -424,34 +425,37 @@ describe("RFC-039 D6: the conversation's transcript and title", () => {
     try { rmSync(dir, { recursive: true, force: true }); } catch {}
   });
 
-  test("RFC-039 D7: a name the server gives on the session op is printed as sessionTitle, in ONE object with the context", async () => {
-    const { startCtlServer } = await import("../delivery/ctl-server.ts");
-    const { MissedTracker } = await import("../delivery/missed.ts");
-    const srv = await startCtlServer<{ id: string }>({
-      path: ctlSocketPath(dir, process.pid),
-      pending: { list: () => [], confirm: () => [] },
-      tracker: new MissedTracker(),
-      toNotice: (e: any) => e,
-      log: () => {},
-      onHookInfo: () => ({ title: "4427-x" }),
-      onSession: async () => ({ rekeyed: true, context: "you hold 1 thread" }),
-    });
-    expect(srv).not.toBeNull();
-    try {
-      const proc = Bun.spawn(["bun", HOOK, "start"], {
-        env: { ...process.env, CLAUDE_PLUGIN_DATA: dir, EINWEAVE_STATE_DIR: dir, CLAUDE_CODE_SSE_PORT: "", CLAUDE_PID: String(process.pid), CLAUDE_CODE_SESSION_ID: CONVERSATION_ID } as Record<string, string>,
-        stdin: "pipe", stdout: "pipe", stderr: "pipe",
+  const OLD = { systemMessage: `einweave needs Claude Code ${MIN_CLAUDE_CODE} or later (this is 2.1.328). Run \`claude update\`, then restart Claude Code.` };
+  for (const [agent, source, notice] of [["", "clear", {}], ["claude-code_2-1-328_harness", "resume", OLD]] as const) {
+    test(`RFC-039 D7: a name the server gives on the session op is printed as sessionTitle, in ONE object with the context${agent ? " and the too-old notice" : ""}`, async () => {
+      const { startCtlServer } = await import("../delivery/ctl-server.ts");
+      const { MissedTracker } = await import("../delivery/missed.ts");
+      const srv = await startCtlServer<{ id: string }>({
+        path: ctlSocketPath(dir, process.pid),
+        pending: { list: () => [], confirm: () => [] },
+        tracker: new MissedTracker(),
+        toNotice: (e: any) => e,
+        log: () => {},
+        onHookInfo: () => ({ title: "4427-x" }),
+        onSession: async () => ({ rekeyed: true, context: "you hold 1 thread" }),
       });
-      proc.stdin.write(JSON.stringify({ hook_event_name: "SessionStart", session_id: CONVERSATION_ID, source: "clear" }));
-      proc.stdin.end();
-      const out = await new Response(proc.stdout).text();
-      await proc.exited;
-      expect(out.trim().split("\n")).toHaveLength(1);
-      expect(JSON.parse(out)).toEqual({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "you hold 1 thread", sessionTitle: "4427-x" } });
-    } finally {
-      srv!.stop();
-    }
-  });
+      expect(srv).not.toBeNull();
+      try {
+        const proc = Bun.spawn(["bun", HOOK, "start"], {
+          env: { ...process.env, CLAUDE_PLUGIN_DATA: dir, EINWEAVE_STATE_DIR: dir, CLAUDE_CODE_SSE_PORT: "", CLAUDE_PID: String(process.pid), CLAUDE_CODE_SESSION_ID: CONVERSATION_ID, AI_AGENT: agent } as Record<string, string>,
+          stdin: "pipe", stdout: "pipe", stderr: "pipe",
+        });
+        proc.stdin.write(JSON.stringify({ hook_event_name: "SessionStart", session_id: CONVERSATION_ID, source }));
+        proc.stdin.end();
+        const out = await new Response(proc.stdout).text();
+        await proc.exited;
+        expect(out.trim().split("\n")).toHaveLength(1);
+        expect(JSON.parse(out)).toEqual({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "you hold 1 thread", sessionTitle: "4427-x" }, ...notice });
+      } finally {
+        srv!.stop();
+      }
+    });
+  }
 
   test("the payload's transcript_path goes into the mapping file and the session op, with session_title (null kept, absent kept absent)", async () => {
     const { startCtlServer } = await import("../delivery/ctl-server.ts");
@@ -589,5 +593,37 @@ describe("RFC-039 D7: the window named after its checkout at start", () => {
     } finally {
       srv!.stop();
     }
+  });
+});
+
+describe("a Claude Code too old for the mod", () => {
+  beforeEach(() => {
+    dir = mkdtempSync(join("/tmp", "ewso-"));
+  });
+  afterEach(() => {
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  });
+  const start = async (agent: string | undefined, source: string) => {
+    const env: Record<string, string | undefined> = { ...process.env, CLAUDE_PLUGIN_DATA: dir, EINWEAVE_STATE_DIR: dir, CLAUDE_CODE_SSE_PORT: "", CLAUDE_PID: String(process.pid), CLAUDE_CODE_SESSION_ID: CONVERSATION_ID, EINWEAVE_PROFILE: "", AI_AGENT: agent };
+    if (agent === undefined) delete env.AI_AGENT;
+    const proc = Bun.spawn(["bun", HOOK, "start"], { env: env as Record<string, string>, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    proc.stdin.write(JSON.stringify({ hook_event_name: "SessionStart", session_id: CONVERSATION_ID, source }));
+    proc.stdin.end();
+    const out = await new Response(proc.stdout).text();
+    await proc.exited;
+    return out;
+  };
+
+  // It refuses the whole mod (an event it lacks), so this hook is the only part that can say why there is no pane.
+  test("the person is told, however the window starts (`--fork-session` says fork); the model is not", async () => {
+    const told = { systemMessage: `einweave needs Claude Code ${MIN_CLAUDE_CODE} or later (this is 2.1.328). Run \`claude update\`, then restart Claude Code.` };
+    const outs = await Promise.all(["startup", "resume", "fork"].map((s) => start("claude-code_2-1-328_harness", s)));
+    expect(outs.map((o) => JSON.parse(o))).toEqual([told, told, told]);
+  });
+  test("a /clear or a compaction does not repeat it", async () => {
+    expect(await Promise.all(["clear", "compact"].map((s) => start("claude-code_2-1-328_harness", s)))).toEqual(["", ""]);
+  });
+  test("the minimum, and a version nobody named, say nothing", async () => {
+    expect(await Promise.all([`claude-code_${MIN_CLAUDE_CODE.replaceAll(".", "-")}_harness`, undefined, "something-else"].map((a) => start(a, "startup")))).toEqual(["", "", ""]);
   });
 });

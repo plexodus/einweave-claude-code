@@ -19,8 +19,9 @@
  *
  * Invoked as `session-map.ts start|end` from hooks/hooks.json.
  *
- * Writes nothing to stdout but the one JSON line that hands the conversation the
- * running server's note (RFC-028 §11: after `/clear`, after a compaction) — a hook's
+ * Writes nothing to stdout but one JSON line: the running server's note for the
+ * conversation (RFC-028 §11: after `/clear`, after a compaction), the window's name, and
+ * the person's notice that this Claude Code is too old for the mod — a hook's other
  * stdout is injected into the conversation as context. Never throws — a broken
  * mapping must cost a Bridge context, not the user's session start.
  */
@@ -48,6 +49,7 @@ import { resolveProfile } from "../auth/profile";
 import { readCheckout } from "../checkout";
 import { readNamingCache } from "../naming-cache";
 import { decide, readState, writeState } from "../window-name";
+import { claudeCodeTooOld, oldWords, versionFromAgent } from "../mod/min-claude-code";
 
 // Must match the server's SESSION_KEY_REGEX (server.ts): publishing an id the
 // server would reject is the same as publishing nothing.
@@ -472,11 +474,21 @@ async function runStart(
   const name = res?.title ?? (source === "startup" && root && Date.now() - asked < STARTUP_NAME_AFTER_MS ? await startupName(sessionId, root, title, transcript) : undefined);
   const context = res?.context ? { additionalContext: res.context } : {};
   const named = name ? { sessionTitle: name } : {};
+  // Not where the window goes on under the person's eyes. A start with `--fork-session` says `fork`, as `/branch` does.
+  const old = source !== "clear" && source !== "compact" ? tooOldNotice() : null;
   // ONE object: Claude Code reads one.
-  if ("additionalContext" in context || "sessionTitle" in named) {
-    writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", ...context, ...named } }));
-  }
+  const said = "additionalContext" in context || "sessionTitle" in named ? { hookSpecificOutput: { hookEventName: "SessionStart", ...context, ...named } } : {};
+  if (old || "hookSpecificOutput" in said) writeSync(1, JSON.stringify({ ...said, ...(old ? { systemMessage: old } : {}) }));
   sweep();
+}
+
+/**
+ * What the person reads (`systemMessage`, never the model) where this Claude Code is too old for the mod. It may
+ * refuse the mod whole, so the mod cannot say it (mod/min-claude-code.ts). An unknown version says nothing.
+ */
+function tooOldNotice(): string | null {
+  const version = versionFromAgent(process.env.AI_AGENT);
+  return version && claudeCodeTooOld(version) ? oldWords(version).join(" ") : null;
 }
 
 /** A git call bounded for a hook's budget: trimmed stdout, or null. */

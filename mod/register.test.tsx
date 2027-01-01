@@ -8,6 +8,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import type { UiSnapshot } from '../types'
+import { MIN_CLAUDE_CODE } from './min-claude-code'
 import { PALETTE, senderColor } from './model'
 
 const SNAP: UiSnapshot = {
@@ -69,7 +70,7 @@ function engine(
   // The engine's version: a current one unless the test names another; null, an engine without the call.
   on('session.version', () => {
     if (o.engineVersion === null) throw new Error('$.session.version is not a function')
-    const v = o.engineVersion ?? '2.1.317'
+    const v = o.engineVersion ?? MIN_CLAUDE_CODE
     return { value: { version: v, base: v, builtAt: '2026-11-01T00:00:00Z' } }
   })
   const registered: string[] = []
@@ -2457,16 +2458,17 @@ test('free text wrapped in a narrow pane counts every row it takes: the window a
   await ui.unmount()
 })
 
-// Claude Code before 2.1.299 has no Text `weight` and refuses a tree that names it whole: an empty pane,
-// no band (seen on 2.1.296 under WSL, 2026-11-03). There the band and the pane say what to do instead.
+// A Claude Code that loads the mod but lacks a prop it draws with refuses each tree that names it: an empty pane,
+// no band (2.1.296 and Text `weight`, 2026-11-03). There the band and the pane say what to do instead. One that
+// lacks an event refuses the mod whole: the SessionStart hook says it (test/session-map.test.ts).
 for (const engineVersion of ['2.1.296', null] as const) {
   test(`on Claude Code ${engineVersion ?? 'with no version call'} the band and the pane say to update, with no weight anywhere`, async ($, on) => {
     const { clock } = engine(on, { engineVersion })
     await start($, clock)
     for (const target of [BAND, { ...PANE, surface: 'terminal' as const }] as const) {
       const ui = await $.ui.mount(target)
-      const need = await findRun(ui, 'einweave needs Claude Code 2.1.299 or later')
-      expect(need?.text).toBe(`einweave needs Claude Code 2.1.299 or later (this is ${engineVersion ?? 'an older version'}).`)
+      const need = await findRun(ui, `einweave needs Claude Code ${MIN_CLAUDE_CODE} or later`)
+      expect(need?.text).toBe(`einweave needs Claude Code ${MIN_CLAUDE_CODE} or later (this is ${engineVersion ?? 'an older version'}).`)
       expect((await findRun(ui, 'claude update'))?.text).toBe('Run `claude update`, then restart Claude Code.')
       for (const t of await ui.findAll({ type: 'Text' })) expect(t.props).not.toHaveProperty('weight')
       expect(await ui.findAll({ type: 'Button' })).toHaveLength(0)
@@ -2494,8 +2496,8 @@ test('a terminal without OSC 8 links: no Link; the URL is part of the line, coun
   await ui.unmount()
 })
 
-test('on Claude Code 2.1.299, the minimum, the band and the pane draw as usual', async ($, on) => {
-  const { clock } = engine(on, { engineVersion: '2.1.299' })
+test('on the minimum Claude Code the band and the pane draw as usual', async ($, on) => {
+  const { clock } = engine(on, { engineVersion: MIN_CLAUDE_CODE })
   await start($, clock)
   for (const target of [BAND, { ...PANE, surface: 'terminal' as const }] as const) {
     const ui = await $.ui.mount(target)

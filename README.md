@@ -396,7 +396,9 @@ settings) — the hooks find the delivery control socket under it. Set only for 
 in `.mcp.json`), the hooks look in `~/.einweave`, never reach the server, and `status` shows
 delivery as "hooks not reporting".
 
-**Requirements** (`engines` in `package.json`): Bun ≥ 1.3, which runs the plugin.
+**Requirements**: Bun ≥ 1.3 (`engines` in `package.json`), which runs the plugin, and Claude Code ≥ 2.1.329
+(`mod/min-claude-code.ts`) for the pane, the band and `/einweave`. An older Claude Code refuses that part; the
+conversation then opens with a line saying so.
 
 ## Troubleshooting
 
