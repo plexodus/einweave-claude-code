@@ -12,7 +12,7 @@ import type { ButtonProps, EngineInterface, Register, RenderElement } from 'clau
 
 import type { ChannelView, MachineView, OpenTab, PaneScroll, PaneTabs, ThreadView, UiSnapshot } from '../types'
 import {
-  applySnapshot, arrowTarget, bindKeys, channelMeta, paneChord, PANE_ACTION, PANE_CHORD, unbindKeys, claudeCodeTooOld, MIN_CLAUDE_CODE, channelRows, channelsView, channelView, closeTab, EMPTY_TABS, EMPTY_VIEW, searchText, focusTarget, fold, fromTool, holdBadge, inbox,
+  applySnapshot, arrowTarget, bindKeys, channelMeta, paneChord, PANE_ACTION, PANE_CHORD, unbindKeys, channelRows, channelsView, channelView, closeTab, EMPTY_TABS, EMPTY_VIEW, searchText, focusTarget, fold, fromTool, holdBadge, inbox,
   indicator, needsBand, newestKey, newSessionCommand, NO_CHANNELS, OLDER_PAGE, olderCursor, openTab, PALETTE, parseCommand, parseLine, quietFor, recordOf, refreshed, scopeArg, scopeChannels, scopeDefaultText, scopeDraft, scopeSame, scopeText, scopeToggle, senderColor,
   scrollBy, shownTab, stateLine, statusSummary, tabLabel, tabLit, tabRows, tabWidth, takeOutcome, textOf, threadLayout, threadView, withOlder, BAND_GRACE_MS,
   cueText, hidden, landOff, revealOff, stack, windowOff, type Anchor, type Stack,
@@ -25,6 +25,7 @@ import {
   refocusTarget,
   sessionsTab,
 } from './model'
+import { claudeCodeTooOld, oldWords } from './min-claude-code'
 import { deliveredEntryId } from '../delivery/tags'
 import { handBackChild, TurnLoops } from './turn-loops'
 import { TurnSender } from './turn-sender'
@@ -539,9 +540,9 @@ async function viewChannel($: EngineInterface, id: string, name: string): Promis
 }
 
 /** The first line of a tool's answer, as a toast. */
-// The engine's version, asked once per load (a reload starts the module over): one older than
-// MIN_CLAUDE_CODE refuses the band's and the pane's trees whole (a prop it lacks) and draws an empty
-// frame, so they draw the oldWords notice instead.
+// The engine's version, asked once per load (a reload starts the module over). For a minimum set by a PROP: an
+// older engine loads the mod and refuses the trees naming it, so the band and the pane draw oldWords instead.
+// Today's minimum is set by an event, and an older engine never gets here (min-claude-code.ts).
 let engineAge: Promise<string | null> | undefined
 
 /** The version to name when this Claude Code is too old for the mod, else null. One with no `$.session.version` is old. */
@@ -2704,14 +2705,6 @@ export const register: Register = on => {
       </Box>
     )
   })
-}
-
-/**
- * What the band and the pane say on a Claude Code older than MIN_CLAUDE_CODE, drawn with props every
- * engine that runs mods takes (no `weight`), so the person learns why instead of seeing an empty frame.
- */
-function oldWords(version: string): [need: string, fix: string] {
-  return [`einweave needs Claude Code ${MIN_CLAUDE_CODE} or later (this is ${version}).`, 'Run `claude update`, then restart Claude Code.']
 }
 
 /**
