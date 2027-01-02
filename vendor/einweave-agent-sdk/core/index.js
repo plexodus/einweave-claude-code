@@ -69,8 +69,9 @@ import {
   deadline2,
   normalizeHtu2,
   apiOrigin2,
-  httpHtu2,
-  wsHtu2,
+  workspaceUrl2,
+  workspaceSocketUrl2,
+  htuOf2,
   dpopProof2,
   CLIENT_ASSERTION_TYPE2,
   ASSERTION_TTL_S2,
@@ -97,7 +98,7 @@ import {
   TokenClient2,
   SESSION_NAMING_UNSUPPORTED2,
   isKeyAlreadyEnrolled2
-} from "../index-mkqhz2zd.js";
+} from "../index-xaadfsd1.js";
 export {
   ADDRESSED_REASONS2 as ADDRESSED_REASONS,
   AGENT_SERVER_CAPABILITIES2 as AGENT_SERVER_CAPABILITIES,
@@ -163,7 +164,7 @@ export {
   fence2 as fence,
   formatItemKey2 as formatItemKey,
   generateSoftwareKey2 as generateSoftwareKey,
-  httpHtu2 as httpHtu,
+  htuOf2 as htuOf,
   identityTokenClientOptions2 as identityTokenClientOptions,
   isAddressed2 as isAddressed,
   isJoinState2 as isJoinState,
@@ -196,5 +197,6 @@ export {
   threadUrl2 as threadUrl,
   userAgent2 as userAgent,
   validateItemPrefix2 as validateItemPrefix,
-  wsHtu2 as wsHtu
+  workspaceSocketUrl2 as workspaceSocketUrl,
+  workspaceUrl2 as workspaceUrl
 };

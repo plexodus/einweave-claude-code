@@ -18,7 +18,7 @@ import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createAgentAuthRoutes } from "./agent-auth-routes";
+import { createAgentAuthRoutes, inside } from "./agent-auth-routes";
 import { mintAgentToken } from "./agent-auth-stub";
 
 const SERVER = join(import.meta.dir, "..", "server.ts");
@@ -60,7 +60,7 @@ type State = {
   noWorkspaceId?: boolean;
   root: Row | null;
   replies: Row[];
-  threadStatus: number; // status for GET /api/threads/:id/messages
+  threadStatus: number; // status for GET /threads/:id/messages
   readStatus: number; // status for POST .../read
   threads: Row[];
   /** The channel list's `counts` (page 1) and `nextCursor`; `listRefusal` answers its `q` with a 422. */
@@ -102,27 +102,27 @@ function startStub(): Stub {
       const auth = await agentAuth.handle(req);
       if (auth) return auth;
       const url = new URL(req.url);
-      if (url.pathname === "/ws" || req.headers.get("upgrade") === "websocket") {
+      if (inside(url) === "/ws") {
         if (srv.upgrade(req)) return;
       }
-      calls.push(`${req.method} ${url.pathname}${url.search}`);
+      calls.push(`${req.method} ${inside(url)}${url.search}`);
 
-      if (url.pathname === "/api/channels") {
+      if (inside(url) === "/channels") {
         return Response.json({ channels: [{ id: CHANNEL_ID, name: CHANNEL_NAME }] });
       }
       // PR K: the workspace (its link templates) and the key lookup that `threads.resolveRef` reads.
-      if (url.pathname === "/api/me/workspace") {
+      if (inside(url) === "/me/workspace") {
         return Response.json({ workspaceId: st.noWorkspaceId ? null : "ws-1", webUrl: "https://app.example", links: { thread: "https://app.example/w/ws-1/c/{channelId}/t/{threadId}", message: "https://app.example/w/ws-1/c/{channelId}/t/{threadId}/m/{messageId}" }, itemPrefix: "EW", itemPrefixAliases: [] });
       }
-      if (url.pathname === "/api/threads/keys") {
+      if (inside(url) === "/threads/keys") {
         const asked = (url.searchParams.get("keys") ?? "").toUpperCase();
         const items = asked === "EW-7" ? { "EW-7": { threadId: THREAD, key: "EW-7", title: "Bug", kind: "bug", status: "todo", channelId: CHANNEL_ID, archived: false } } : {};
         return Response.json({ workspaceId: url.searchParams.get("workspace"), items });
       }
-      if (url.pathname === "/api/me/channels") {
+      if (inside(url) === "/me/channels") {
         return st.myChannels === null ? new Response("no", { status: 404 }) : Response.json({ channels: st.myChannels });
       }
-      if (url.pathname === "/api/threads" && req.method === "GET") {
+      if (inside(url) === "/threads" && req.method === "GET") {
         // Models threads.ts: resolves a name OR an id (unknown = 404); `similar=` is the title check, `q` a page in the
         // search language with the whole channel's counts on page 1. Neither = the deprecated bare list: refused here,
         // so nothing in the plugin can lean on it.
@@ -145,13 +145,13 @@ function startStub(): Stub {
           agent: "Bellman",
         });
       }
-      const ev = url.pathname.match(/^\/api\/threads\/([^/]+)\/events$/);
+      const ev = inside(url).match(/^\/threads\/([^/]+)\/events$/);
       if (ev && req.method === "GET") {
         if (st.eventsStatus !== 200) return new Response("no", { status: st.eventsStatus });
         return Response.json({ events: st.events });
       }
       // Models threads.ts PUT/DELETE /:id/answer (RFC-015 D4): mark resolves, unmark reopens.
-      const a = url.pathname.match(/^\/api\/threads\/([^/]+)\/answer$/);
+      const a = inside(url).match(/^\/threads\/([^/]+)\/answer$/);
       if (a && (req.method === "PUT" || req.method === "DELETE")) {
         const body: any = req.method === "PUT" ? await req.json().catch(() => null) : null;
         answerBodies.push(body);
@@ -162,10 +162,10 @@ function startStub(): Stub {
           status: answer ? "resolved" : "open", resolvedReason: answer ? "done" : null, answerMessageId: answer,
         });
       }
-      const m = url.pathname.match(/^\/api\/threads\/([^/]+)\/(messages|read)$/);
+      const m = inside(url).match(/^\/threads\/([^/]+)\/(messages|read)$/);
       if (m && m[2] === "read" && req.method === "POST") {
         return req.json().catch(() => null).then((body: any) => {
-          readBodies.push({ path: url.pathname, body });
+          readBodies.push({ path: inside(url), body });
           if (st.readStatus !== 200) return new Response("boom", { status: st.readStatus });
           // Models threads.ts `markDisplayed`: the run's posts are seen; the position moves past every
           // post seen without a hole, and stops before the first one that was not.
@@ -345,7 +345,7 @@ describe("read_thread / list_threads", () => {
     expect(body.next_since_seq).toBe(14);
     expect(body.channel_id).toBe(CHANNEL_ID);
     // Marked to 14 — what was READ — never to the head (15), which was not returned.
-    expect(stub.readBodies).toEqual([{ path: `/api/threads/${THREAD}/read`, body: { runs: [[0, 14]] } }]);
+    expect(stub.readBodies).toEqual([{ path: `/threads/${THREAD}/read`, body: { runs: [[0, 14]] } }]);
     expect(body.marked_read_up_to).toBe(14);
     const q = new URLSearchParams(stub.calls.find((c) => c.includes("/messages"))!.split("?")[1]);
     expect(q.get("limit")).toBe("2");
@@ -449,7 +449,7 @@ describe("read_thread / list_threads", () => {
     const reply = String(msg(14, "r2").id);
     const marked = await ok("mark_answer", { thread_id: THREAD, message_id: reply });
     expect(marked).toEqual({ thread_id: THREAD, status: "resolved", answer_message_id: reply });
-    expect(stub.calls).toContain(`PUT /api/threads/${THREAD}/answer`);
+    expect(stub.calls).toContain(`PUT /threads/${THREAD}/answer`);
     expect(stub.answerBodies).toEqual([{ messageId: reply }]);
 
     const read = await ok("read_thread", { thread_id: THREAD, mark_read: false });
@@ -457,7 +457,7 @@ describe("read_thread / list_threads", () => {
 
     const unmarked = await ok("mark_answer", { thread_id: THREAD, unmark: true });
     expect(unmarked).toEqual({ thread_id: THREAD, status: "open", answer_message_id: null });
-    expect(stub.calls).toContain(`DELETE /api/threads/${THREAD}/answer`);
+    expect(stub.calls).toContain(`DELETE /threads/${THREAD}/answer`);
   });
 
   test("read_thread's FIRST page carries the thread's history; a later page does not re-send it", async () => {
@@ -673,8 +673,8 @@ describe("read_thread / list_threads", () => {
       // Not in the channel list (it names only what it was given): the id stands in; no counts → no `threads`, never zeros.
       { id: "ch-follow", name: "ch-follow", role: null, following: true },
     ]);
-    const asked = stub.calls.filter((c) => c.includes("/api/me/channels"));
-    expect(asked).toEqual(["GET /api/me/channels"]);
+    const asked = stub.calls.filter((c) => c.includes("/me/channels"));
+    expect(asked).toEqual(["GET /me/channels"]);
     expect(stub.calls.every((c) => c.startsWith("GET "))).toBe(true);
     expect(stub.readBodies).toEqual([]);
   });
@@ -704,9 +704,9 @@ describe("read_thread / list_threads", () => {
       counts: { open: 1, resolved: 61 },
     });
     // Open first; resolved only in the room that is left.
-    expect(stub.calls.filter((c) => c.includes("/api/threads"))).toEqual([
-      `GET /api/threads?channel=${CHANNEL_ID}&q=status%3Aopen&limit=50`,
-      `GET /api/threads?channel=${CHANNEL_ID}&q=status%3Aresolved&limit=49`,
+    expect(stub.calls.filter((c) => c.includes("/threads"))).toEqual([
+      `GET /threads?channel=${CHANNEL_ID}&q=status%3Aopen&limit=50`,
+      `GET /threads?channel=${CHANNEL_ID}&q=status%3Aresolved&limit=49`,
     ]);
     expect(stub.readBodies).toEqual([]);
   });
@@ -724,7 +724,7 @@ describe("read_thread / list_threads", () => {
     stub.set({ threads: Array.from({ length: 60 }, (_, n) => ({ id: `t${n}`, title: `T${n}`, status: "open", kind: "task", lastActivityAt: "x" })), counts: { open: 60, resolved: 5, unread: 0 } });
     const view = await ok("ui_channel", { channel_id: CHANNEL_ID });
     expect(view.threads).toHaveLength(50);
-    expect(stub.calls.filter((c) => c.includes("/api/threads"))).toHaveLength(1);
+    expect(stub.calls.filter((c) => c.includes("/threads"))).toHaveLength(1);
   });
 
   test("read_thread prints a work item's header: the server's text, what this reader may do, the result to approve (RFC-029 G11)", async () => {
@@ -778,7 +778,7 @@ describe("read_thread / list_threads", () => {
     expect(r.text).toContain(THREAD);
   });
 
-  const listCalls = () => stub.calls.filter((c) => c.startsWith("GET /api/threads?"));
+  const listCalls = () => stub.calls.filter((c) => c.startsWith("GET /threads?"));
 
   test("list_threads: every thread by default (an empty q, never the bare list); the name goes as typed, the id comes back; unread is the CHANNEL's count, not the page's", async () => {
     stub.set({
@@ -790,7 +790,7 @@ describe("read_thread / list_threads", () => {
       nextCursor: "cur2",
     });
     const body = await ok("list_threads", { channel_id: CHANNEL_NAME });
-    expect(listCalls()).toEqual([`GET /api/threads?channel=${CHANNEL_NAME}&q=`]);
+    expect(listCalls()).toEqual([`GET /threads?channel=${CHANNEL_NAME}&q=`]);
     expect(body).toMatchObject({ channel_id: CHANNEL_ID, counts: { open: 70, resolved: 9, unread: 3 }, shown: 2, next_cursor: "cur2" });
     expect(body.threads.map((t: any) => [t.thread_id, t.unread])).toEqual([[THREAD, 0], ["t2", 0]]);
     expect(body.threads[0].title).toBe("Bug");
@@ -802,10 +802,10 @@ describe("read_thread / list_threads", () => {
   test("list_threads: query is the search language; unread_only adds is:unread in front; cursor and limit page it; page 2 claims nothing about unread", async () => {
     stub.set({ threads: [{ id: THREAD, title: "Bug", status: "open", replyCount: 3, unreadCount: 2, lastActivityAt: "x" }], counts: { open: 1, resolved: 0, unread: 1 } });
     const body = await ok("list_threads", { channel_id: CHANNEL_NAME, query: " status:open deploy ", unread_only: true, limit: 99 });
-    expect(listCalls()).toEqual([`GET /api/threads?channel=${CHANNEL_NAME}&q=is%3Aunread+status%3Aopen+deploy&limit=50`]);
+    expect(listCalls()).toEqual([`GET /threads?channel=${CHANNEL_NAME}&q=is%3Aunread+status%3Aopen+deploy&limit=50`]);
     expect(body.query).toEqual({ text: "deploy", filters: ["is:unread", "status:open"], sort: "activity" });
     const page2 = await ok("list_threads", { channel_id: CHANNEL_NAME, cursor: "cur2", limit: 5 });
-    expect(listCalls().at(-1)).toBe(`GET /api/threads?channel=${CHANNEL_NAME}&q=&cursor=cur2&limit=5`);
+    expect(listCalls().at(-1)).toBe(`GET /threads?channel=${CHANNEL_NAME}&q=&cursor=cur2&limit=5`);
     expect("counts" in page2).toBe(false);
     expect(page2.hint).not.toMatch(/unread/i);
     expect(page2.hint).toContain("list again without cursor");
@@ -829,7 +829,7 @@ describe("read_thread / list_threads", () => {
     stub.set({ threads: [{ id: THREAD, title: "Picker double-fetch on workspace switch", kind: "question", status: "open", replyCount: 2, unreadCount: 0, lastActivityAt: "x" }] });
     const body = await ok("list_threads", { channel_id: CHANNEL_NAME, similar: "  picker double fetch & more " });
     // Trimmed and URL-encoded (a title can hold &, #, ?).
-    expect(listCalls()).toEqual([`GET /api/threads?channel=${CHANNEL_NAME}&similar=picker+double+fetch+%26+more`]);
+    expect(listCalls()).toEqual([`GET /threads?channel=${CHANNEL_NAME}&similar=picker+double+fetch+%26+more`]);
     expect(body.threads[0]).toMatchObject({ thread_id: THREAD, kind: "question" });
     expect(body.hint).toContain("1 similar thread(s)");
     expect(body.hint).toContain("reply(thread_id)");
@@ -873,8 +873,8 @@ describe("read_thread / list_threads", () => {
     stub.set({ work: { text: "bug · todo" }, threads: [{ id: THREAD, key: "EW-7", title: "Bug", status: "open", replyCount: 1, lastActivityAt: "x" }, { id: "t2", key: null, title: "Chat", status: "open", replyCount: 0, lastActivityAt: "y" }] });
     const byKey = await ok("read_thread", { thread_id: "ew-7", mark_read: false });
     expect(byKey.thread).toMatchObject({ id: THREAD, key: "EW-7" });
-    expect(stub.calls).toContain(`GET /api/threads/keys?workspace=ws-1&keys=EW-7`);
-    expect(stub.calls.some((c) => c.startsWith(`GET /api/threads/${THREAD}/messages`))).toBe(true);
+    expect(stub.calls).toContain(`GET /threads/keys?workspace=ws-1&keys=EW-7`);
+    expect(stub.calls.some((c) => c.startsWith(`GET /threads/${THREAD}/messages`))).toBe(true);
 
     const before = stub.calls.length;
     await ok("read_thread", { thread_id: THREAD, mark_read: false });
@@ -885,12 +885,12 @@ describe("read_thread / list_threads", () => {
     expect(missing.text).toContain("thread_id: no work item EW-8");
 
     await ok("mark_answer", { thread_id: "EW-7", message_id: "0190a000-0000-7000-8000-000000000013" });
-    expect(stub.calls).toContain(`PUT /api/threads/${THREAD}/answer`);
+    expect(stub.calls).toContain(`PUT /threads/${THREAD}/answer`);
 
     const listed = await ok("list_threads", { channel_id: CHANNEL_NAME });
     expect(listed.threads.map((t: any) => [t.thread_id, t.key])).toEqual([[THREAD, "EW-7"], ["t2", undefined]]);
     // The workspace a key is parsed against is asked once per agent, shared with the link templates.
-    expect(stub.calls.filter((c) => c === "GET /api/me/workspace")).toHaveLength(1);
+    expect(stub.calls.filter((c) => c === "GET /me/workspace")).toHaveLength(1);
   });
 
   test("PR K: a workspace with no id is not remembered, so a key works once the server names the workspace", async () => {
@@ -900,6 +900,6 @@ describe("read_thread / list_threads", () => {
     stub.set({ noWorkspaceId: false });
     const later = await ok("read_thread", { thread_id: "EW-7", mark_read: false });
     expect(later.thread).toMatchObject({ id: THREAD });
-    expect(stub.calls.filter((c) => c === "GET /api/me/workspace")).toHaveLength(2);
+    expect(stub.calls.filter((c) => c === "GET /me/workspace")).toHaveLength(2);
   });
 });

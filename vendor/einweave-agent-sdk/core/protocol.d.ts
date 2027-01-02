@@ -69,6 +69,9 @@ export interface MintGrant {
     expires_in: number;
     join_state: string;
     session_id: string;
+    /** The agent's workspace: where every address of this grant is (`workspaceUrl`). Absent from a server older than that
+     * (`AgentClient` says so, after it has stored `join_state`: the mint did go through). */
+    workspace_id?: string;
 }
 export interface DeviceAuthorization {
     device_code: string;
@@ -164,7 +167,7 @@ export declare class TokenClient {
     private identityFields;
     /**
      * RFC 8414 discovery for `apiUrl` (an ORIGIN — see apiOrigin), reused for metadataTtlMs;
-     * a failure is not kept. `signal` bounds only THIS caller's wait — a shared request is
+     * a failure is not kept, nor the answer of a server too old for this client (it gets updated). `signal` bounds only THIS caller's wait — a shared request is
      * never cancelled by it. A 5xx (a deploy in progress) is an OAuthError by status
      * (transient); unusable metadata is a DiscoveryError (refused).
      */

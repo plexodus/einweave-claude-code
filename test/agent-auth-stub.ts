@@ -55,6 +55,10 @@ export interface StubOptions {
   discoveryFail?: number;
   /** Discovery without `client_credentials` — a pre-RFC-016 server. */
   legacyServer?: boolean;
+  /** Answers the token route instead of the stub while it returns something. */
+  token?: () => Response | undefined;
+  /** The token answer names no workspace: a server from before the workspace was in the address. */
+  noWorkspace?: boolean;
   /** Delay the authorization_code exchange (ms). */
   codeDelayMs?: number;
   /** Delay every discovery answer (ms). */
@@ -600,7 +604,7 @@ export function createAuthCore(opts: StubOptions = {}) {
             opts.loseMintResponses!--;
             return new Response("bad gateway", { status: 502 });
           }
-          return json({ access_token: at, token_type: opts.mintTokenType ?? "DPoP", expires_in: accessTtlS, join_state: inst.current, session_id: sess.id });
+          return json({ access_token: at, token_type: opts.mintTokenType ?? "DPoP", expires_in: accessTtlS, join_state: inst.current, session_id: sess.id, ...(opts.noWorkspace ? {} : { workspace_id: WORKSPACE }) });
         }
       }
       if (RETIRED_RFC014_GRANTS.has(b.grant_type)) return refuse(where, "invalid_grant", `rfc014_retired: ${UPDATE_PLUGIN_HINT}`);
@@ -658,12 +662,12 @@ export function createAuthCore(opts: StubOptions = {}) {
     return null;
   }
 
-  /** WS `auth` / `reauth` frames (E11): `{token, dpop}`, htm GET, htu = origin + /ws. */
+  /** WS `auth` / `reauth` frames (E11): `{token, dpop}`, htm GET, htu = the socket's own address. */
   function wsCheck(origin: string, f: any) {
     const a = liveAccess(typeof f.token === "string" ? f.token : null);
     if (!a) return null;
     // RFC-016 C15: nonces are token-endpoint/HTTP only — never on WS frames.
-    const p = checkProof(f.dpop ?? null, "GET", `${origin}/ws`, a.jkt, f.token, "ws", false);
+    const p = checkProof(f.dpop ?? null, "GET", `${origin}${HERE}/ws`, a.jkt, f.token, "ws", false);
     if ("reason" in p) {
       stats.refusals.push(`ws:${p.reason}`);
       return null;
@@ -746,6 +750,12 @@ export function createAuthCore(opts: StubOptions = {}) {
 
 export type AuthCore = ReturnType<typeof createAuthCore>;
 
+/** The agent's workspace: every token names it, and every address is in it. */
+export const WORKSPACE = "0198c0de-0000-7000-8000-0000000000a1";
+const HERE = `/api/w/${WORKSPACE}`;
+/** The path inside the workspace (`/threads`, `/ws`); "" for an address that is not in it, an old `/api/threads` too. */
+export const inside = (url: URL): string => (url.pathname.startsWith(`${HERE}/`) ? url.pathname.slice(HERE.length) : "");
+
 export function startAuthStub(opts: StubOptions = {}) {
   const core = createAuthCore(opts);
   let changeSeq = 0;
@@ -755,20 +765,22 @@ export function startAuthStub(opts: StubOptions = {}) {
     port: 0,
     async fetch(req, srv) {
       const url = new URL(req.url);
-      if (url.pathname === "/ws" && srv.upgrade(req, { data: { session: "" } })) return;
+      if (inside(url) === "/ws" && srv.upgrade(req, { data: { session: "" } })) return;
+      const instead = url.pathname === "/api/agent-auth/token" ? opts.token?.() : undefined;
+      if (instead) return instead;
       const auth = await core.handleAuth(req);
       if (auth) return auth;
       // A test's own API (and the channel list for EINWEAVE_CHANNELS names, RFC-028 D6). The credential is
       // checked ONCE: a DPoP proof is single-use, so a second check of the same request would be a replay.
-      if (url.pathname.startsWith("/api/") && (opts.api || (url.pathname === "/api/channels" && opts.channels))) {
+      if (inside(url) && (opts.api || (inside(url) === "/channels" && opts.channels))) {
         const denied = core.checkResource(req);
         if (denied) return denied;
         const r = await opts.api?.(req, url);
         if (r) return core.withDate(r);
-        if (url.pathname === "/api/channels" && opts.channels) return core.withDate(Response.json({ channels: channelListAnswer(opts.channels, url) }));
+        if (inside(url) === "/channels" && opts.channels) return core.withDate(Response.json({ channels: channelListAnswer(opts.channels, url) }));
         return core.withDate(Response.json([]));
       }
-      if (url.pathname.startsWith("/api/")) return core.checkResource(req) ?? core.withDate(Response.json([]));
+      if (inside(url)) return core.checkResource(req) ?? core.withDate(Response.json([]));
       return core.withDate(new Response("not found", { status: 404 }));
     },
     websocket: {

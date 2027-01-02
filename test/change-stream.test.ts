@@ -18,7 +18,7 @@ import { describe, test, expect } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startAuthStub } from "./agent-auth-stub";
+import { startAuthStub, inside } from "./agent-auth-stub";
 import { enrolledProfile } from "./key-fixtures";
 import { withPlugin, until } from "./plugin-harness";
 
@@ -63,44 +63,44 @@ async function run(fn: (c: any, notices: () => string[], ctx: Ctx, dir: string) 
     changeStream: true,
     channels: ctx.channels,
     api: async (req, url) => {
-      ctx.calls.push(`${req.method} ${url.pathname}`);
-      if (url.pathname === "/api/agents") return Response.json({ agents: ctx.agents });
+      ctx.calls.push(`${req.method} ${inside(url)}`);
+      if (inside(url) === "/agents") return Response.json({ agents: ctx.agents });
       const asked = url.searchParams.get("name");
-      if (url.pathname === "/api/channels" && asked !== null && (ctx.nameFailures[asked] ?? 0) > 0) {
+      if (inside(url) === "/channels" && asked !== null && (ctx.nameFailures[asked] ?? 0) > 0) {
         ctx.nameFailures[asked]!--;
         return new Response("restarting", { status: 500 });
       }
-      if (url.pathname === "/api/channels" && asked === null && ctx.brokenList) return Response.json({});
-      if (url.pathname === "/api/channels" && !url.searchParams.has("name") && ctx.holdList) {
+      if (inside(url) === "/channels" && asked === null && ctx.brokenList) return Response.json({});
+      if (inside(url) === "/channels" && !url.searchParams.has("name") && ctx.holdList) {
         const hold = ctx.holdList;
         ctx.holdList = null;
         const answer = ctx.channels.map((c) => ({ ...c })); // read now, answered later
         await hold;
         return Response.json({ channels: answer });
       }
-      if (url.pathname === "/api/me/workspace") {
+      if (inside(url) === "/me/workspace") {
         const body = { workspaceId: "ws-1", webUrl: null, links: null, itemPrefix: ctx.workspace.itemPrefix, itemPrefixAliases: [] };
         const hold = ctx.holdWorkspace;
         ctx.holdWorkspace = null;
         if (hold) await hold;
         return Response.json(body);
       }
-      const t = url.pathname.match(/^\/api\/threads\/([^/]+)\/messages$/);
+      const t = inside(url).match(/^\/threads\/([^/]+)\/messages$/);
       if (t && t[1] === THREAD2) return Response.json({ thread: { id: THREAD2, channelId: NEW }, messages: [] });
       // GET /api/channels/:id as the server answers it: the row for a channel the agent reads, else 404.
-      const one = url.pathname.match(/^\/api\/channels\/([0-9a-f-]{36})$/);
+      const one = inside(url).match(/^\/channels\/([0-9a-f-]{36})$/);
       if (one && req.method === "GET") {
         const ch = ctx.channels.find((c) => c.id === one[1]);
         return ch && ch.visibility === "public" ? Response.json({ channel: ch }) : Response.json({ error: "Channel not found" }, { status: 404 });
       }
-      if (url.pathname === `/api/channels/${NEW}/audience`) return Response.json({ visibility: "public", workspace: "ws" });
-      if (url.pathname === "/api/threads/keys") {
+      if (inside(url) === `/channels/${NEW}/audience`) return Response.json({ visibility: "public", workspace: "ws" });
+      if (inside(url) === "/threads/keys") {
         const key = (url.searchParams.get("keys") ?? "").toUpperCase();
         // The server resolves a retired prefix too: what is pinned is which keys the CLIENT parses as keys.
         const items = /^(EW|XY)-7$/.test(key) ? { [key]: { threadId: THREAD, key, title: "Bug", kind: "bug", status: "todo", channelId: DEV, archived: false } } : {};
         return Response.json({ workspaceId: url.searchParams.get("workspace"), items });
       }
-      if (url.pathname === `/api/threads/${THREAD}/answer`) return Response.json({ ok: true, threadId: THREAD, messageId: MESSAGE });
+      if (inside(url) === `/threads/${THREAD}/answer`) return Response.json({ ok: true, threadId: THREAD, messageId: MESSAGE });
       return undefined;
     },
   });
@@ -259,15 +259,15 @@ describe("RFC-032 change stream (0.57.0)", () => {
       const answer = (key: string) => c.callTool({ name: "mark_answer", arguments: { thread_id: key, message_id: MESSAGE } });
       expect(await until(async () => (await ui(c))?.session?.agent === "Agent", 8000)).toBe(true);
       expect((await answer("EW-7")).isError).toBeFalsy();
-      expect(ctx.calls.filter((x) => x === "GET /api/me/workspace")).toHaveLength(1);
+      expect(ctx.calls.filter((x) => x === "GET /me/workspace")).toHaveLength(1);
 
       ctx.workspace.itemPrefix = "XY";
       ctx.stub.pushChange({ entity: "workspace_settings", entityId: "01a11c21-175f-7000-9449-f0a0711830dd", op: "upsert" });
       await Bun.sleep(300);
       expect((await answer("XY-7")).isError).toBeFalsy();
-      expect(ctx.calls.filter((x) => x === "GET /api/me/workspace")).toHaveLength(2);
+      expect(ctx.calls.filter((x) => x === "GET /me/workspace")).toHaveLength(2);
       expect((await answer("XY-7")).isError).toBeFalsy();
-      expect(ctx.calls.filter((x) => x === "GET /api/me/workspace")).toHaveLength(2); // kept again
+      expect(ctx.calls.filter((x) => x === "GET /me/workspace")).toHaveLength(2); // kept again
     });
   }, 60_000);
 
@@ -278,7 +278,7 @@ describe("RFC-032 change stream (0.57.0)", () => {
       let release!: () => void;
       ctx.holdWorkspace = new Promise<void>((r) => (release = r));
       const early = answer("EW-7"); // reads prefix EW, then waits
-      expect(await until(() => ctx.calls.includes("GET /api/me/workspace"), 5000)).toBe(true);
+      expect(await until(() => ctx.calls.includes("GET /me/workspace"), 5000)).toBe(true);
       ctx.workspace.itemPrefix = "XY";
       ctx.stub.pushChange({ entity: "workspace_settings", entityId: "01a11c21-175f-7000-9449-f0a0711830dd", op: "upsert" });
       await Bun.sleep(300); // the change is handled while the fetch waits
@@ -286,7 +286,7 @@ describe("RFC-032 change stream (0.57.0)", () => {
       expect((await early).isError).toBeFalsy();
       expect((await answer("XY-7")).isError).toBeFalsy();
       // What the early fetch read is from before the change: the next read asks again.
-      expect(ctx.calls.filter((x) => x === "GET /api/me/workspace")).toHaveLength(2);
+      expect(ctx.calls.filter((x) => x === "GET /me/workspace")).toHaveLength(2);
     });
   }, 60_000);
 

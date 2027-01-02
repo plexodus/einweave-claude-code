@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startAuthStub } from "./agent-auth-stub";
+import { inside, startAuthStub } from "./agent-auth-stub";
 import { enrolledProfile } from "./key-fixtures";
 import { connect, setup, status, until, withPlugin, type Stub } from "./plugin-harness";
 import { modSocketPath } from "../delivery/ctl-path";
@@ -157,7 +157,7 @@ describe("what a new conversation starts with", () => {
   // repo's default. Red: on plugin 0.65.0 this window declares `only(A)`, the default.
   test("a scope set by hand survives this window's restart, though another window started meanwhile and days passed", async () => {
     const stub = startAuthStub({
-      api: async (req, url) => (url.pathname === "/api/sessions/me/scope" && req.method === "PUT" ? Response.json({ scope: await req.json() }) : undefined),
+      api: async (req, url) => (inside(url) === "/sessions/me/scope" && req.method === "PUT" ? Response.json({ scope: await req.json() }) : undefined),
     });
     const dir = mkdtempSync(join(root, "s-"));
     const claude = join(root, "claude");
@@ -190,7 +190,7 @@ describe("what a new conversation starts with", () => {
     }
   }, 60_000);
 
-  const scopeApi = async (req: Request, url: URL) => (url.pathname === "/api/sessions/me/scope" && req.method === "PUT" ? Response.json({ scope: await req.json() }) : undefined);
+  const scopeApi = async (req: Request, url: URL) => (inside(url) === "/sessions/me/scope" && req.method === "PUT" ? Response.json({ scope: await req.json() }) : undefined);
   const setScope = (client: any, channels: string) => client.callTool({ name: "scope", arguments: { channels } });
 
   // Two processes on one conversation: B stands by on what it read at its start while the person changes things in A.
@@ -320,11 +320,11 @@ describe("what a new conversation starts with", () => {
     let down = true;
     const puts: unknown[] = [];
     const api = async (req: Request, url: URL): Promise<Response | undefined> => {
-      if (url.pathname === "/api/sessions/me/scope" && req.method === "PUT") {
+      if (inside(url) === "/sessions/me/scope" && req.method === "PUT") {
         puts.push(await req.json());
         return Response.json({ scope: puts.at(-1) });
       }
-      if (url.pathname !== "/api/channels") return undefined;
+      if (inside(url) !== "/channels") return undefined;
       return down ? new Response("down", { status: 503 }) : Response.json({ channels: [{ id: B, name: "general" }] });
     };
     await starts(repo, (dir) => windowStarted(dir), { EINWEAVE_CHANNELS: "general" }, async ({ stub, dir }) => {

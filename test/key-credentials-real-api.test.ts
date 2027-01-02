@@ -48,8 +48,9 @@ import {
   dpopProof,
   clientAssertion,
   CLIENT_ASSERTION_TYPE,
-  wsHtu,
-  httpHtu,
+  htuOf,
+  workspaceSocketUrl,
+  workspaceUrl,
   joinStateSeq,
   supportsKeyCredentials,
   OAuthError,
@@ -299,8 +300,8 @@ interface Sock {
   wait: (pred: () => boolean, ms?: number) => Promise<boolean>;
   close: () => void;
 }
-async function openSocket(base: string): Promise<Sock> {
-  const ws = new WebSocket(`${base.replace(/^http/, "ws")}/ws`);
+async function openSocket(url: string): Promise<Sock> {
+  const ws = new WebSocket(url);
   const frames: any[] = [];
   let closed: { code: number; reason: string } | null = null;
   ws.addEventListener("message", (e) => {
@@ -432,33 +433,36 @@ async function probeWire(base: string, ek: string): Promise<Record<string, unkno
   out.mint_advance = { status: m2.status, join_state_seq: joinStateSeq(m2.json?.join_state ?? ""), same_session: m2.json?.session_id === m1.json?.session_id };
   const S2: string = m2.json.join_state;
   const at: string = m2.json.access_token;
+  // Where every address of this grant is: the token's own word.
+  const W: string = m2.json.workspace_id;
+  const socketUrl = workspaceSocketUrl(base, W);
 
   // ── the resource server (§3.4, C16) ──
   const get = async (path: string, headers: Record<string, string>) => {
-    const r = await fetch(`${base}${path}`, { headers });
+    const r = await fetch(workspaceUrl(base, W, path), { headers });
     clock.observe(r.headers.get("date"));
     await r.arrayBuffer();
     const www = r.headers.get("www-authenticate");
     return { status: r.status, www: www ? (/^DPoP\b/.test(www) ? (/error="([^"]+)"/.exec(www)?.[1] ?? "DPoP") : "other") : null };
   };
-  const resProof = (htm: string, path: string, token = at) => dpopProof(k1.signer, clock, { htm, htu: httpHtu(base, path), accessToken: token });
-  const okProof = await resProof("GET", "/api/channels");
-  out.resource_ok = await get("/api/channels", { Authorization: `DPoP ${at}`, DPoP: okProof });
-  out.resource_proof_replayed = await get("/api/channels", { Authorization: `DPoP ${at}`, DPoP: okProof });
-  out.resource_query_not_signed = await get("/api/channels?limit=5", { Authorization: `DPoP ${at}`, DPoP: await resProof("GET", "/api/channels?limit=5") });
-  out.resource_bearer_scheme = await get("/api/channels", { Authorization: `Bearer ${at}`, DPoP: await resProof("GET", "/api/channels") });
-  out.resource_no_proof = await get("/api/channels", { Authorization: `DPoP ${at}` });
-  out.resource_wrong_htu = await get("/api/channels", { Authorization: `DPoP ${at}`, DPoP: await resProof("GET", "/api/agents") });
-  out.resource_wrong_htm = await get("/api/channels", { Authorization: `DPoP ${at}`, DPoP: await resProof("POST", "/api/channels") });
-  out.resource_wrong_ath = await get("/api/channels", {
+  const resProof = (htm: string, path: string, token = at) => dpopProof(k1.signer, clock, { htm, htu: htuOf(workspaceUrl(base, W, path)), accessToken: token });
+  const okProof = await resProof("GET", "/channels");
+  out.resource_ok = await get("/channels", { Authorization: `DPoP ${at}`, DPoP: okProof });
+  out.resource_proof_replayed = await get("/channels", { Authorization: `DPoP ${at}`, DPoP: okProof });
+  out.resource_query_not_signed = await get("/channels?limit=5", { Authorization: `DPoP ${at}`, DPoP: await resProof("GET", "/channels?limit=5") });
+  out.resource_bearer_scheme = await get("/channels", { Authorization: `Bearer ${at}`, DPoP: await resProof("GET", "/channels") });
+  out.resource_no_proof = await get("/channels", { Authorization: `DPoP ${at}` });
+  out.resource_wrong_htu = await get("/channels", { Authorization: `DPoP ${at}`, DPoP: await resProof("GET", "/agents") });
+  out.resource_wrong_htm = await get("/channels", { Authorization: `DPoP ${at}`, DPoP: await resProof("POST", "/channels") });
+  out.resource_wrong_ath = await get("/channels", {
     Authorization: `DPoP ${at}`,
-    DPoP: await dpopProof(k1.signer, clock, { htm: "GET", htu: httpHtu(base, "/api/channels"), accessToken: m1.json.access_token }),
+    DPoP: await dpopProof(k1.signer, clock, { htm: "GET", htu: htuOf(workspaceUrl(base, W, "/channels")), accessToken: m1.json.access_token }),
   });
 
   // ── the WebSocket (E11, C15) ──
-  const wsProof = (token: string, htu = wsHtu(base)) => dpopProof(k1.signer, clock, { htm: "GET", htu, accessToken: token });
+  const wsProof = (token: string, htu = htuOf(socketUrl)) => dpopProof(k1.signer, clock, { htm: "GET", htu, accessToken: token });
   const errors = (s: Sock) => s.frames.filter((f) => f.type === "error").map((f) => f.data?.message ?? f.message ?? null);
-  const s1 = await openSocket(base);
+  const s1 = await openSocket(socketUrl);
   s1.send({ type: "auth", v: 2, kind: "session", lastSeq: 0, token: at, dpop: await wsProof(at) });
   await s1.wait(() => s1.frames.some((f) => f.type === "authenticated") || s1.closed() !== null);
   out.ws_auth = { authenticated: s1.frames.some((f) => f.type === "authenticated"), closed: s1.closed() };
@@ -470,13 +474,13 @@ async function probeWire(base: string, ek: string): Promise<Record<string, unkno
   for (const [name, frame] of [
     ["ws_auth_no_proof", { type: "auth", v: 2, kind: "session", lastSeq: 0, token: m3.json.access_token }],
     ["ws_auth_wrong_htu", { type: "auth", v: 2, kind: "session", lastSeq: 0, token: m3.json.access_token, dpop: await wsProof(m3.json.access_token, `${base}/api/ws`) }],
-    ["ws_auth_http_proof", { type: "auth", v: 2, kind: "session", lastSeq: 0, token: m3.json.access_token, dpop: await resProof("GET", "/api/channels", m3.json.access_token) }],
+    ["ws_auth_http_proof", { type: "auth", v: 2, kind: "session", lastSeq: 0, token: m3.json.access_token, dpop: await resProof("GET", "/channels", m3.json.access_token) }],
     // RFC-027 §5: a v1 frame (no `v`) is refused as a client too old — the cutover's one gate.
     ["ws_auth_v1", { type: "auth", token: m3.json.access_token, dpop: await wsProof(m3.json.access_token) }],
     // bridge #305: AuthFrame requires lastSeq — refused as malformed, before the credential is judged.
     ["ws_auth_no_last_seq", { type: "auth", v: 2, kind: "session", token: m3.json.access_token, dpop: await wsProof(m3.json.access_token) }],
   ] as const) {
-    const s = await openSocket(base);
+    const s = await openSocket(socketUrl);
     s.send(frame);
     await s.wait(() => s.closed() !== null);
     out[name] = { errors: errors(s), closed: s.closed() };
@@ -484,7 +488,7 @@ async function probeWire(base: string, ek: string): Promise<Record<string, unkno
   // RFC-027: one socket per session grant — s1 goes first, or s2 is refused "session already connected".
   s1.close();
   await s1.wait(() => s1.closed() !== null);
-  const s2 = await openSocket(base);
+  const s2 = await openSocket(socketUrl);
   s2.send({ type: "auth", v: 2, kind: "session", lastSeq: 0, token: m3.json.access_token, dpop: await wsProof(m3.json.access_token) });
   await s2.wait(() => s2.frames.some((f) => f.type === "authenticated") || s2.closed() !== null);
   s2.send({ type: "reauth", token: m3.json.access_token, dpop: await wsProof(m3.json.access_token, `${base}/api/ws`) });
@@ -521,7 +525,7 @@ async function probeWire(base: string, ek: string): Promise<Record<string, unkno
   out.grant_unknown = oauth(await post(tokenUrl, { grant_type: "urn:example:nope" }));
 
   // ── a copy: a stale state LOCKS (E6d/E8) ──
-  const s3 = await openSocket(base);
+  const s3 = await openSocket(socketUrl);
   s3.send({ type: "auth", v: 2, kind: "session", lastSeq: 0, token: after.json.access_token, dpop: await wsProof(after.json.access_token) });
   await s3.wait(() => s3.frames.some((f) => f.type === "authenticated") || s3.closed() !== null);
   out.mint_stale_state_locks = oauth(await mint({ state: S1 }));
@@ -539,7 +543,7 @@ async function probeWire(base: string, ek: string): Promise<Record<string, unkno
     },
     { DPoP: await proof(k1.signer, revokeUrl) }
   ));
-  out.resource_after_lock = await get("/api/channels", { Authorization: `DPoP ${after.json.access_token}`, DPoP: await resProof("GET", "/api/channels", after.json.access_token) });
+  out.resource_after_lock = await get("/channels", { Authorization: `DPoP ${after.json.access_token}`, DPoP: await resProof("GET", "/channels", after.json.access_token) });
 
   // ── an installation revoked by its own client ──
   const k2 = await generateSoftwareKey();
@@ -870,7 +874,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-016 against the real API", () => 
       expect(await until(p.connected, 20_000), p.stderr()).toBe(true);
       const inst = readInstallation(dir)!.installationId;
       const [s] = await sessionsOf(inst, "revoke-s1");
-      const del = await human(api.url, "DELETE", `/api/agents/${seed.agentId}/installations/${inst}/sessions/${s.id}`);
+      const del = await human(api.url, "DELETE", `/api/w/${seed.tenantId}/agents/${seed.agentId}/installations/${inst}/sessions/${s.id}`);
       expect(del.status).toBe(200);
       expect(await until(() => p.stderr().includes("WebSocket closed (4008 session revoked)"), 10_000), p.stderr()).toBe(true);
       expect(await until(() => p.notices.some((n) => n.includes("/einweave:connect")), 10_000), JSON.stringify(p.notices)).toBe(true);
@@ -962,7 +966,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-016 against the real API", () => 
       expect(row.revoke_reason).toBe("client_revoked");
       expect(Number(row.js_seq)).toBe(seqBefore);
       expect(existsSync(join(dir, "key.json"))).toBe(false);
-      const list = (await (await human(api.url, "GET", `/api/agents/${seed.agentId}/installations`)).json()) as any;
+      const list = (await (await human(api.url, "GET", `/api/w/${seed.tenantId}/agents/${seed.agentId}/installations`)).json()) as any;
       expect(list.installations.map((i: any) => i.id)).not.toContain(inst);
       expect(await until(async () => !(await p.connected()), 10_000)).toBe(true);
     } finally {

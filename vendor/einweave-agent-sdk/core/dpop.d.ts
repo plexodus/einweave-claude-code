@@ -11,21 +11,23 @@ export declare function normalizeHtu(url: string): string;
  * Bridge's server compares `htu` against `deployment.apiUrl`, which IS an origin, so an
  * apiUrl carrying a path (`https://h/bridge`), query or fragment would sign proofs no
  * server accepts — refused here with a clear message rather than as a 401 later. A
- * trailing "/" (or several) is fine. `allowWsPath` also accepts the `/ws` path of a ws(s) URL.
+ * trailing "/" (or several) is fine.
  */
-export declare function apiOrigin(apiUrl: string, allowWsPath?: boolean): string;
+export declare function apiOrigin(apiUrl: string): string;
 /**
- * RFC-016 C16: an HTTP request's `htu` is the apiUrl ORIGIN + the request PATH — no
- * query, no fragment, and never a double slash from a trailing-slash apiUrl or a path
- * given with or without its leading "/". apiUrl must be an origin (apiOrigin).
+ * WHERE AN AGENT'S REQUEST GOES: every address names the workspace it acts in, `<origin>/api/w/<workspaceId>/…`. Which one
+ * is the server's word, in the token answer (`MintGrant.workspace_id`): nobody configures it, an agent has one. `path` is
+ * the path inside the workspace (`/threads/<id>?…`); one that starts with `/api` is an old address, and is refused here
+ * rather than answered 404 by the server.
  */
-export declare function httpHtu(apiUrl: string, path: string): string;
+export declare function workspaceUrl(apiUrl: string, workspaceId: string, path: string): string;
+/** The socket's address, in its ws(s) form: the workspace's own. */
+export declare function workspaceSocketUrl(apiUrl: string, workspaceId: string): string;
 /**
- * E11: the WebSocket `htu` is the apiUrl ORIGIN + `/ws`, in its http(s) form — never
- * ws(s). Accepts the socket URL itself (`wss://h/ws`) too. Never a nonce on WS (C15):
- * WS proofs are bound by `iat` + `jti` only.
+ * RFC-016 C16/E11: a proof's `htu` for a request to `url`: its origin and path in the http(s) form (a socket's too), with
+ * no query and no fragment. Never a nonce on WS (C15): WS proofs are bound by `iat` + `jti` only.
  */
-export declare function wsHtu(apiUrl: string): string;
+export declare function htuOf(url: string): string;
 /** `ath`: base64url SHA-256 of the ASCII access token (RFC 9449 §4.2). */
 export declare const accessTokenHash: (accessToken: string) => Promise<string>;
 export interface ProofInput {

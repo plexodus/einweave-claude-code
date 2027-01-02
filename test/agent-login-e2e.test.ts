@@ -782,19 +782,69 @@ describe("plugin on key credentials (RFC-016)", () => {
     );
   }, 30_000);
 
-  test("a stop-class refusal (a pre-RFC-016 server): told once — the credential watch neither reopens the socket nor re-mints; a new installation on disk, or /einweave:connect, tries again", async () => {
-    const stub = startAuthStub({ legacyServer: true });
-    const told = (notices: () => string[]) => notices().filter((n) => n.includes("must be upgraded")).length;
+  test("a server too old for this plugin: told once, never a stop; `status` says why; once it is updated, connect works", async () => {
+    const opts: StubOptions = { noWorkspace: true };
+    const stub = startAuthStub(opts);
+    await withPlugin(
+      stub,
+      { EINWEAVE_TEST_BACKOFF_SCALE: "0.005" }, // the minute's wait in 0.3 s
+      async (client, _dir, notices) => {
+        const told = () => notices().filter((n) => n.includes("too old for this client")).length;
+        expect(await until(() => told() === 1, 5_000)).toBe(true);
+        await Bun.sleep(1_000); // a negative across several waits
+        expect(told()).toBe(1);
+        expect(stub.stats.wsOpens).toBe(0);
+        expect(stub.stats.mintBodies).toHaveLength(1);
+        const ws = String((await status(client)).websocket);
+        expect(ws).toMatch(/reconnect attempt \d+/);
+        expect(ws).toContain("its token names no workspace");
+        expect(ws).not.toMatch(/revoked|login/);
+        opts.noWorkspace = false; // the server was updated
+        await client.callTool({ name: "connect", arguments: {} });
+        expect(await until(async () => (await status(client)).websocket === "connected", 10_000)).toBe(true);
+      },
+      enrolledIn(stub)
+    );
+  }, 30_000);
+
+  test("a pause that turns into an outage: `status` drops the old reason, and the window comes back unasked", async () => {
+    let answer: "archived" | "down" | "up" = "archived";
+    const stub = startAuthStub({
+      token: () => {
+        if (answer === "up") return undefined;
+        return answer === "down"
+          ? new Response("bad gateway", { status: 502 })
+          : Response.json({ error: "invalid_client", error_description: "workspace_archived" }, { status: 401, headers: { "Retry-After": "1" } });
+      },
+    });
+    await withPlugin(
+      stub,
+      { EINWEAVE_TEST_BACKOFF_SCALE: "0.02" },
+      async (client) => {
+        const ws = async () => String((await status(client)).websocket);
+        expect(await until(async () => (await ws()).includes("workspace is archived"), 5_000)).toBe(true);
+        answer = "down";
+        expect(await until(async () => /reconnect attempt/.test(await ws()) && !(await ws()).includes("archived"), 10_000)).toBe(true);
+        answer = "up";
+        expect(await until(async () => (await ws()) === "connected", 10_000)).toBe(true);
+      },
+      enrolledIn(stub)
+    );
+  }, 40_000);
+
+  test("a stop-class refusal (too many live sessions): told once — the credential watch neither reopens the socket nor re-mints; a new installation on disk, or /einweave:connect, tries again", async () => {
+    const stub = startAuthStub({ sessionCap: 0 });
+    const told = (notices: () => string[]) => notices().filter((n) => n.includes("too many live sessions")).length;
     await withPlugin(
       stub,
       { EINWEAVE_TEST_CREDENTIAL_WATCH_MS: "200" },
       async (client, dir, notices) => {
-        // The SDK Session mints BEFORE it opens a socket: against a server that cannot mint,
-        // no socket is ever opened. Each new try is visible as a new notice (a new episode).
+        // The SDK Session mints BEFORE it opens a socket: while the mint is refused, no socket is
+        // ever opened. Each new try is visible as a new notice (a new episode).
         expect(await until(() => told(notices) === 1, 5_000)).toBe(true);
         await Bun.sleep(1_000); // a negative across five credential-watch ticks
         expect(told(notices)).toBe(1);
-        expect(stub.stats.mintBodies).toHaveLength(0);
+        expect(stub.stats.mintBodies).toHaveLength(1);
         // A login in ANOTHER session: the refusal was about the old installation — the
         // new one is tried (a new episode: refused again, so told again).
         await enrolledProfile(stub, dir);
@@ -802,10 +852,11 @@ describe("plugin on key credentials (RFC-016)", () => {
         // …and then it stops again: no retry loop on the new installation either.
         await Bun.sleep(1_000);
         expect(told(notices)).toBe(2);
+        expect(stub.stats.mintBodies).toHaveLength(2);
         // The person asks explicitly: tried again, and answered.
         await client.callTool({ name: "connect", arguments: {} });
         expect(await until(() => told(notices) === 3, 5_000)).toBe(true);
-        expect(stub.stats.mintBodies).toHaveLength(0);
+        expect(stub.stats.mintBodies).toHaveLength(3);
         expect(stub.stats.wsOpens).toBe(0);
       },
       enrolledIn(stub)

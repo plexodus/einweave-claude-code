@@ -185,7 +185,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-028 §11 /clear against the real 
     if (r.exitCode !== 0) throw new Error(`seed failed:\n${r.stderr.toString().slice(-3000)}`);
     seed = JSON.parse(r.stdout.toString().trim().split("\n").pop()!);
     await startApi();
-    const ch = await fetch(`${apiUrl}/api/channels`, {
+    const ch = await fetch(`${apiUrl}/api/w/${seed.tenantId}/channels`, {
       method: "POST",
       headers: { Cookie: seed.cookie, "Content-Type": "application/json" },
       body: JSON.stringify({ name: CHANNEL, visibility: "public" }),

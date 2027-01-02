@@ -160,7 +160,7 @@ async function until(pred: () => boolean | Promise<boolean>, ms: number, stepMs 
 
 /** The workspace owner (a person, cookie session) — the requester and the channel's owner. */
 async function human(method: string, path: string, body?: unknown): Promise<any> {
-  const r = await fetch(`${apiUrl}${path}`, {
+  const r = await fetch(`${apiUrl}/api/w/${seed.tenantId}${path}`, {
     method,
     headers: { Cookie: seed.cookie, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -189,7 +189,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-038 D3: turn threads against the 
     if (r.exitCode !== 0) throw new Error(`seed failed:\n${r.stderr.toString().slice(-3000)}`);
     seed = JSON.parse(r.stdout.toString().trim().split("\n").pop()!);
     await startApi();
-    channelId = (await human("POST", "/api/channels", { name: CHANNEL, visibility: "public" })).id;
+    channelId = (await human("POST", "/channels", { name: CHANNEL, visibility: "public" })).id;
     dir = mkdtempSync(join(tmpdir(), "turns-real-"));
     mkdirSync(join(dir, "sessions"), { recursive: true });
     writeFileSync(join(dir, "sessions", `pid-${process.pid}.json`), JSON.stringify({ sessionId: "turns-c1", source: "startup", claudePid: process.pid, procStart: "", updatedAt: new Date().toISOString() }));
@@ -227,11 +227,11 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-038 D3: turn threads against the 
 
   test("an entry this process pushed, read in the turn, lights its thread; a reply joined by its tool-use id lights another; idle clears both", async () => {
     // T: a thread the agent took part in, where a person's reply is pushed to this window.
-    const t = await human("POST", "/api/messages", { channelId, content: "Status of the deploy?", title: "Status of the deploy?" });
+    const t = await human("POST", "/messages", { channelId, content: "Status of the deploy?", title: "Status of the deploy?" });
     const s = await p.call("reply", { channel_id: CHANNEL, thread_id: t.threadId, text: "Looking." });
     expect(s.isError, s.text).toBe(false);
     const before = p.notices.length;
-    const h = await human("POST", `/api/threads/${t.threadId}/messages`, { content: "Any news?" });
+    const h = await human("POST", `/threads/${t.threadId}/messages`, { content: "Any news?" });
     expect(await until(() => p.notices.slice(before).some((n) => n.meta.message_id === h.id), 15_000), `no inbound:\n${p.stderr().slice(-2000)}`).toBe(true);
 
     // A typed or quoted tag naming an id this process never pushed lights nothing.

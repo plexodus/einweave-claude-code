@@ -413,7 +413,7 @@ export async function callWorkTool(name: string, args: Args, deps: WorkDeps, tou
         ["review", args.review],
         ["confirmNew", args.confirm_new === true ? true : undefined],
       ]);
-      const r = answer("/api/messages", await deps.send(body));
+      const r = answer("/messages", await deps.send(body));
       if (typeof r?.threadId === "string" && r.threadId) touched.push(r.threadId);
       if (r?.id) deps.onRootSent?.({ id: String(r.id), channelId: String(r.channelId ?? channelId), threadId: String(r.threadId ?? ""), title, text });
       const item = r?.item;
@@ -457,7 +457,7 @@ export async function callWorkTool(name: string, args: Args, deps: WorkDeps, tou
         ["expectedStatus", args.expected_status],
       ]);
       if (Object.keys(body).length === 0) throw new Error("name at least one thing to change (kind, status, assignee, fields, labels, due, title, review).");
-      const out = itemView(await call(deps, "PUT", `/api/threads/${enc(threadId)}/work`, body), deps.self?.());
+      const out = itemView(await call(deps, "PUT", `/threads/${enc(threadId)}/work`, body), deps.self?.());
       touched.push(threadId);
       return json(out);
     }
@@ -478,7 +478,7 @@ export async function callWorkTool(name: string, args: Args, deps: WorkDeps, tou
         ["resultEventId", args.result_event_id],
         ["expectedStatus", args.expected_status],
       ]);
-      const out = itemView(await call(deps, "POST", `/api/threads/${enc(threadId)}/resolve`, body), deps.self?.());
+      const out = itemView(await call(deps, "POST", `/threads/${enc(threadId)}/resolve`, body), deps.self?.());
       touched.push(threadId);
       return json(out);
     }
@@ -491,7 +491,7 @@ export async function callWorkTool(name: string, args: Args, deps: WorkDeps, tou
         ["text", args.text],
         ["expectedStatus", args.expected_status],
       ]);
-      const out = itemView(await call(deps, "POST", `/api/threads/${enc(threadId)}/reopen`, body), deps.self?.());
+      const out = itemView(await call(deps, "POST", `/threads/${enc(threadId)}/reopen`, body), deps.self?.());
       touched.push(threadId);
       return json(out);
     }
@@ -505,7 +505,7 @@ export async function callWorkTool(name: string, args: Args, deps: WorkDeps, tou
       else if (action === "duplicate") body = { action, duplicateOf: await resolveThreadArg(args.duplicate_of, "duplicate_of", deps.resolveThread) };
       else throw new Error(`action must be accept, decline or duplicate, got ${JSON.stringify(action)}`);
       if (args.expected_status !== undefined) body.expectedStatus = args.expected_status;
-      const out = itemView(await call(deps, "POST", `/api/threads/${enc(threadId)}/triage`, body), deps.self?.());
+      const out = itemView(await call(deps, "POST", `/threads/${enc(threadId)}/triage`, body), deps.self?.());
       touched.push(threadId);
       return json(out);
     }
@@ -524,7 +524,7 @@ export async function callWorkTool(name: string, args: Args, deps: WorkDeps, tou
         ["proposed", await proposedOf(args.proposed, deps.resolveThread)],
         ["expectedStatus", args.expected_status],
       ]);
-      const r = await call(deps, "POST", `/api/threads/${enc(threadId)}/activity`, body);
+      const r = await call(deps, "POST", `/threads/${enc(threadId)}/activity`, body);
       touched.push(threadId);
       return json({ event_id: r?.eventId, status: r?.status, item: itemView(r, deps.self?.()) });
     }
@@ -537,7 +537,7 @@ export async function callWorkTool(name: string, args: Args, deps: WorkDeps, tou
         ["title", args.title],
         ["relation", args.relation],
       ]);
-      const r = await call(deps, "POST", `/api/threads/${enc(threadId)}/links`, body);
+      const r = await call(deps, "POST", `/threads/${enc(threadId)}/links`, body);
       touched.push(threadId);
       return json(
         given([
@@ -552,7 +552,7 @@ export async function callWorkTool(name: string, args: Args, deps: WorkDeps, tou
     case "remove_link": {
       const threadId = await resolveThreadArg(args.thread_id, "thread_id", deps.resolveThread);
       const linkId = need(args, "link_id");
-      const r = await call(deps, "DELETE", `/api/threads/${enc(threadId)}/links/${enc(linkId)}`);
+      const r = await call(deps, "DELETE", `/threads/${enc(threadId)}/links/${enc(linkId)}`);
       touched.push(threadId);
       return json({ removed: r?.removed === true, link_id: linkId });
     }
@@ -569,7 +569,7 @@ export async function callWorkTool(name: string, args: Args, deps: WorkDeps, tou
       const limit = Number(args.limit);
       if (Number.isInteger(limit) && limit > 0) p.set("limit", String(Math.min(limit, 50)));
       set("cursor", args.cursor);
-      const r = await call(deps, "GET", `/api/threads?${p}`);
+      const r = await call(deps, "GET", `/threads?${p}`);
       const rows = (r?.items ?? []).map((i: any) =>
         given([
           ["thread_id", i.threadId],
@@ -602,7 +602,7 @@ export async function callWorkTool(name: string, args: Args, deps: WorkDeps, tou
 
     case "item_schema": {
       const q = isStr(args.channel) ? `?channel=${enc(String(args.channel).trim())}` : "";
-      return json(await call(deps, "GET", `/api/work-schema${q}`));
+      return json(await call(deps, "GET", `/work-schema${q}`));
     }
   }
   throw new Error(`unknown work tool: ${name}`);

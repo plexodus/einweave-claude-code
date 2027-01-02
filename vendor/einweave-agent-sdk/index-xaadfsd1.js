@@ -166,7 +166,8 @@ var TERMINAL = new Set([
   "gateway-taken-over",
   "kind-not-allowed",
   "conversation-replaced",
-  "protocol-unsupported"
+  "protocol-unsupported",
+  "workspace-not-found"
 ]);
 function isTerminal(cls) {
   return TERMINAL.has(cls);
@@ -218,6 +219,8 @@ function classifyClose2(code, reason) {
     }
     case WS_CLOSE_CODES2.tokenExpired:
       return "expired";
+    case WS_CLOSE_CODES2.workspaceNotFound:
+      return "workspace-not-found";
     default:
       return "transient";
   }
@@ -280,6 +283,8 @@ function closeOutcome2(cls, code, reason, opts = {}) {
       return { ...base, stop: "conversation-replaced" };
     case "protocol-unsupported":
       return { ...base, stop: "protocol-unsupported", ...detailOf(reason) };
+    case "workspace-not-found":
+      return { ...base, stop: "workspace-not-found" };
     case "too-old": {
       const i = reason?.indexOf(": ") ?? -1;
       return { ...base, stop: "too-old", ...i !== -1 ? { remedy: reason.slice(i + 2) } : {} };
@@ -1280,23 +1285,27 @@ function normalizeHtu2(url) {
   return `${u.protocol}//${u.host}${u.pathname}`;
 }
 var HTTP_FORM = { "ws:": "http:", "wss:": "https:", "http:": "http:", "https:": "https:" };
-function apiOrigin2(apiUrl, allowWsPath = false) {
+function apiOrigin2(apiUrl) {
   const u = new URL(apiUrl);
   const scheme = HTTP_FORM[u.protocol];
   if (!scheme)
     throw new Error(`the einweave API URL must be http(s) or ws(s), got ${u.protocol}`);
-  const pathOk = /^\/*$/.test(u.pathname) || allowWsPath && u.pathname === "/ws";
-  if (!pathOk || u.search || u.hash || u.username || u.password) {
+  if (!/^\/*$/.test(u.pathname) || u.search || u.hash || u.username || u.password) {
     throw new Error(`the einweave API URL must be an origin like https://api.einweave.com — got ${JSON.stringify(apiUrl)}`);
   }
   return new URL(`${scheme}//${u.host}`).origin;
 }
-function httpHtu2(apiUrl, path) {
-  const pathname = "/" + path.split(/[?#]/, 1)[0].replace(/^\/+/, "");
-  return normalizeHtu2(`${apiOrigin2(apiUrl)}${pathname}`);
+function workspaceUrl2(apiUrl, workspaceId, path) {
+  const inside = "/" + path.replace(/^\/+/, "");
+  if (/^\/api(?=[/?#]|$)/.test(inside))
+    throw new Error(`the path inside the workspace is wanted ("/threads"), got ${JSON.stringify(path)}`);
+  return `${apiOrigin2(apiUrl)}/api/w/${encodeURIComponent(workspaceId)}${inside}`;
 }
-function wsHtu2(apiUrl) {
-  return normalizeHtu2(`${apiOrigin2(apiUrl, true)}/ws`);
+function workspaceSocketUrl2(apiUrl, workspaceId) {
+  return workspaceUrl2(apiUrl, workspaceId, "/ws").replace(/^http/, "ws");
+}
+function htuOf2(url) {
+  return normalizeHtu2(url.replace(/^ws(?=s?:)/i, "http"));
 }
 var accessTokenHash = (accessToken) => sha256B64url(accessToken);
 async function dpopProof2(signer, clock, p) {
@@ -1625,10 +1634,11 @@ class TokenClient2 {
       }
     })();
     this.metadata.set(origin, { at: Date.now(), p });
-    p.catch(() => {
+    const drop = () => {
       if (this.metadata.get(origin)?.p === p)
         this.metadata.delete(origin);
-    });
+    };
+    p.then((m) => supportsKeyCredentials2(m) || drop(), drop);
     return abortable(p, signal);
   }
   async deviceAuthorization(m, installationName, o = {}) {
@@ -1802,4 +1812,4 @@ var SESSION_NAMING_UNSUPPORTED2 = "session_naming_unsupported";
 function isKeyAlreadyEnrolled2(e) {
   return isOAuthError2(e) && e.error === "invalid_dpop_proof" && e.description === "key_already_enrolled";
 }
-export { isResendSafe, ADDRESSED_REASONS2, BROADCAST_REASONS2, isAddressed2, PROTOCOL_VERSION2, CONTROL_FRAME_TYPES2, CONNECTION_KINDS2, TURN_STATES2, TURN_THREADS_KEPT2, CHANGE_REPLAY_MAX2, SESSION_DETAIL_KEYS2, CLIENT_CAPABILITIES2, TITLE_SOURCES2, AGENT_SERVER_CAPABILITIES2, MESSAGE_TYPES2, MAX_ACK_IDS2, ENTRY_KINDS2, WS_CLOSE_CODES2, WS_CLOSE_REASONS2, classifyClose2, reconnectDelay2, closeOutcome2, DEFAULT_HOLDER_VERSION2, decideLock2, KNOWN_FORMAT2, classifyVersioned2, isNewerFormat2, userAgent2, identityTokenClientOptions2, DOC_V2, docText2, docToRender2, allowedLink2, allowedImage2, fence2, messageText2, DOC_CORPUS2, DOC_FORWARD_CASES2, Dedupe2, stripControlChars2, principalLabel2, expandLink2, threadUrl2, messageUrl2, ITEM_PREFIX_MIN2, ITEM_PREFIX_MAX2, ITEM_PREFIX_FALLBACK2, validateItemPrefix2, deriveItemPrefix2, formatItemKey2, parseItemKey2, keyPrefixes2, matchItemKeys2, parseThreadRef2, sessionTag2, SENDER_HUE_COUNT2, senderHueIndex2, SEARCH_MARK_START2, SEARCH_MARK_END2, snippetParts2, said, saidList, json, quoted, word, prose, principalText, tellsLoss2, lossNote2, replyRule2, randomB64url, isP256PublicJwk2, isP256PrivateJwk2, jwkThumbprint2, softwareSigner2, generateSoftwareKey2, deadline2, normalizeHtu2, apiOrigin2, httpHtu2, wsHtu2, dpopProof2, CLIENT_ASSERTION_TYPE2, ASSERTION_TTL_S2, clientAssertion2, SUPERSEDE_ASSERTION_TYP2, supersedeAssertion2, MAX_CLOCK_OFFSET_MS2, Clock2, isJoinState2, joinStateSeq2, OAuthError2, isOAuthError2, TransportError2, DiscoveryError2, AbortedError2, GONE_REASONS2, SUSPENDED_REASONS2, assertNever2, classifyTokenError2, MINT_TIMEOUT_MS2, MINT_BUDGET_MS2, METADATA_TTL_MS2, supportsKeyCredentials2, TokenClient2, SESSION_NAMING_UNSUPPORTED2, isKeyAlreadyEnrolled2 };
+export { isResendSafe, ADDRESSED_REASONS2, BROADCAST_REASONS2, isAddressed2, PROTOCOL_VERSION2, CONTROL_FRAME_TYPES2, CONNECTION_KINDS2, TURN_STATES2, TURN_THREADS_KEPT2, CHANGE_REPLAY_MAX2, SESSION_DETAIL_KEYS2, CLIENT_CAPABILITIES2, TITLE_SOURCES2, AGENT_SERVER_CAPABILITIES2, MESSAGE_TYPES2, MAX_ACK_IDS2, ENTRY_KINDS2, WS_CLOSE_CODES2, WS_CLOSE_REASONS2, classifyClose2, reconnectDelay2, closeOutcome2, DEFAULT_HOLDER_VERSION2, decideLock2, KNOWN_FORMAT2, classifyVersioned2, isNewerFormat2, userAgent2, identityTokenClientOptions2, DOC_V2, docText2, docToRender2, allowedLink2, allowedImage2, fence2, messageText2, DOC_CORPUS2, DOC_FORWARD_CASES2, Dedupe2, stripControlChars2, principalLabel2, expandLink2, threadUrl2, messageUrl2, ITEM_PREFIX_MIN2, ITEM_PREFIX_MAX2, ITEM_PREFIX_FALLBACK2, validateItemPrefix2, deriveItemPrefix2, formatItemKey2, parseItemKey2, keyPrefixes2, matchItemKeys2, parseThreadRef2, sessionTag2, SENDER_HUE_COUNT2, senderHueIndex2, SEARCH_MARK_START2, SEARCH_MARK_END2, snippetParts2, said, saidList, json, quoted, word, prose, principalText, tellsLoss2, lossNote2, replyRule2, randomB64url, isP256PublicJwk2, isP256PrivateJwk2, jwkThumbprint2, softwareSigner2, generateSoftwareKey2, deadline2, normalizeHtu2, apiOrigin2, workspaceUrl2, workspaceSocketUrl2, htuOf2, dpopProof2, CLIENT_ASSERTION_TYPE2, ASSERTION_TTL_S2, clientAssertion2, SUPERSEDE_ASSERTION_TYP2, supersedeAssertion2, MAX_CLOCK_OFFSET_MS2, Clock2, isJoinState2, joinStateSeq2, OAuthError2, isOAuthError2, TransportError2, DiscoveryError2, AbortedError2, GONE_REASONS2, SUSPENDED_REASONS2, assertNever2, classifyTokenError2, MINT_TIMEOUT_MS2, MINT_BUDGET_MS2, METADATA_TTL_MS2, supportsKeyCredentials2, TokenClient2, SESSION_NAMING_UNSUPPORTED2, isKeyAlreadyEnrolled2 };

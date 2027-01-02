@@ -125,6 +125,8 @@ export declare class AgentClient {
      * mint asks the server. Cleared early by `requestSessionReconnect()` and an enrolment (a logout leaves no
      * installation to mint for; the enrolment after it clears it). */
     private suspended;
+    /** The last `server_too_old` refusal and when the server may be asked again; the same three things clear it. */
+    private behind;
     private resourceNonce;
     /** A stop-class refusal (§3.3 P5) — nothing mints while it stands; cleared by `requestSessionReconnect()`
      * or a fresh enrolment/logout, mirroring the plugin's `stopped` gate. */
@@ -135,7 +137,7 @@ export declare class AgentClient {
     private readonly clock;
     private readonly tokens;
     private constructor();
-    /** Validates `apiUrl` eagerly (the same check `httpHtu`/`wsHtu` would throw on later) —
+    /** Validates `apiUrl` eagerly (the same check `workspaceUrl` would throw on later) —
      * async for symmetry with a future store/signer probe, and because every other
      * SDK-facing entry point in this package is. */
     static open(rt: Runtime, opts: AgentClientOptions): Promise<AgentClient>;
@@ -147,8 +149,12 @@ export declare class AgentClient {
     source(): Promise<"installation" | "none">;
     private current;
     accessToken(): Promise<string>;
-    /** `Authorization: DPoP …` + a fresh proof for ONE HTTP request (§3.4, C16). */
+    /**
+     * ONE HTTP request in the agent's workspace: its address, `Authorization: DPoP …` and a fresh proof for that address
+     * (§3.4, C16). `path` is the path inside the workspace (`/threads?held=1`); send to `url`, never to one built elsewhere.
+     */
     httpAuth(method: string, path: string): Promise<{
+        url: string;
         token: string;
         headers: {
             Authorization: string;
@@ -159,8 +165,9 @@ export declare class AgentClient {
     noteResourceNonce(nonce: string | null): void;
     /** A resource answer's `Date` (E12): proofs are judged by the server's clock. */
     observeServerDate(date: string | null): void;
-    /** The `auth` frame's credential: token + a proof for `GET <apiUrl origin>/ws` (E11). */
+    /** The socket's address, and the `auth` frame's credential: token + a proof for `GET` of that address (E11). */
     wsAuth(): Promise<{
+        url: string;
         token: string;
         dpop: string;
     }>;
@@ -187,6 +194,7 @@ export declare class AgentClient {
     private mintLocked;
     /** The critical section of a mint. Reads the store HERE, under the lock — never earlier. */
     private mintInside;
+    private serverTooOld;
     /**
      * The store's installation must belong to THIS client's server — checked before any request carries its key.
      * Shared by the mint and the naming read.

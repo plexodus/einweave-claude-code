@@ -8,7 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { channelListAnswer, startAuthStub } from "./agent-auth-stub";
+import { channelListAnswer, startAuthStub, inside } from "./agent-auth-stub";
 import { enrolledProfile } from "./key-fixtures";
 import { setup, withPlugin, status, connect, until } from "./plugin-harness";
 import { heldThread, sessionRow } from "./session-row";
@@ -30,8 +30,8 @@ function holdApi(over: { holderOnline?: boolean; oldServer?: boolean; channelCou
   const api = async (req: Request, url: URL): Promise<Response | undefined> => {
     let body: any = null;
     if (req.method !== "GET") body = await req.json().catch(() => null);
-    calls.push({ method: req.method, path: url.pathname + url.search, body });
-    if (req.method === "GET" && url.pathname === "/api/threads" && url.searchParams.get("takeable") === "1") {
+    calls.push({ method: req.method, path: inside(url) + url.search, body });
+    if (req.method === "GET" && inside(url) === "/threads" && url.searchParams.get("takeable") === "1") {
       // A server that predates include=channel ignores the key: no channel tier, no counts.
       const channelTier = url.searchParams.get("include") === "channel" && over.oldServer !== true;
       // `paged`: a second page holding the longest-quiet thread, as the server's newest-first order puts it last.
@@ -49,14 +49,14 @@ function holdApi(over: { holderOnline?: boolean; oldServer?: boolean; channelCou
         ...(channelTier ? { counts: { forYou: 4, channel: over.channelCount ?? 7 } } : {}),
       });
     }
-    if (req.method === "POST" && /^\/api\/threads\/[^/]+\/hold$/.test(url.pathname)) {
-      if (body.action === "take" && url.pathname.includes(T2) && body.confirm !== true && over.holderOnline !== false) {
+    if (req.method === "POST" && /^\/threads\/[^/]+\/hold$/.test(inside(url))) {
+      if (body.action === "take" && inside(url).includes(T2) && body.confirm !== true && over.holderOnline !== false) {
         return Response.json({ error: "holder_online", holder: { id: SIB, name: "Bellman", online: true } }, { status: 409 });
       }
       return Response.json({ threadId: T1, agentId: "agent-1", hold: { state: "held" }, changed: true, moved: 2 });
     }
-    if (req.method === "PUT" && url.pathname === "/api/sessions/me/scope") return Response.json({ scope: body });
-    if (req.method === "GET" && url.pathname === "/api/agents/agent-1/sessions") {
+    if (req.method === "PUT" && inside(url) === "/sessions/me/scope") return Response.json({ scope: body });
+    if (req.method === "GET" && inside(url) === "/agents/agent-1/sessions") {
       return Response.json({ agentId: "agent-1", sessions: [sessionRow({ id: SIB, name: "Bellman", kind: "gateway", heldThreads: [heldThread(T2, "Review the PR", { heldSince: new Date(Date.now() - 2 * 3_600_000).toISOString(), via: "take" })] })] });
     }
   };
@@ -96,21 +96,21 @@ describe("the hold verbs, over HTTP", () => {
       expect(listed).toContain("1. #general · \"Fix the build\" — unheld");
       expect(listed).toContain('2. #ops · "Review the PR" — held by "Bellman" (online)');
       expect(listed).toContain("3. #ops · \"Release notes\" — unheld, new posts in a channel you follow -- join #ops to take it");
-      expect(h.calls.at(-1)!.path).toBe("/api/threads?takeable=1&include=channel");
+      expect(h.calls.at(-1)!.path).toBe("/threads?takeable=1&include=channel");
 
       // A status and a connect in between must not move what "2" means (they used to rewrite the remembered list).
       await status(client);
       await connect(client, {});
       const asked = await text(client, "take", { ref: "2" });
       expect(asked).toContain('"Bellman" is online and working on this. Take it anyway?');
-      expect(h.calls.at(-1)).toMatchObject({ method: "POST", path: `/api/threads/${T2}/hold`, body: { action: "take" } });
+      expect(h.calls.at(-1)).toMatchObject({ method: "POST", path: `/threads/${T2}/hold`, body: { action: "take" } });
 
       const done = await text(client, "take", { ref: T2, confirm: true });
-      expect(h.calls.at(-1)).toMatchObject({ path: `/api/threads/${T2}/hold`, body: { action: "take", confirm: true } });
+      expect(h.calls.at(-1)).toMatchObject({ path: `/threads/${T2}/hold`, body: { action: "take", confirm: true } });
       expect(done).toContain("now holds");
 
       const direct = await text(client, "take", { ref: "1" });
-      expect(h.calls.at(-1)).toMatchObject({ path: `/api/threads/${T1}/hold`, body: { action: "take" } });
+      expect(h.calls.at(-1)).toMatchObject({ path: `/threads/${T1}/hold`, body: { action: "take" } });
       expect(direct).toContain("now holds");
     }, { api: h.api });
   }, 60_000);
@@ -139,7 +139,7 @@ describe("the hold verbs, over HTTP", () => {
       expect(await until(async () => (await status(client)).websocket === "connected", 15_000)).toBe(true);
       const t = await text(client, "list_sessions");
       expect(t).toContain(`"Bellman" — id ${SIB}, gateway, online, scope all channels\n   holds 1:\n   - "Review the PR" in #general: held since 2 h ago (taken)`);
-      expect(h.calls.at(-1)!.path).toBe("/api/agents/agent-1/sessions");
+      expect(h.calls.at(-1)!.path).toBe("/agents/agent-1/sessions");
     }, { api: h.api });
   }, 40_000);
 
@@ -149,7 +149,7 @@ describe("the hold verbs, over HTTP", () => {
       expect(await until(async () => (await status(client)).websocket === "connected", 15_000)).toBe(true);
       const w = ((await client.callTool({ name: "ui_state", arguments: {} })) as any).structuredContent.waiting;
       expect(w.top.map((t: any) => t.threadId)).toEqual([T4, T1, T3]);
-      const reads = h.calls.filter((c) => c.path.startsWith("/api/threads?") && c.path.includes("takeable=1")).map((c) => new URLSearchParams(c.path.split("?")[1]));
+      const reads = h.calls.filter((c) => c.path.startsWith("/threads?") && c.path.includes("takeable=1")).map((c) => new URLSearchParams(c.path.split("?")[1]));
       // status/connect glance at one page of 10 meanwhile; the Inbox's reads are the 50s.
       expect(reads.map((q) => [q.get("limit"), q.get("cursor")]).filter(([l]) => l === "50").slice(0, 2)).toEqual([["50", null], ["50", "p2"]]);
     }, { api: h.api });
@@ -171,7 +171,7 @@ describe("the hold verbs, over HTTP", () => {
       expect(await text(client, "take", { ref: "1" })).toContain("There is no 1");
       await text(client, "take", {});
       await text(client, "take", { ref: "1" });
-      expect(h.calls.at(-1)).toMatchObject({ path: `/api/threads/${T1}/hold` });
+      expect(h.calls.at(-1)).toMatchObject({ path: `/threads/${T1}/hold` });
     }, { api: h.api });
   }, 60_000);
 });
@@ -281,11 +281,11 @@ describe("H1: a channel list that cannot be read is never 'no name resolves'", (
   const channelsApi = (failFirst: number) => {
     const state = { calls: 0, puts: [] as any[] };
     const api = async (req: Request, url: URL): Promise<Response | undefined> => {
-      if (url.pathname === "/api/channels") {
+      if (inside(url) === "/channels") {
         state.calls++;
         return state.calls <= failFirst ? new Response("boom", { status: 500 }) : Response.json({ channels: channelListAnswer(CHANNELS, url) });
       }
-      if (req.method === "PUT" && url.pathname === "/api/sessions/me/scope") {
+      if (req.method === "PUT" && inside(url) === "/sessions/me/scope") {
         const body = await req.json();
         state.puts.push(body);
         return Response.json({ scope: body });
@@ -320,7 +320,7 @@ describe("H1: a channel list that cannot be read is never 'no name resolves'", (
   test("a 200 that is not a channel list (`{}`) is no answer: the first frame has no scope, never mode none", async () => {
     let calls = 0;
     const api = async (_req: Request, url: URL): Promise<Response | undefined> => {
-      if (url.pathname !== "/api/channels") return undefined;
+      if (inside(url) !== "/channels") return undefined;
       calls++;
       return calls <= 3 ? Response.json({}) : Response.json({ channels: channelListAnswer(CHANNELS, url) });
     };
@@ -335,7 +335,7 @@ describe("H1: a channel list that cannot be read is never 'no name resolves'", (
   test("a name is asked of the server by itself: one the unfiltered list lacks (a channel created since) still resolves", async () => {
     const LATE = "02000000-0000-7000-8000-0000000000cc";
     const api = async (_req: Request, url: URL): Promise<Response | undefined> => {
-      if (url.pathname !== "/api/channels") return undefined;
+      if (inside(url) !== "/channels") return undefined;
       return Response.json({ channels: channelListAnswer(url.searchParams.has("name") ? [...CHANNELS, { id: LATE, name: "late" }] : CHANNELS, url) });
     };
     await setup({ EINWEAVE_CHANNELS: "general,late" }, async (_c, notices, stub) => {

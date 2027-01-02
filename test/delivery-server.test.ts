@@ -11,7 +11,7 @@
 import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createAgentAuthRoutes } from "./agent-auth-routes";
+import { createAgentAuthRoutes, inside } from "./agent-auth-routes";
 import { mintAgentToken } from "./agent-auth-stub";
 import { readChoices } from "../conversation-store";
 import { heldThread, sessionRow } from "./session-row";
@@ -47,17 +47,17 @@ function startStub(authOpts: Parameters<typeof createAgentAuthRoutes>[0] = {}) {
       const auth = await agentAuth.handle(req);
       if (auth) return auth;
       const url = new URL(req.url);
-      if (url.pathname === "/ws" || req.headers.get("upgrade") === "websocket") {
+      if (inside(url) === "/ws") {
         if (srv.upgrade(req)) return;
       }
-      if (req.method === "PUT" && url.pathname === "/api/sessions/me/scope") return Response.json({ scope: await req.json() });
-      if (url.pathname === "/api/channels") return Response.json({ channels: [{ id: CHANNEL_ID, name: "general" }] });
-      if (url.pathname === "/api/deliveries") return Response.json({ entries: [] });
+      if (req.method === "PUT" && inside(url) === "/sessions/me/scope") return Response.json({ scope: await req.json() });
+      if (inside(url) === "/channels") return Response.json({ channels: [{ id: CHANNEL_ID, name: "general" }] });
+      if (inside(url) === "/deliveries") return Response.json({ entries: [] });
       // RFC-028 §11: what this session holds, with titles.
-      if (url.pathname === "/api/agents/bellman/sessions") {
+      if (inside(url) === "/agents/bellman/sessions") {
         return Response.json({ agentId: "bellman", sessions: [sessionRow({ id: "ctx-under-test", heldThreads: [heldThread(THREAD)] })] });
       }
-      if (url.pathname === `/api/threads/${THREAD}/messages`) return Response.json({ thread: { id: THREAD, title: "Fix the build" }, messages: [] });
+      if (inside(url) === `/threads/${THREAD}/messages`) return Response.json({ thread: { id: THREAD, title: "Fix the build" }, messages: [] });
       return new Response("no", { status: 404 });
     },
     websocket: {

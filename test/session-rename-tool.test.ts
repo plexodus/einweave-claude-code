@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { createAgentAuthRoutes } from "./agent-auth-routes";
+import { createAgentAuthRoutes, inside } from "./agent-auth-routes";
 import { mintAgentToken } from "./agent-auth-stub";
 
 const SERVER = new URL("../server.ts", import.meta.url).pathname;
@@ -150,12 +150,12 @@ function startNameStub(opts: { storedName?: string | null } = {}) {
       const auth = await agentAuth.handle(req);
       if (auth) return auth;
       const url = new URL(req.url);
-      if (req.method === "PUT" && /^\/api\/agents\/[^/]+\/contexts\/[^/]+\/name$/.test(url.pathname)) {
+      if (req.method === "PUT" && /^\/agents\/[^/]+\/contexts\/[^/]+\/name$/.test(inside(url))) {
         let body: any = {};
         try {
           body = await req.json();
         } catch {}
-        putSeen = { path: url.pathname, body, contextHeader: req.headers.get("x-bridge-context") };
+        putSeen = { path: inside(url), body, contextHeader: req.headers.get("x-bridge-context") };
         stored = typeof body.name === "string" ? body.name.trim() || null : null;
         // The real route's answer: the resolved name and its source.
         return new Response(JSON.stringify(said()), {
@@ -251,7 +251,7 @@ describe("rename_session tool (best effort — stdio round trip)", () => {
       expect(text).toBe('Session renamed to "Reviewer".');
 
       const seen = stub.putSeen();
-      expect(seen?.path).toBe("/api/agents/jorgen-mac/contexts/ctx/name");
+      expect(seen?.path).toBe("/agents/jorgen-mac/contexts/ctx/name");
       expect(seen?.body).toEqual({ name: "Reviewer" });
       // RFC-027 D2: no session header — the access token names the grant; the path carries its id.
       expect(seen?.contextHeader).toBeNull();

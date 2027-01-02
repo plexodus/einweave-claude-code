@@ -154,7 +154,7 @@ async function until(pred: () => boolean | Promise<boolean>, ms: number, stepMs 
 
 /** The workspace owner (a person, cookie session) — the requester and the channel's owner. */
 async function human(method: string, path: string, body?: unknown): Promise<any> {
-  const r = await fetch(`${apiUrl}${path}`, {
+  const r = await fetch(`${apiUrl}/api/w/${seed.tenantId}${path}`, {
     method,
     headers: { Cookie: seed.cookie, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -181,9 +181,9 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-032 D8: losing a channel, against
     if (r.exitCode !== 0) throw new Error(`seed failed:\n${r.stderr.toString().slice(-3000)}`);
     seed = JSON.parse(r.stdout.toString().trim().split("\n").pop()!);
     await startApi();
-    ops = (await human("POST", "/api/channels", { name: "ops", visibility: "private" })).id;
-    lobby = (await human("POST", "/api/channels", { name: "lobby", visibility: "public" })).id;
-    for (const c of [ops, lobby]) await human("POST", `/api/channels/${c}/members`, { principalIds: [seed.agentId] });
+    ops = (await human("POST", "/channels", { name: "ops", visibility: "private" })).id;
+    lobby = (await human("POST", "/channels", { name: "lobby", visibility: "public" })).id;
+    for (const c of [ops, lobby]) await human("POST", `/channels/${c}/members`, { principalIds: [seed.agentId] });
     dir = mkdtempSync(join(tmpdir(), "change-real-"));
     p = await plugin(dir, { EINWEAVE_ENROLMENT_KEY: seed.keys[0]!, EINWEAVE_SESSION_KEY: "change-s1", EINWEAVE_CHANNELS: "ops,lobby" });
     expect(await until(p.connected, 20_000), `never authenticated:\n${p.stderr()}`).toBe(true);
@@ -205,7 +205,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-032 D8: losing a channel, against
   const lost = () => p.notices.map((n) => n.content).filter((t) => / removed you |no longer have access|made private/.test(t));
 
   test("removed from a private channel: told once, who and which", async () => {
-    await human("DELETE", `/api/channels/${ops}/members/${seed.agentId}`);
+    await human("DELETE", `/channels/${ops}/members/${seed.agentId}`);
     expect(await until(() => lost().length >= 1, 10_000), p.stderr()).toBe(true);
     expect(lost()[0]).toMatch(/^einweave: \S+ removed you from #ops\. You can no longer read or post there\.$/);
     // The shown name goes with the channel: the map was reloaded without it.
@@ -213,7 +213,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-032 D8: losing a channel, against
   }, 30_000);
 
   test("removed from a public channel: still readable", async () => {
-    await human("DELETE", `/api/channels/${lobby}/members/${seed.agentId}`);
+    await human("DELETE", `/channels/${lobby}/members/${seed.agentId}`);
     expect(await until(() => lost().length >= 2, 10_000), p.stderr()).toBe(true);
     expect(lost()[1]).toMatch(/^einweave: \S+ removed you as a member of #lobby\. Its messages no longer reach you\. It is public, so read_messages still reads it\.$/);
     await Bun.sleep(500);

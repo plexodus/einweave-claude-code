@@ -18,6 +18,8 @@
  */
 import { createAuthCore, type StubOptions } from "./agent-auth-stub";
 
+export { inside } from "./agent-auth-stub";
+
 export interface AgentAuthRoutes {
   /** Call first in a stub's fetch handler; a non-null Response is already final. */
   handle(req: Request): Promise<Response | null>;

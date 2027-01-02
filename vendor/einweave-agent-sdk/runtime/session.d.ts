@@ -54,9 +54,9 @@ export type SessionClient = Pick<AgentClient, "apiUrl" | "sessionKey" | "softwar
 };
 /** The server's `receipt` frame payload. */
 export type ReceiptEvent = ReceiptPayload;
-export type StopKind = "superseded" | "too-old" | "revoked" | "session-in-use" | "gateway-taken-over" | "kind-not-allowed" | "conversation-replaced" | "protocol-unsupported" | "credential" | "drain";
+export type StopKind = "superseded" | "too-old" | "revoked" | "session-in-use" | "gateway-taken-over" | "kind-not-allowed" | "conversation-replaced" | "protocol-unsupported" | "workspace-not-found" | "credential" | "drain";
 /** Why this `Session` will never reconnect again. `close` is present for the WS-close stop
- * classes (superseded / too-old / revoked / session-in-use / gateway-taken-over / kind-not-allowed / conversation-replaced / protocol-unsupported); `credential` for a terminal
+ * classes (superseded / too-old / revoked / session-in-use / gateway-taken-over / kind-not-allowed / conversation-replaced / protocol-unsupported / workspace-not-found); `credential` for a terminal
  * `AgentClient` mint failure (installation gone, refused, …). */
 export interface SessionStop {
     kind: StopKind;
@@ -110,7 +110,7 @@ export type SessionStatus = {
     reason?: string;
     cls: CloseClass;
 }
-/** `credential`: the refusal that is being waited out (a `rate_limited`, `suspended` or `not_enrolled` mint) —
+/** `credential`: the refusal that is being waited out (a `rate_limited`, `suspended`, `server_too_old` or `not_enrolled` mint) —
  * a host names it (BD-18: "workspace archived — reconnects by itself once restored"). */
  | {
     kind: "reconnecting";
@@ -471,8 +471,6 @@ export declare class Session {
     private applyNaming;
     /** Graceful shutdown: stop reconnecting, close the socket cleanly, resolve `closed()`. */
     drain(): Promise<void>;
-    /** Protocol PR D: the version is declared at connect; the server echoes it in `authenticated.protocol`. */
-    private wsUrl;
     private emitStatus;
     /**
      * RFC-032: the status buffer is full and dropped its OLDEST entry. A `change` or `resync` the host never took is a
