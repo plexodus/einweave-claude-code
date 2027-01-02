@@ -257,6 +257,15 @@ describe("take from an online holder asks first", () => {
     expect(await f.holds.take({ ref: T1, confirm: true })).toContain("none is pending");
   });
 
+  test("two takes asked about, both agreed to: each yes answers its own question (2026-12-31: the first was refused)", async () => {
+    const f = fake(online);
+    await f.holds.take({ ref: T1 });
+    await f.holds.take({ ref: T2 }); // a second question does not withdraw the first
+    expect(await f.holds.take({ ref: T1, confirm: true })).toContain("now holds");
+    expect(await f.holds.take({ ref: T2, confirm: true })).toContain("now holds"); // and one yes spends only itself
+    expect(await f.holds.take({ ref: T1, confirm: true })).toContain("none is pending");
+  });
+
   test("PR K: the yes may name the asked-about thread by its item key or its link", async () => {
     const resolveThread: HoldsDeps["resolveThread"] = async (input) =>
       /^ew-1$/i.test(input) ? { ok: true, threadId: T1, via: "key", key: "EW-1" } : await sdkResolve(input);

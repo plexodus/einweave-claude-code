@@ -182,9 +182,10 @@ function errorText(res: ApiResult): string {
 
 export function createHolds(deps: HoldsDeps) {
   let memory: ListMemory | null = null;
-  // The thread a 409 holder_online asked about. `confirm` only means "yes" to THAT thread: a yes the person gave to
-  // one question must not take another because a number or a search now points elsewhere.
-  let pendingConfirm: string | null = null;
+  // The threads a 409 holder_online asked about, each until its yes is used. `confirm` only means "yes" to a thread
+  // ASKED about: a yes the person gave to one question must not take another because a number or a search now points
+  // elsewhere. A set: two questions can be open at once ("take both"), and a second must not withdraw the first.
+  const pendingConfirms = new Set<string>();
 
   function numbered(items: string[]): string {
     return items.map((t, i) => `${i + 1}. ${t}`).join("\n");
@@ -359,18 +360,18 @@ export function createHolds(deps: HoldsDeps) {
     memory: () => memory,
     /** A take (here or on a reply) was refused because the holder is online: remember what was asked about. */
     askedAbout: (threadId: string) => {
-      pendingConfirm = threadId;
+      pendingConfirms.add(threadId);
     },
-    /** May `confirm: true` be honoured for this thread? Only for the one the last question named. */
-    confirmApplies: (threadId: string) => pendingConfirm === threadId,
+    /** May `confirm: true` be honoured for this thread? Only for one a question named. */
+    confirmApplies: (threadId: string) => pendingConfirms.has(threadId),
     /** A confirmed take went through (the reply path): that yes is spent. */
     spent: (threadId: string) => {
-      if (pendingConfirm === threadId) pendingConfirm = null;
+      pendingConfirms.delete(threadId);
     },
     /** A new conversation: no numbered list and no pending question carries over. */
     forget: () => {
       memory = null;
-      pendingConfirm = null;
+      pendingConfirms.clear();
     },
 
     /** `list_threads(takeable)` and `take` with no argument. */
@@ -426,10 +427,10 @@ export function createHolds(deps: HoldsDeps) {
         return await showTakeable({ ...(p.channel ? { channel: p.channel } : {}), ...(p.cursor ? { cursor: p.cursor } : {}) });
       }
       const one = await named(ref);
-      if (p.confirm === true && !(one && one.id === pendingConfirm)) {
+      if (p.confirm === true && !(one && pendingConfirms.has(one.id))) {
         return (
           `confirm: true only answers the question the tool asked about a specific thread` +
-          (pendingConfirm ? ` (${pendingConfirm})` : ` (none is pending)`) +
+          (pendingConfirms.size > 0 ? ` (${[...pendingConfirms].join(", ")})` : ` (none is pending)`) +
           `. Call take with that thread (its id, link or item key) as ref and confirm: true; a number or words cannot carry a confirmation. Nothing was taken.`
         );
       }
@@ -457,7 +458,7 @@ export function createHolds(deps: HoldsDeps) {
       if (res.status === 409 && res.body?.error === "holder_online") {
         const h = res.body?.holder ?? {};
         const who = quoteName(sessionNameOf(h.name));
-        pendingConfirm = target.id;
+        pendingConfirms.add(target.id);
         return (
           `${who} is online and working on this. Take it anyway?\n` +
           `Ask the person; if they agree, call take again with ref "${target.id}" and confirm: true. Nothing was taken.`
@@ -468,7 +469,7 @@ export function createHolds(deps: HoldsDeps) {
       }
       if (res.status >= 400) throw new Error(`einweave API error ${res.status}: ${errorText(res)}`);
       p.took?.(target.id);
-      pendingConfirm = null;
+      pendingConfirms.delete(target.id);
       const moved = res.body?.moved ? ` ${res.body.moved} open entr${res.body.moved === 1 ? "y" : "ies"} moved to this session.` : "";
       if (p.brief && res.body?.brief) return await p.brief.render(res.body.brief, target.id, res.body.changed !== false);
       if (p.brief && !res.body?.briefError) p.brief.lost();

@@ -717,6 +717,18 @@ export function takeOutcome(text: string): { kind: 'taken' } | { kind: 'ask'; qu
   return { kind: 'other' }
 }
 
+/**
+ * Why `$.ui.ask` came back with no answer, when it was not the person: null for their Esc. The question is a call of
+ * the AskUserQuestion tool, so a PreToolUse hook or a deny rule of theirs can refuse it before they ever see it.
+ * Both arrive as one rejection, told apart by its words alone (measured on 2.1.358).
+ */
+export function askBlocked(err: unknown): string | null {
+  const said = String(err)
+  if (/user doesn't want to proceed/i.test(said)) return null
+  const why = (/hook error: ([^]*)/.exec(said)?.[1] ?? /no answer \(([^]*)\)$/.exec(said)?.[1] ?? said).split(/\.\s|\n/)[0]!.trim()
+  return why.length > 120 ? `${why.slice(0, 119)}…` : why
+}
+
 /** `ui_thread`'s JSON → a thread tab's content; anything else is an error to show. */
 export function threadView(text: string): ThreadView {
   try {

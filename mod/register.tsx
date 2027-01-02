@@ -14,7 +14,7 @@ import type { ChannelView, MachineView, OpenTab, PaneScroll, PaneTabs, ThreadVie
 import {
   applySnapshot, arrowTarget, bindKeys, channelMeta, paneChord, PANE_ACTION, PANE_CHORD, unbindKeys, RULE, channelRows, channelsView, channelView, closeTab, EMPTY_TABS, EMPTY_VIEW, searchText, focusTarget, fold, fromTool, holdBadge, inbox,
   indicator, needsBand, newestKey, newSessionCommand, NO_CHANNELS, OLDER_PAGE, olderCursor, openTab, PALETTE, parseCommand, parseLine, quietFor, recordOf, refreshed, scopeArg, scopeChannels, scopeDefaultText, scopeDraft, scopeSame, scopeText, scopeToggle, senderColor,
-  scrollBy, shownTab, stateLine, statusSummary, tabLabel, tabLit, tabRows, tabWidth, takeOutcome, textOf, threadLayout, threadView, withOlder, BAND_GRACE_MS,
+  scrollBy, shownTab, stateLine, statusSummary, tabLabel, tabLit, tabRows, tabWidth, takeOutcome, askBlocked, textOf, threadLayout, threadView, withOlder, BAND_GRACE_MS,
   cueText, hidden, landOff, revealOff, stack, windowOff, type Anchor, type Stack,
   applySuggestion, fitSnippet, NO_SEARCH, oneLine, SEARCH_DEBOUNCE_MS, searchPlaceholder, SEARCH_FIELD, SEARCH_FILL, searchAnswer,
   type InboxRow, type ScopeDraft, type SearchHit, type SearchState, type Seg, type Tone,
@@ -199,16 +199,27 @@ async function poll($: EngineInterface, restart = false): Promise<void> {
   }
 }
 
+/**
+ * Put a question to the person: whether they said `yes`, and why it never reached them when it was blocked here
+ * (`askBlocked`). Every question of the mod goes through this: a blocked one must not read as the person's no.
+ */
+async function askPerson($: EngineInterface, question: string, yes: string): Promise<{ yes: boolean; blocked: string }> {
+  try {
+    return { yes: (await $.ui.ask(question, [yes, 'Leave it'])) === yes, blocked: '' }
+  } catch (err) {
+    const why = askBlocked(err)
+    return { yes: false, blocked: why === null ? '' : `: the question was blocked here (${why})` }
+  }
+}
+
 async function connect($: EngineInterface): Promise<string> {
   const r = await modTool($, 'connect', {})
   let text = textOf(r)
   await poll($)
   if ((await read($, view)).snap?.connection.state === 'standby') {
-    let answer = 'Leave it'
-    try {
-      answer = await $.ui.ask('Another window has this einweave session. Take it over here?', ['Take it over', 'Leave it'])
-    } catch {}
-    if (answer === 'Take it over') text = textOf(await modTool($, 'connect', { takeover: 'lock' }))
+    const a = await askPerson($, 'Another window has this einweave session. Take it over here?', 'Take it over')
+    if (a.blocked) return `Not taken over${a.blocked}.`
+    if (a.yes) text = textOf(await modTool($, 'connect', { takeover: 'lock' }))
   }
   return text.startsWith('connecting') ? settled($) : text
 }
@@ -266,13 +277,8 @@ async function editKeys($: EngineInterface, verb: 'bind' | 'unbind', asked?: str
     ? `Bind ${chord} to put the keyboard in the einweave pane${edit.was ? ` (instead of ${edit.was})` : ''}? It is saved in ${path}.`
     : `Remove ${edit.was}, the key that puts the keyboard in the einweave pane, from ${path}?`
   const yes = verb === 'bind' ? 'Bind it' : 'Remove it'
-  let answer = ''
-  try {
-    answer = await $.ui.ask(question, [yes, 'Leave it'])
-  } catch {
-    return 'Nothing changed.'
-  }
-  if (answer !== yes) return 'Nothing changed.'
+  const a = await askPerson($, question, yes)
+  if (!a.yes) return `Nothing changed${a.blocked}.`
   await $.fs.write(path, edit.text)
   chordSeen = null
   $.ui.invalidate('ui.render')
@@ -314,11 +320,8 @@ async function takeThread($: EngineInterface, ref: string): Promise<string> {
     await poll($)
     return first
   }
-  let answer = 'Leave it'
-  try {
-    answer = await $.ui.ask(o.question, ['Take it', 'Leave it'])
-  } catch {}
-  if (answer !== 'Take it') return 'Nothing was taken.'
+  const a = await askPerson($, o.question, 'Take it')
+  if (!a.yes) return a.blocked ? `Nothing was taken${a.blocked}. Ask Claude to take it instead.` : 'Nothing was taken.'
   const text = textOf(await modTool($, 'take', { ref: o.id, confirm: true }))
   await poll($)
   return text
