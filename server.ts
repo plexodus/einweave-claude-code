@@ -796,7 +796,7 @@ function notifyInboundFailure(frameType: unknown, err: unknown): void {
 const sentAsks = new Map<string, { type: string; at: number }>();
 /** RFC-039 D4: a receipt names the agent that saw it; the name comes from the agent directory. */
 const agentNameOf = agentNames(async () => {
-  const res = await apiFetch("/api/agents");
+  const res = await apiFetch("/agents");
   if (!res.ok) return null;
   const data = (await res.json()) as { agents?: { id: string; name: string }[] };
   return data.agents ?? [];
@@ -848,7 +848,7 @@ const CHANNEL_FRESH_WAIT_MS = 3000;
 /** `GET /api/channels` as answered: every channel this agent can see, or null when the server did not ANSWER with a list. */
 async function fetchChannelList(): Promise<{ id: string; name: string }[] | null> {
   try {
-    const res = await apiFetch("/api/channels");
+    const res = await apiFetch("/channels");
     if (!res.ok) return null;
     const data = (await res.json()) as any;
     // A 200 that is not a channel list (a proxy page, `{}`) is not an ANSWER: it must never read as "no channels".
@@ -1004,7 +1004,7 @@ function notifyModel(content: string, type: "error" | "status"): void {
  * Tell the MODEL when a close means "a person must act", once per distinct
  * `code:reason` per refusal episode (resetRefusalEpisode).
  *
- * ⚠️ ONLY 4003, 4008 AND A REPEATED 4001. 4007 arrives with a server `error`
+ * ⚠️ ONLY 4003, 4008, 4011 (the server disowns the workspace it named: no reconnect) AND A REPEATED 4001. 4007 arrives with a server `error`
  * frame first ("Too many sessions"), which the error-frame path already
  * surfaces — a second notice here would say the same thing twice. 4003 carries
  * no frame (the server just closes), and 4008 may not either. A 4001 carries
@@ -1018,7 +1018,7 @@ function notifyConnectionRefused(
   reason: string | undefined,
   opts: { keyDeleted?: boolean; supersededBy?: HolderIdentity; myVersion?: string } = {}
 ): void {
-  if (code !== 4003 && code !== 4008 && code !== 4001) return;
+  if (code !== 4003 && code !== 4008 && code !== 4001 && code !== 4011) return;
   if (cls === "evicted") return; // recovers on its own with a new session: nobody must act
   const key = `${code}:${reason ?? ""}`;
   if (notifiedRefusal === key) return;
@@ -1040,7 +1040,9 @@ function connectionState(): string {
   if (authenticated) return "connected";
   if (session && standbyHolder) return "standing by (another window holds this session)";
   const why =
-    lastClose.cls === "transient"
+    lastClose.credential !== undefined
+      ? ` — ${lastClose.credential}`
+      : lastClose.cls === "transient"
       ? ""
       : ` — ${describeClose(lastClose.cls, lastClose.code, lastClose.reason, { keyDeleted: lastClose.keyDeleted, supersededBy: lastClose.supersededBy, myVersion: PLUGIN_VERSION })}`;
   if (nextReconnectAt !== null) {
@@ -1564,7 +1566,7 @@ function tellPaused(reason: string): void {
   notifyModel(`einweave: ${suspendedMessage(reason)}`, "status");
 }
 // Why the last socket closed, for `status` and the notices. Cleared by a completed auth.
-let lastClose: { cls: CloseClass; code?: number; reason?: string; keyDeleted?: boolean; supersededBy?: HolderIdentity } = { cls: "transient" };
+let lastClose: { cls: CloseClass; code?: number; reason?: string; /** A refused mint, no close: its own words. */ credential?: string; keyDeleted?: boolean; supersededBy?: HolderIdentity } = { cls: "transient" };
 /** RFC-017 D3: another window took this session over. Only a person (`connect takeover`, `disconnect`) clears it. */
 let superseded = false;
 /** "once per holder" for the standby notice — pid + procStart, never the renewing `at`. */
@@ -1968,7 +1970,7 @@ async function resolveEnvScope(): Promise<{ scope: StartScope; missing: string[]
       if (UUID_ID_RE.test(r)) return known.has(r.toLowerCase()) ? r.toLowerCase() : null;
       return retried(async () => {
         try {
-          const res = await apiFetch(`/api/channels?name=${encodeURIComponent(r)}`);
+          const res = await apiFetch(`/channels?name=${encodeURIComponent(r)}`);
           if (!res.ok) return undefined;
           const list = ((await res.json()) as any)?.channels;
           if (!Array.isArray(list)) return undefined;
@@ -2017,7 +2019,7 @@ function applyStartingScopeWhenMapLoads(): void {
         const r = await resolveEnvScope();
         if (!r) continue;
         if (settled()) return; // set while the list was loading: that stands
-        const res = await apiFetch("/api/sessions/me/scope", { method: "PUT", body: JSON.stringify(r.scope) });
+        const res = await apiFetch("/sessions/me/scope", { method: "PUT", body: JSON.stringify(r.scope) });
         if (!res.ok) continue;
         serverScope = ((await res.json().catch(() => null)) as any)?.scope ?? serverScope;
         announceMissingScopeEntries(r);
@@ -2303,7 +2305,7 @@ function onChange(c: Change): void {
  */
 async function stillReadable(channelId: string): Promise<boolean | undefined> {
   try {
-    const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}`);
+    const res = await apiFetch(`/channels/${encodeURIComponent(channelId)}`);
     if (res.status === 404) return false; // every refusal answers as a missing channel
     if (!res.ok) return undefined;
     const body = (await res.json().catch(() => null)) as any;
@@ -2428,6 +2430,17 @@ function onStatus(st: SessionStatus): void {
       process.stderr.write(`einweave channel: reconnecting in ${(delayMs / 1000).toFixed(1)}s (attempt ${st.attempt})${suspended ? ` — ${st.credential!.reason}` : ""}\n`);
       // BD-18: said once per episode (a successful authenticate ends it) — the retries are quiet.
       if (suspended) tellPaused(st.credential!.reason ?? "workspace_archived");
+      // Waited out, not stopped: `status` says for what, and the model hears of an old server once per episode.
+      if (suspended || st.credential?.code === "server_too_old") {
+        const msg = describeCredential(st.credential, PLUGIN_VERSION);
+        lastClose = { cls: "revoked", credential: msg };
+        if (!suspended && notifiedRefusal !== msg) {
+          notifiedRefusal = msg;
+          notifyModel(`⚠️ einweave: ${msg}`, "error");
+        }
+      } else if (lastClose.credential !== undefined) {
+        lastClose = { cls: st.cls }; // this wait is for something else: the old reason is over
+      }
       return;
     }
     case "standby": {
@@ -2563,7 +2576,7 @@ function onStopped(stop: SessionStop): void {
   // A credential refusal — `too-old` too when it came from the mint, not a close.
   if (stop.credential) {
     const msg = describeCredential(stop.credential, PLUGIN_VERSION);
-    lastClose = { cls: "revoked", reason: msg };
+    lastClose = { cls: "revoked", credential: msg };
     lastServerError = msg;
     waitingFor = waitFor(stop.credential);
     process.stderr.write(`einweave channel: no credential for auth: ${msg}\n`);
@@ -2827,7 +2840,7 @@ async function apiFetch(
   let auth: Awaited<ReturnType<typeof creds.httpAuth>>;
   try {
     // RFC-016 §3.4 / C16: `Authorization: DPoP …` + a fresh proof per request, for
-    // THIS method and the API origin + this path (the query is never signed).
+    // THIS method and address. `path` is the one inside the agent's workspace; the SDK says where that is.
     auth = await creds.httpAuth(opts.method ?? "GET", path);
   } catch (err) {
     throw err instanceof Error ? err : new Error(String(err));
@@ -2841,7 +2854,7 @@ async function apiFetch(
   // late, no-op fire (the exchange already finished) never holds the process open.
   const dl = opts.signal ? undefined : deadline(HTTP_TIMEOUT_MS);
   try {
-    res = await fetch(`${apiUrl()}${path}`, {
+    res = await fetch(auth.url, {
       ...opts,
       signal: opts.signal ?? dl!.signal,
       headers: {
@@ -2918,7 +2931,7 @@ async function resolveChannelRef(ref: unknown): Promise<{ channelId: string; cha
    * an archived channel must resolve, so join/leave can say "it is archived" rather than "no such
    * channel". Names are unique regardless of case (server 0018): one row, or none.
    */
-  const listRes = await apiFetch(`/api/channels?includeArchived=true&name=${encodeURIComponent(raw)}`);
+  const listRes = await apiFetch(`/channels?includeArchived=true&name=${encodeURIComponent(raw)}`);
   if (!listRes.ok) throw new Error(`einweave API error ${listRes.status}`);
   const found = (((await listRes.json()) as any).channels ?? []) as { id: string; name: string }[];
   // More than one: a server that ignored `name` (older than this plugin) listed everything.
@@ -4006,7 +4019,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
  */
 async function renameOnServer(name: string): Promise<string> {
   const res = await apiFetch(
-    `/api/agents/${encodeURIComponent(agentId)}/contexts/${encodeURIComponent(myContextId)}/name`,
+    `/agents/${encodeURIComponent(agentId)}/contexts/${encodeURIComponent(myContextId)}/name`,
     { method: "PUT", body: JSON.stringify({ name: name || null }) }
   );
   if (!res.ok) throw new Error(`einweave API error ${res.status}: ${await res.text()}`);
@@ -4066,7 +4079,7 @@ const workDeps: WorkDeps = {
     return { status: res.status, body: json, text };
   },
   send: async (body) => {
-    const res = await sendMessage((b) => apiFetch("/api/messages", { method: "POST", body: JSON.stringify(b) }), body);
+    const res = await sendMessage((b) => apiFetch("/messages", { method: "POST", body: JSON.stringify(b) }), body);
     const text = await res.text();
     let json: any = null;
     try {
@@ -4195,7 +4208,7 @@ async function uiChannels() {
   // following), names from the channel list. Counts the server did not send stay ABSENT, never 0.
   const [list, mine] = await Promise.all([
     sdkApi((api) => api.channels.list()),
-    sdkApi((api) => api.me.channels(), "This einweave server is too old for the Channels tab (no /api/me/channels): ask its admin to update it."),
+    sdkApi((api) => api.me.channels(), "This einweave server is too old for the Channels tab (no /me/channels): ask its admin to update it."),
   ]);
   const names = new Map(list.channels.map((c) => [c.id, c.name]));
   const channels = mine.channels.map((r) => ({
@@ -4241,7 +4254,7 @@ async function searchPage(a: SearchArgs): Promise<{ refused: SearchRefused } | S
       const refused: SearchRefused = { code: b.code, token: cleanOrNull(b.token), suggestions: strs(b.suggestions), keys: strs(b.keys), message: searchRefusalText(b) };
       return { refused };
     }
-    if (isApiRequestError(e) && e.status === 404) throw new Error("This einweave server is too old for search (no /api/search): ask its admin to update it.");
+    if (isApiRequestError(e) && e.status === 404) throw new Error("This einweave server is too old for search (no /search): ask its admin to update it.");
     throw new Error(apiErrorText(e));
   }
   const parts = (s: string): SnippetPart[] => snippetParts(stripControlChars(s));
@@ -4538,7 +4551,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
           if (title) body.title = title;
         }
 
-        const sendPath = threadId ? `/api/threads/${encodeURIComponent(threadId)}/messages` : "/api/messages";
+        const sendPath = threadId ? `/threads/${encodeURIComponent(threadId)}/messages` : "/messages";
         const res = await sendMessage((b) => apiFetch(sendPath, { method: "POST", body: JSON.stringify(b) }), body);
 
         if (res.status === 409 && take) {
@@ -4600,7 +4613,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
       case "join_channel": {
         { const gate = requireBridge(); if (gate) return gate; }
         const { channelId, channelName } = await resolveChannelRef(args.channel_id);
-        const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/join`, {
+        const res = await apiFetch(`/channels/${encodeURIComponent(channelId)}/join`, {
           method: "POST",
           body: "{}",
         });
@@ -4652,7 +4665,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
       case "leave_channel": {
         { const gate = requireBridge(); if (gate) return gate; }
         const { channelId, channelName } = await resolveChannelRef(args.channel_id);
-        const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/leave`, {
+        const res = await apiFetch(`/channels/${encodeURIComponent(channelId)}/leave`, {
           method: "POST",
           body: "{}",
         });
@@ -4697,18 +4710,18 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
         if (hasThread) {
           // A thread's readers are its channel's (RFC-029 D9): find the channel, then ask for its audience.
           const threadId = await threadArg(args.thread_id);
-          const t = await apiFetch(`/api/threads/${encodeURIComponent(threadId)}/messages?limit=1`);
+          const t = await apiFetch(`/threads/${encodeURIComponent(threadId)}/messages?limit=1`);
           if (t.status === 404) throw new Error(`thread ${threadId}: not found, or not readable by this agent`);
           if (!t.ok) throw new Error(`einweave API error ${t.status}: ${await t.text()}`);
           const data = (await t.json()) as any;
           const channelId = data?.thread?.channelId ?? data?.parent?.channelId;
           if (typeof channelId !== "string") throw new Error(`thread ${threadId}: not found, or not readable by this agent`);
-          path = `/api/channels/${encodeURIComponent(channelId)}/audience`;
+          path = `/channels/${encodeURIComponent(channelId)}/audience`;
           if (!channelNameOf(channelId)) await ensureChannelMap().catch(() => {});
           subject = `thread ${threadId} (${channelRef(channelNameOf(channelId) || channelId)})`;
         } else {
           const { channelId, channelName } = await resolveChannelRef(args.channel_id);
-          path = `/api/channels/${encodeURIComponent(channelId)}/audience`;
+          path = `/channels/${encodeURIComponent(channelId)}/audience`;
           subject = `${channelRef(channelName)}`;
         }
         const res = await apiFetch(path);
@@ -4753,9 +4766,9 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
          * to orient itself.
          */
         const [res, stateRes] = await Promise.all([
-          apiFetch("/api/channels"),
+          apiFetch("/channels"),
           // Every channel it can see, not only its own: this tool lists them all.
-          apiFetch("/api/me/channels?include=visible"),
+          apiFetch("/me/channels?include=visible"),
         ]);
         if (!res.ok) throw new Error(`einweave API error ${res.status}`);
         const data = (await res.json()) as any;
@@ -4862,7 +4875,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
 
       case "list_agents": {
         { const gate = requireBridge(); if (gate) return gate; }
-        const res = await apiFetch("/api/agents");
+        const res = await apiFetch("/agents");
         if (!res.ok) throw new Error(`einweave API error ${res.status}`);
         const data = (await res.json()) as any;
         const agents = (data.agents ?? []).map((a: any) => ({
@@ -4884,7 +4897,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
 
       case "list_presence": {
         { const gate = requireBridge(); if (gate) return gate; }
-        const res = await apiFetch("/api/presence");
+        const res = await apiFetch("/presence");
         if (!res.ok) throw new Error(`einweave API error ${res.status}`);
         const data = (await res.json()) as any;
         const listing = {
@@ -5045,7 +5058,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
             const receiptMap: Record<string, any[]> = {};
             // Server caps batch lookups at 100 ids — chunk (limit is 200 msgs)
             for (let i = 0; i < ids.length; i += 100) {
-              const rRes = await apiFetch(`/api/messages/receipts?ids=${ids.slice(i, i + 100).join(",")}`);
+              const rRes = await apiFetch(`/messages/receipts?ids=${ids.slice(i, i + 100).join(",")}`);
               if (rRes.ok) Object.assign(receiptMap, ((await rRes.json()) as any).receipts ?? {});
             }
             for (const m of messages) {
@@ -5219,7 +5232,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
         // without the route (404) simply has no history to show.
         let events: unknown[] | undefined;
         if (!sinceSeq && data.thread) {
-          const ev = await apiFetch(`/api/threads/${encodeURIComponent(threadId)}/events`);
+          const ev = await apiFetch(`/threads/${encodeURIComponent(threadId)}/events`);
           if (ev.ok) {
             events = (((await ev.json()) as any).events ?? []).map((e: any) => ({
               ts: e.occurredAt,
@@ -5342,7 +5355,7 @@ async function runTool(name: string, args: Record<string, unknown>, touched: str
         if (unmark && messageId) throw new Error("Pass message_id to mark an answer, OR unmark: true to withdraw it — not both.");
         if (!unmark && !messageId) throw new Error("message_id is required — the reply that answers the question (or unmark: true to withdraw).");
 
-        const path = `/api/threads/${encodeURIComponent(threadId)}/answer`;
+        const path = `/threads/${encodeURIComponent(threadId)}/answer`;
         const res = await apiFetch(
           path,
           unmark

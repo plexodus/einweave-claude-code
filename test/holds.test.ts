@@ -71,7 +71,7 @@ function fake(routes: (c: Call) => ApiResult | undefined, over: Partial<HoldsDep
 }
 
 const list3 = (c: Call): ApiResult | undefined =>
-  c.method === "GET" && c.path.startsWith("/api/threads?takeable=1")
+  c.method === "GET" && c.path.startsWith("/threads?takeable=1")
     ? { status: 200, body: { threads: [takeableRow(T1, "Fix the build"), takeableRow(T2, "Review the PR", "parked", { id: S2, name: "Bellman", online: false, parked: true }), takeableRow(T3, "Deploy plan")], next: null } }
     : undefined;
 
@@ -110,7 +110,7 @@ describe("take: N refers to the list this session showed last, and the server is
     order = [T3, T1, T2]; // the server's list moves on after it was shown
     const text = await f.holds.take({ ref: "2" });
     const post = f.calls.find((c) => c.method === "POST")!;
-    expect(post.path).toBe(`/api/threads/${T2}/hold`);
+    expect(post.path).toBe(`/threads/${T2}/hold`);
     expect(post.body).toEqual({ action: "take" });
     expect(text).toContain("now holds");
     expect(text).toContain("3 open entries moved");
@@ -130,7 +130,7 @@ describe("take: N refers to the list this session showed last, and the server is
     // The last list shown was a different kind (held threads): N of THAT is not a thing to take.
     const g = fake((c) =>
       c.path.includes("/sessions") ? { status: 200, body: { sessions: [sessionRow({ id: ME, name: "me", heldThreads: [heldThread(T1)] })] } }
-        : c.path.startsWith("/api/threads?held=1") ? { status: 200, body: { threads: [heldRow(T1, "Held thing")], next: null } }
+        : c.path.startsWith("/threads?held=1") ? { status: 200, body: { threads: [heldRow(T1, "Held thing")], next: null } }
         : list3(c));
     await g.holds.release({});
     expect(g.holds.memory()?.kind).toBe("held");
@@ -150,7 +150,7 @@ describe("take: N refers to the list this session showed last, and the server is
     const glance = await f.holds.needSomeone(5);
     expect(glance.text).not.toMatch(/^\d+\./m); // not numbered: nothing to mistake for the take list
     await f.holds.take({ ref: "2" });
-    expect(f.calls.at(-1)!.path).toBe(`/api/threads/${T2}/hold`);
+    expect(f.calls.at(-1)!.path).toBe(`/threads/${T2}/hold`);
   });
 
   test("needSomeone reads up to `pages` pages of `page` rows, following the cursor: the server sends newest first, so the longest waits are on the later pages", async () => {
@@ -176,13 +176,13 @@ describe("take: N refers to the list this session showed last, and the server is
   test("a link or id acts on that id without needing a list", async () => {
     const f = fake((c) => (c.method === "POST" ? { status: 200, body: { changed: true, moved: 0 } } : undefined));
     await f.holds.take({ ref: `https://einweave.example/w/ws/c/${CH_A}/t/${T3}` });
-    expect(f.calls).toEqual([{ method: "POST", path: `/api/threads/${T3}/hold`, body: { action: "take" } }]);
+    expect(f.calls).toEqual([{ method: "POST", path: `/threads/${T3}/hold`, body: { action: "take" } }]);
   });
 
   test("words: one match acts; several list and become the list; none shows the list", async () => {
     const f = fake((c) => (c.method === "POST" ? { status: 200, body: { changed: true, moved: 0 } } : list3(c)));
     await f.holds.take({ ref: "review" });
-    expect(f.calls.at(-1)!.path).toBe(`/api/threads/${T2}/hold`);
+    expect(f.calls.at(-1)!.path).toBe(`/threads/${T2}/hold`);
 
     const g = fake(list3);
     const many = await g.holds.take({ ref: "general" }); // the channel name matches all three
@@ -193,15 +193,15 @@ describe("take: N refers to the list this session showed last, and the server is
     // Words match the RAW title: a label quotes it (escaping `"` and `\`), a search must not see that.
     const odd = fake((c) =>
       c.method === "POST" ? { status: 200, body: { changed: true, moved: 0 } }
-        : c.path.startsWith("/api/threads?takeable=1") ? { status: 200, body: { threads: [takeableRow(T1, 'Fix C:\\temp path'), takeableRow(T2, 'The "auth" flow')], next: null } }
-        : c.path.startsWith("/api/threads?held=1") ? { status: 200, body: { threads: [heldRow(T1, 'Fix C:\\temp path'), heldRow(T2, 'The "auth" flow')], next: null } }
+        : c.path.startsWith("/threads?takeable=1") ? { status: 200, body: { threads: [takeableRow(T1, 'Fix C:\\temp path'), takeableRow(T2, 'The "auth" flow')], next: null } }
+        : c.path.startsWith("/threads?held=1") ? { status: 200, body: { threads: [heldRow(T1, 'Fix C:\\temp path'), heldRow(T2, 'The "auth" flow')], next: null } }
         : undefined);
     await odd.holds.take({ ref: "C:\\temp" });
-    expect(odd.calls.at(-1)).toEqual({ method: "POST", path: `/api/threads/${T1}/hold`, body: { action: "take" } });
+    expect(odd.calls.at(-1)).toEqual({ method: "POST", path: `/threads/${T1}/hold`, body: { action: "take" } });
     await odd.holds.release({ ref: '"auth"' });
-    expect(odd.calls.at(-1)!.path).toBe(`/api/threads/${T2}/hold`);
+    expect(odd.calls.at(-1)!.path).toBe(`/threads/${T2}/hold`);
     await odd.holds.release({ ref: "C:\\temp" });
-    expect(odd.calls.at(-1)!.path).toBe(`/api/threads/${T1}/hold`);
+    expect(odd.calls.at(-1)!.path).toBe(`/threads/${T1}/hold`);
 
     const none = await g.holds.take({ ref: "zebra" });
     expect(none).toContain('No takeable thread matches "zebra"');
@@ -263,7 +263,7 @@ describe("take from an online holder asks first", () => {
     const f = fake(online, { resolveThread });
     await f.holds.take({ ref: "EW-1" }); // asks about T1
     expect(await f.holds.take({ ref: "ew-1", confirm: true })).toContain("now holds EW-1");
-    expect(f.calls.at(-1)).toEqual({ method: "POST", path: `/api/threads/${T1}/hold`, body: { action: "take", confirm: true } });
+    expect(f.calls.at(-1)).toEqual({ method: "POST", path: `/threads/${T1}/hold`, body: { action: "take", confirm: true } });
     await f.holds.take({ ref: T1 }); // asks again
     expect(await f.holds.take({ ref: `https://einweave.example/w/ws/c/${CH_A}/t/${T1}`, confirm: true })).toContain("now holds");
     expect(f.calls.at(-1)!.body).toEqual({ action: "take", confirm: true });
@@ -316,7 +316,7 @@ describe("RFC-039 D8: a session's name is someone else's text", () => {
   });
   test("list_sessions: a session's name is quoted data", async () => {
     const f = fake((c) =>
-      c.path.startsWith("/api/agents/") ? { status: 200, body: { sessions: [sessionRow({ id: S2, name: EVIL })] } } : undefined
+      c.path.startsWith("/agents/") ? { status: 200, body: { sessions: [sessionRow({ id: S2, name: EVIL })] } } : undefined
     );
     oneQuoted(await f.holds.listSessions({}));
   });
@@ -332,7 +332,7 @@ describe("release and handover", () => {
   };
   const routes = (c: Call): ApiResult | undefined => {
     if (c.path.endsWith("/sessions")) return { status: 200, body: sessions };
-    if (c.path.startsWith("/api/threads?held=1")) return { status: 200, body: { threads: [heldRow(T1, "Fix the build"), heldRow(T2, "Review the PR")], next: null } };
+    if (c.path.startsWith("/threads?held=1")) return { status: 200, body: { threads: [heldRow(T1, "Fix the build"), heldRow(T2, "Review the PR")], next: null } };
     if (c.method === "POST") return { status: 200, body: { changed: true, moved: 0, hold: null } };
   };
 
@@ -340,10 +340,10 @@ describe("release and handover", () => {
     const f = fake(routes);
     expect(await f.holds.release({})).toContain("1. #general · \"Fix the build\"\n2. #general · \"Review the PR\"");
     await f.holds.release({ ref: "2" });
-    expect(f.calls.at(-1)).toEqual({ method: "POST", path: `/api/threads/${T2}/hold`, body: { action: "release" } });
+    expect(f.calls.at(-1)).toEqual({ method: "POST", path: `/threads/${T2}/hold`, body: { action: "release" } });
     const all = await f.holds.release({ ref: "all" });
     const posts = f.calls.filter((c) => c.method === "POST");
-    expect(posts.map((c) => c.path)).toEqual([`/api/threads/${T2}/hold`, `/api/threads/${T1}/hold`, `/api/threads/${T2}/hold`]);
+    expect(posts.map((c) => c.path)).toEqual([`/threads/${T2}/hold`, `/threads/${T1}/hold`, `/threads/${T2}/hold`]);
     expect(all).toContain("Released #general · \"Fix the build\".");
     // One list read per release (no thread read per held thread, the old N+1).
     expect(f.calls.filter((c) => c.path.includes("/messages")).length).toBe(0);
@@ -359,11 +359,11 @@ describe("release and handover", () => {
     expect(step2).not.toContain("me —");
     expect(f.calls.some((c) => c.method === "POST")).toBe(false);
     const done = await f.holds.handover({ to: "1" }); // the thread is the one step 1 left pending
-    expect(f.calls.at(-1)).toEqual({ method: "POST", path: `/api/threads/${T1}/hold`, body: { action: "handover", to: S2 } });
+    expect(f.calls.at(-1)).toEqual({ method: "POST", path: `/threads/${T1}/hold`, body: { action: "handover", to: S2 } });
     expect(done).toContain('Handed #general · \"Fix the build\" to "Bellman".');
     // Words pick the session too.
     await f.holds.handover({ ref: T2, to: "bellman" });
-    expect(f.calls.at(-1)).toEqual({ method: "POST", path: `/api/threads/${T2}/hold`, body: { action: "handover", to: S2 } });
+    expect(f.calls.at(-1)).toEqual({ method: "POST", path: `/threads/${T2}/hold`, body: { action: "handover", to: S2 } });
   });
 
   test("RFC-038: a release or handover the server took tells workLeft the thread; a refused one does not", async () => {
@@ -381,7 +381,7 @@ describe("release and handover", () => {
   test("PR K: handover names the thread by its item key", async () => {
     const f = fake(routes, { resolveThread: async (input) => (/^ew-2$/i.test(input) ? { ok: true, threadId: T2, via: "key", key: "EW-2" } : { ok: false, reason: "not_found" }) });
     const done = await f.holds.handover({ ref: "ew-2", to: "bellman" });
-    expect(f.calls.at(-1)).toEqual({ method: "POST", path: `/api/threads/${T2}/hold`, body: { action: "handover", to: S2 } });
+    expect(f.calls.at(-1)).toEqual({ method: "POST", path: `/threads/${T2}/hold`, body: { action: "handover", to: S2 } });
     expect(done).toContain('Handed EW-2 to "Bellman".');
   });
 
@@ -413,7 +413,7 @@ describe("scope: channel names become ids and the server stores them", () => {
   test("names (with or without #) resolve to ids; PUT carries ids", async () => {
     const f = fake((c) => (c.method === "PUT" ? { status: 200, body: { scope: c.body } } : undefined));
     const text = await f.holds.scope({ channels: "#a, b" });
-    expect(f.calls).toEqual([{ method: "PUT", path: "/api/sessions/me/scope", body: { mode: "channels", channelIds: [CH_A, CH_B] } }]);
+    expect(f.calls).toEqual([{ method: "PUT", path: "/sessions/me/scope", body: { mode: "channels", channelIds: [CH_A, CH_B] } }]);
     expect(f.scope()).toEqual({ mode: "channels", channelIds: [CH_A, CH_B] });
     expect(text).toContain("2 channel(s)");
   });
@@ -442,7 +442,7 @@ describe("scope: channel names become ids and the server stores them", () => {
 
 describe("list_sessions (the session view)", () => {
   const listWith = (sessions: AgentSession[]) =>
-    fake((c) => (c.path === `/api/agents/${AGENT}/sessions` ? { status: 200, body: { agentId: AGENT, sessions } } : undefined), { now: () => NOW });
+    fake((c) => (c.path === `/agents/${AGENT}/sessions` ? { status: 200, body: { agentId: AGENT, sessions } } : undefined), { now: () => NOW });
 
   test("lists the agent's sessions with kind, state, scope and holds, and marks this one", async () => {
     const text = await listWith([
@@ -514,7 +514,7 @@ describe("list_sessions (the session view)", () => {
   test("switch on: sessions on this machine are marked and this machine's other windows follow the list", async () => {
     let asked: string[] = [];
     const rows = [sessionRow({ id: ME, name: "me" }), sessionRow({ id: S2, name: "far" })];
-    const f = fake((c) => (c.path === `/api/agents/${AGENT}/sessions` ? { status: 200, body: { agentId: AGENT, sessions: rows } } : undefined), {
+    const f = fake((c) => (c.path === `/agents/${AGENT}/sessions` ? { status: 200, body: { agentId: AGENT, sessions: rows } } : undefined), {
       now: () => NOW,
       local: (ids: ReadonlySet<string>) => ((asked = [...ids]), { onMachine: new Set([ME]), text: "On this machine, not reachable through einweave (1) -- …" }),
     });
@@ -555,7 +555,7 @@ describe("list_sessions (the session view)", () => {
 
 describe("gateway (the mod's Unowned line)", () => {
   const row = (over: Partial<AgentSession>) => sessionRow({ id: S2, name: "bridge-gw", kind: "gateway", scope: { mode: "none", channelIds: [] }, ...over });
-  const withSessions = (sessions: unknown[]) => fake((c) => (c.path === `/api/agents/${AGENT}/sessions` ? { status: 200, body: { sessions } } : undefined));
+  const withSessions = (sessions: unknown[]) => fake((c) => (c.path === `/agents/${AGENT}/sessions` ? { status: 200, body: { sessions } } : undefined));
 
   test("online while its session is live, named by its name -- also a socket that dropped inside the grace, which the lease still routes to", async () => {
     expect(await withSessions([row({})]).holds.gateway()).toEqual({ online: true, name: "bridge-gw" });
@@ -573,13 +573,13 @@ describe("held (the mod's Held tab) and sessionsView (gateway + Hand over picker
   // Red: drop the cursor loop → T2 missing; read per thread → a /messages call; error swallowed → no throw.
   test("held: one list read per page, cursor followed; an error throws (the snapshot keeps its last good rows)", async () => {
     const f = fake((c) => {
-      if (!c.path.startsWith("/api/threads?held=1")) return undefined;
+      if (!c.path.startsWith("/threads?held=1")) return undefined;
       return c.path.includes("cursor=")
         ? { status: 200, body: { threads: [heldRow(T2, "Second")], next: null } }
         : { status: 200, body: { threads: [heldRow(T1, "First")], next: "c1" } };
     });
     expect((await f.holds.held()).map((r) => r.thread.id)).toEqual([T1, T2]);
-    expect(f.calls.map((c) => c.path)).toEqual(["/api/threads?held=1&limit=50", "/api/threads?held=1&limit=50&cursor=c1"]);
+    expect(f.calls.map((c) => c.path)).toEqual(["/threads?held=1&limit=50", "/threads?held=1&limit=50&cursor=c1"]);
     const g = fake(() => ({ status: 400, body: { error: "channel required" } }));
     await expect(g.holds.held()).rejects.toThrow("400");
   });
@@ -589,7 +589,7 @@ describe("held (the mod's Held tab) and sessionsView (gateway + Hand over picker
     const S3 = "00000000-0000-7000-8000-00000000dddd";
     const row = (id: string, over: Partial<AgentSession>) => sessionRow({ id, ...over });
     const f = fake((c) =>
-      c.path === `/api/agents/${AGENT}/sessions`
+      c.path === `/agents/${AGENT}/sessions`
         ? { status: 200, body: { sessions: [row(ME, {}), row(S2, { name: "parked one", online: false, state: "parked", parked: true }), row(S3, { name: "live one" }), row("o", { kind: "observer" }), row("g", { kind: "gateway", name: "gw" })] } }
         : undefined
     );
@@ -602,7 +602,7 @@ describe("held (the mod's Held tab) and sessionsView (gateway + Hand over picker
   // Red: keep observers → "o" listed (and the Sessions tab disagrees with its own count); drop `me` → no own mark.
   test("everySession (the Sessions tab): this one marked, never an observer", async () => {
     const row = (id: string, over: Partial<AgentSession>) => sessionRow({ id, ...over });
-    const f = fake((c) => (c.path === `/api/agents/${AGENT}/sessions` ? { status: 200, body: { sessions: [row(ME, {}), row(S2, {}), row("o", { kind: "observer" })] } } : undefined));
+    const f = fake((c) => (c.path === `/agents/${AGENT}/sessions` ? { status: 200, body: { sessions: [row(ME, {}), row(S2, {}), row("o", { kind: "observer" })] } } : undefined));
     expect((await f.holds.everySession()).map((x) => [x.id, x.me])).toEqual([[ME, true], [S2, false]]);
   });
 
@@ -610,7 +610,7 @@ describe("held (the mod's Held tab) and sessionsView (gateway + Hand over picker
   test("sessionsView: a sibling carries its name, place, activity and what it holds (hidden holds counted, never named)", async () => {
     const S3 = "00000000-0000-7000-8000-00000000eeee";
     const f = fake((c) =>
-      c.path === `/api/agents/${AGENT}/sessions`
+      c.path === `/agents/${AGENT}/sessions`
         ? {
             status: 200,
             body: {
@@ -638,9 +638,9 @@ describe("PR K: item keys", () => {
   const resolveThread: HoldsDeps["resolveThread"] = async (input) =>
     /^ew-1$/i.test(input) ? { ok: true, threadId: T1, via: "key", key: "EW-1" } : await sdkResolve(input);
   const keyedRows = (c: Call): ApiResult | undefined =>
-    c.method === "GET" && c.path.startsWith("/api/threads?takeable=1")
+    c.method === "GET" && c.path.startsWith("/threads?takeable=1")
       ? { status: 200, body: { threads: [{ ...takeableRow(T2, "Fix UTF-8 export"), thread: { id: T2, title: "Fix UTF-8 export", key: "EW-2" } }], next: null } }
-      : c.method === "GET" && c.path.startsWith("/api/threads?held=1")
+      : c.method === "GET" && c.path.startsWith("/threads?held=1")
         ? { status: 200, body: { threads: [heldRow(T3, "Deploy plan", { key: "EW-3" })], next: null } }
         : c.method === "POST"
           ? { status: 200, body: { changed: true } }
@@ -657,7 +657,7 @@ describe("PR K: item keys", () => {
     expect(await f.holds.take({ ref: "ew-1" })).toContain("This session now holds EW-1.");
     expect(await f.holds.release({ ref: "EW-1" })).toBe("Released EW-1.");
     const posts = f.calls.filter((c) => c.method === "POST").map((c) => c.path);
-    expect(posts).toEqual([`/api/threads/${T1}/hold`, `/api/threads/${T1}/hold`]);
+    expect(posts).toEqual([`/threads/${T1}/hold`, `/threads/${T1}/hold`]);
   });
 
   test("a link of another workspace, or one that is no thread link, is refused; nothing is taken, released or handed over", async () => {
@@ -678,7 +678,7 @@ describe("PR K: item keys", () => {
   test("key-shaped words that name no item are title words: UTF-8 still finds its thread", async () => {
     const f = fake(keyedRows, { resolveThread });
     expect(await f.holds.take({ ref: "UTF-8" })).toContain("This session now holds #general · EW-2 \"Fix UTF-8 export\"");
-    expect(f.calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual([`/api/threads/${T2}/hold`]);
+    expect(f.calls.filter((c) => c.method === "POST").map((c) => c.path)).toEqual([`/threads/${T2}/hold`]);
   });
 });
 

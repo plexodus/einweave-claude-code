@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { conversationsDir, readChoices, writeChoices } from "../conversation-store";
-import { createAgentAuthRoutes } from "./agent-auth-routes";
+import { createAgentAuthRoutes, inside } from "./agent-auth-routes";
 import { mintAgentToken } from "./agent-auth-stub";
 import { procStartOf } from "../proc-start";
 
@@ -608,11 +608,11 @@ function startGuardStub() {
       const auth = await agentAuth.handle(req);
       if (auth) return auth;
       const url = new URL(req.url);
-      if (url.pathname === "/ws" || req.headers.get("upgrade") === "websocket") {
+      if (inside(url) === "/ws") {
         if (srv.upgrade(req)) return;
       }
-      if (url.pathname === "/api/me/channels") return Response.json({ channels: [] });
-      if (url.pathname === "/api/channels") return Response.json({ channels: [] });
+      if (inside(url) === "/me/channels") return Response.json({ channels: [] });
+      if (inside(url) === "/channels") return Response.json({ channels: [] });
       return new Response("no", { status: 404 });
     },
     websocket: {

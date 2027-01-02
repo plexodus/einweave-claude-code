@@ -126,6 +126,9 @@ export function describeClose(
     // cannot help — the server is behind (or was rolled back).
     case "protocol-unsupported":
       return `the einweave server is older than this plugin speaks (${tail}) — wait for the server update, or pin the previous plugin; /einweave:connect tries again`;
+    // 4011: judged after the token, so the sign-in is good and the address wrong: an error in einweave, not something to log in for.
+    case "workspace-not-found":
+      return `einweave did not accept the workspace it gave this session (${tail}) — an error in einweave, not in your sign-in; /einweave:connect tries again`;
     default:
       return `connection closed (${tail})`;
   }

@@ -17,7 +17,7 @@ import { test, expect, describe, beforeAll, beforeEach, afterAll } from "bun:tes
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createAgentAuthRoutes } from "./agent-auth-routes";
+import { createAgentAuthRoutes, inside } from "./agent-auth-routes";
 import { mintAgentToken } from "./agent-auth-stub";
 
 const SERVER = join(import.meta.dir, "..", "server.ts");
@@ -50,16 +50,16 @@ function startStub() {
       const auth = await agentAuth.handle(req);
       if (auth) return auth;
       const url = new URL(req.url);
-      if (url.pathname === "/ws" || req.headers.get("upgrade") === "websocket") {
+      if (inside(url) === "/ws") {
         if (srv.upgrade(req)) return;
       }
-      calls.push({ method: req.method, path: url.pathname });
+      calls.push({ method: req.method, path: inside(url) });
       /**
        * As the real server lists them: PUBLIC channels and the private ones this agent
        * is in — never a private channel it is not in (SECRET) — and archived ones
        * only when asked (`includeArchived=true`).
        */
-      if (req.method === "GET" && url.pathname === "/api/channels") {
+      if (req.method === "GET" && inside(url) === "/channels") {
         const channels = [
           { id: GENERAL, name: "general" },
           { id: MINE, name: "mine" },
@@ -72,7 +72,7 @@ function startStub() {
         if (name !== null && !oldServer) return Response.json({ channels: channels.filter((c) => c.name.toLowerCase() === name.toLowerCase()) });
         return Response.json({ channels });
       }
-      const m = url.pathname.match(/^\/api\/channels\/([^/]+)\/join$/);
+      const m = inside(url).match(/^\/channels\/([^/]+)\/join$/);
       if (req.method === "POST" && m) {
         const id = m[1];
         // The read gate runs first: a private channel the agent is NOT in is a plain
@@ -88,7 +88,7 @@ function startStub() {
         }
         return Response.json({ error: "Channel not found" }, { status: 404 });
       }
-      const leave = url.pathname.match(/^\/api\/channels\/([^/]+)\/leave$/);
+      const leave = inside(url).match(/^\/channels\/([^/]+)\/leave$/);
       if (req.method === "POST" && leave) {
         const id = leave[1];
         if (id === GENERAL) return Response.json({ ok: true, channelId: id, left: true, releasedItems: 2, agentsRemoved: [] });
@@ -97,7 +97,7 @@ function startStub() {
         if (id === OLD) return Response.json({ error: "channel_archived" }, { status: 409 });
         return Response.json({ error: "Not a member of this channel" }, { status: 404 });
       }
-      const aud = url.pathname.match(/^\/api\/channels\/([^/]+)\/audience$/);
+      const aud = inside(url).match(/^\/channels\/([^/]+)\/audience$/);
       if (req.method === "GET" && aud) {
         if (aud[1] === GENERAL) return Response.json({ visibility: "public", workspace: { people: 3, agents: 2 } });
         if (aud[1] === MINE) {
@@ -112,13 +112,13 @@ function startStub() {
         return Response.json({ error: "Channel not found" }, { status: 404 });
       }
       // A thread's read names its channel (RFC-029: a thread has its channel's audience).
-      if (req.method === "GET" && url.pathname === `/api/threads/${THREAD}/messages`) {
+      if (req.method === "GET" && inside(url) === `/threads/${THREAD}/messages`) {
         return Response.json({ thread: { id: THREAD, channelId: MINE, title: "t", kind: "bug", status: "todo" }, parent: null, replies: [], hasMore: false, nextSinceSeq: 0 });
       }
-      if (req.method === "GET" && /^\/api\/threads\/[^/]+\/messages$/.test(url.pathname)) {
+      if (req.method === "GET" && /^\/threads\/[^/]+\/messages$/.test(inside(url))) {
         return Response.json({ error: "Not found" }, { status: 404 });
       }
-      if (req.method === "POST" && url.pathname === "/api/messages") {
+      if (req.method === "POST" && inside(url) === "/messages") {
         return Response.json({ error: "join_required" }, { status: 403 });
       }
       return new Response("no", { status: 404 });
@@ -236,13 +236,13 @@ describe("join_channel", () => {
     const r = await call("join_channel", { channel_id: "#General" });
     expect(r.isError, r.text).toBe(false);
     expect(r.text).toContain("joined #general");
-    expect(stub.calls).toContainEqual({ method: "POST", path: `/api/channels/${GENERAL}/join` });
+    expect(stub.calls).toContainEqual({ method: "POST", path: `/channels/${GENERAL}/join` });
   });
 
   test("by ID: straight to the join route, no lookup; a second join is a no-op", async () => {
     const first = await call("join_channel", { channel_id: GENERAL });
     expect(first.text).toContain("joined");
-    expect(stub.calls).toEqual([{ method: "POST", path: `/api/channels/${GENERAL}/join` }]);
+    expect(stub.calls).toEqual([{ method: "POST", path: `/channels/${GENERAL}/join` }]);
     const again = await call("join_channel", { channel_id: GENERAL });
     expect(again.isError).toBe(false);
     expect(again.text).toContain("already a member");
@@ -284,7 +284,7 @@ describe("join_channel", () => {
     expect(r.isError, r.text).toBe(false);
     expect(r.text).toContain("left #general");
     expect(r.text).toContain("2 open work items unassigned");
-    expect(stub.calls).toContainEqual({ method: "POST", path: `/api/channels/${GENERAL}/leave` });
+    expect(stub.calls).toContainEqual({ method: "POST", path: `/channels/${GENERAL}/leave` });
   });
 
   test("leave_channel: each refusal says what the agent can do", async () => {
@@ -317,8 +317,8 @@ describe("join_channel", () => {
     const body = JSON.parse(r.text);
     expect(body.visibility).toBe("private");
     expect(body.readers.map((x: any) => x.handle)).toEqual(["jorgen", "scout"]);
-    expect(stub.calls).toContainEqual({ method: "GET", path: `/api/channels/${MINE}/audience` });
-    expect(stub.calls.some((c) => c.path.startsWith("/api/tasks"))).toBe(false);
+    expect(stub.calls).toContainEqual({ method: "GET", path: `/channels/${MINE}/audience` });
+    expect(stub.calls.some((c) => c.path.startsWith("/tasks"))).toBe(false);
   });
 
   test("who_can_see: exactly one target; and not found reads as not found", async () => {
@@ -334,7 +334,7 @@ describe("join_channel", () => {
     for (const ref of ["ops", "OPS", "#Ops"]) {
       stub.reset();
       await call("leave_channel", { channel_id: ref });
-      expect(stub.calls).toContainEqual({ method: "POST", path: `/api/channels/${OPS_UPPER}/leave` });
+      expect(stub.calls).toContainEqual({ method: "POST", path: `/channels/${OPS_UPPER}/leave` });
     }
     stub.reset();
     expect((await call("join_channel", { channel_id: "GENERAL" })).text).toContain("joined #general");
@@ -356,11 +356,11 @@ describe("join_channel", () => {
   test("an archived channel resolves by name, so the answer is 'archived', not 'no such channel'", async () => {
     const r = await call("leave_channel", { channel_id: "old" });
     expect(r.text).toContain("archived");
-    expect(stub.calls).toContainEqual({ method: "POST", path: `/api/channels/${OLD}/leave` });
+    expect(stub.calls).toContainEqual({ method: "POST", path: `/channels/${OLD}/leave` });
   });
 
   test("an uppercase id is sent lowercase (the server's id pattern is lowercase)", async () => {
     await call("join_channel", { channel_id: GENERAL.toUpperCase() });
-    expect(stub.calls).toEqual([{ method: "POST", path: `/api/channels/${GENERAL}/join` }]);
+    expect(stub.calls).toEqual([{ method: "POST", path: `/channels/${GENERAL}/join` }]);
   });
 });

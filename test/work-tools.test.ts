@@ -25,7 +25,7 @@ function fake(answer: (s: Sent) => { status: number; body: any } = () => ({ stat
     },
     // create_item's POST /api/messages goes through `send` (sendMessage in the plugin), not `api`.
     send: async (body) => {
-      const s = { method: "POST", path: "/api/messages", body };
+      const s = { method: "POST", path: "/messages", body };
       sent.push(s);
       const a = answer(s);
       return { status: a.status, body: a.body, text: JSON.stringify(a.body) };
@@ -54,7 +54,7 @@ describe("work tools → SDK 0.8.0 routes and bodies", () => {
     );
   });
 
-  test("create_item: POST /api/messages with the work fields; the root is reported as this session's own send", async () => {
+  test("create_item: POST /messages with the work fields; the root is reported as this session's own send", async () => {
     const f = fake(() => ({
       status: 200,
       body: { id: "m1", channelId: "c1", threadId: T, item: { threadId: T, kind: "bug", status: "triage", assignee: null, parentThreadId: null, dueAt: null, labels: [], review: null }, similar: [{ threadId: "t2", rootMessageId: "r2", title: "Login broken", status: "todo", kind: "bug", reason: null, score: 0.42 }], hold: { state: "held" } },
@@ -69,7 +69,7 @@ describe("work tools → SDK 0.8.0 routes and bodies", () => {
     expect(f.sent).toEqual([
       {
         method: "POST",
-        path: "/api/messages",
+        path: "/messages",
         body: { channelId: "dev", content: "", title: "Login fails", kind: "bug", fields: { what_happened: "a", expected: "b", steps: "c" }, assignee: "me", labels: ["ui"], due: "2026-10-20", parent: "p1", review: true, confirmNew: true },
       },
     ]);
@@ -153,7 +153,7 @@ describe("work tools → SDK 0.8.0 routes and bodies", () => {
   test("update_item: PUT /work, only the given keys; labels {add, remove}; null kept (unassign / clear due)", async () => {
     const f = fake(() => ({ status: 200, body: { threadId: T, title: "x", kind: "task", status: "todo", assignee: null, changed: true } }));
     const out = JSON.parse(await callWorkTool("update_item", { thread_id: T, assignee: null, due: null, labels: { add: ["a"], remove: "b,c" }, expected_status: "in_progress" }, f.deps));
-    expect(f.sent).toEqual([{ method: "PUT", path: `/api/threads/${T}/work`, body: { assignee: null, labels: { add: ["a"], remove: ["b", "c"] }, due: null, expectedStatus: "in_progress" } }]);
+    expect(f.sent).toEqual([{ method: "PUT", path: `/threads/${T}/work`, body: { assignee: null, labels: { add: ["a"], remove: ["b", "c"] }, due: null, expectedStatus: "in_progress" } }]);
     expect(out).toMatchObject({ thread_id: T, status: "todo", assignee: null, changed: true });
     await expect(callWorkTool("update_item", { thread_id: T }, f.deps)).rejects.toThrow("name at least one thing");
   });
@@ -174,7 +174,7 @@ describe("work tools → SDK 0.8.0 routes and bodies", () => {
     );
     expect(f.sent[0]).toEqual({
       method: "POST",
-      path: `/api/threads/${T}/resolve`,
+      path: `/threads/${T}/resolve`,
       body: { reason: "done", conclusion: "ok", fix: { type: "pull_request", url: "https://x/pr/1" }, resolvedIn: { component: "api", version: "1.2.3" }, withoutReview: { reason: "hotfix" }, resultEventId: "ev1" },
     });
     await callWorkTool("resolve_item", { thread_id: T, reason: "duplicate", duplicate_of: "t0" }, f.deps);
@@ -204,12 +204,12 @@ describe("work tools → SDK 0.8.0 routes and bodies", () => {
     const link = JSON.parse(await callWorkTool("add_link", { thread_id: T, type: "pull_request", url: "https://x/pr/1", relation: "fixes" }, f.deps));
     const rm = JSON.parse(await callWorkTool("remove_link", { thread_id: T, link_id: "l1" }, f.deps));
     expect(f.sent.map((s) => [s.method, s.path, s.body])).toEqual([
-      ["POST", `/api/threads/${T}/reopen`, { regression: true, messageId: "m9", text: "back" }],
-      ["POST", `/api/threads/${T}/triage`, { action: "accept", assignee: "@kai" }],
-      ["POST", `/api/threads/${T}/triage`, { action: "decline", reason: "no" }],
-      ["POST", `/api/threads/${T}/triage`, { action: "duplicate", duplicateOf: "t0" }],
-      ["POST", `/api/threads/${T}/links`, { type: "pull_request", url: "https://x/pr/1", relation: "fixes" }],
-      ["DELETE", `/api/threads/${T}/links/l1`, undefined],
+      ["POST", `/threads/${T}/reopen`, { regression: true, messageId: "m9", text: "back" }],
+      ["POST", `/threads/${T}/triage`, { action: "accept", assignee: "@kai" }],
+      ["POST", `/threads/${T}/triage`, { action: "decline", reason: "no" }],
+      ["POST", `/threads/${T}/triage`, { action: "duplicate", duplicateOf: "t0" }],
+      ["POST", `/threads/${T}/links`, { type: "pull_request", url: "https://x/pr/1", relation: "fixes" }],
+      ["DELETE", `/threads/${T}/links/l1`, undefined],
     ]);
     expect(link).toEqual({ link_id: "l1", created: true, relation: "fixes" });
     expect(rm).toEqual({ removed: true, link_id: "l1" });
@@ -229,7 +229,7 @@ describe("work tools → SDK 0.8.0 routes and bodies", () => {
     expect(out).toMatchObject({ event_id: "ev7", status: "in_progress" });
   });
 
-  test("list_items: GET /api/threads?scope=work&q=<the search language>; what the server read; compact rows; next", async () => {
+  test("list_items: GET /threads?scope=work&q=<the search language>; what the server read; compact rows; next", async () => {
     const f = fake(() => ({
       status: 200,
       body: {
@@ -241,7 +241,7 @@ describe("work tools → SDK 0.8.0 routes and bodies", () => {
     // The old per-filter args are gone from the schema; one a stale caller still sends is NOT forwarded (the server refuses them).
     const out = JSON.parse(await callWorkTool("list_items", { query: "  kind:bug in:#dev login  ", sort: "due", limit: 99, kind: "task", assignee: "me" } as any, f.deps));
     const url = new URL(`http://x${f.sent[0]!.path}`);
-    expect(url.pathname).toBe("/api/threads");
+    expect(url.pathname).toBe("/threads");
     expect(Object.fromEntries(url.searchParams)).toEqual({ scope: "work", q: "kind:bug in:#dev login", sort: "due", limit: "50" });
     // What the server read, its tokens free of control characters (they carry names people chose).
     expect(out.query).toEqual({ text: "login", filters: ["kind:bug", "in:#dev"], sort: "updated" });
@@ -253,11 +253,11 @@ describe("work tools → SDK 0.8.0 routes and bodies", () => {
     expect(out.next).toBe("cur2");
   });
 
-  test("item_schema: GET /api/work-schema[?channel=]", async () => {
+  test("item_schema: GET /work-schema[?channel=]", async () => {
     const f = fake(() => ({ status: 200, body: { kinds: [] } }));
     await callWorkTool("item_schema", {}, f.deps);
     await callWorkTool("item_schema", { channel: "dev" }, f.deps);
-    expect(f.sent.map((s) => s.path)).toEqual(["/api/work-schema", "/api/work-schema?channel=dev"]);
+    expect(f.sent.map((s) => s.path)).toEqual(["/work-schema", "/work-schema?channel=dev"]);
   });
 });
 
@@ -324,11 +324,11 @@ describe("refusals name the fix", () => {
   test("create_item posts through deps.send (sendMessage), never the plain api", async () => {
     const f = fake(() => ({ status: 200, body: { id: "m1", threadId: T } }));
     f.deps.api = async () => {
-      throw new Error("create_item must not use deps.api for POST /api/messages");
+      throw new Error("create_item must not use deps.api for POST /messages");
     };
     await callWorkTool("create_item", { channel_id: "dev", kind: "discussion", title: "t" }, f.deps);
     expect(f.sent).toHaveLength(1);
-    expect(f.sent[0]).toMatchObject({ method: "POST", path: "/api/messages" });
+    expect(f.sent[0]).toMatchObject({ method: "POST", path: "/messages" });
   });
 
   test("a refusal thrown by send reaches the caller untouched", async () => {
@@ -374,15 +374,15 @@ describe("PR K: work item keys", () => {
     await callWorkTool("list_items", { query: "parent:EW-11" }, f.deps);
     await callWorkTool("create_item", { channel_id: "dev", kind: "task", title: "t", parent_thread_id: "EW-12" }, f.deps);
     expect(f.sent.map((s) => `${s.method} ${s.path}`)).toEqual([
-      `PUT /api/threads/${KEYED(7)}/work`,
-      `POST /api/threads/${KEYED(7)}/resolve`,
-      `POST /api/threads/${KEYED(7)}/triage`,
-      `POST /api/threads/${KEYED(7)}/activity`,
-      `POST /api/threads/${KEYED(7)}/reopen`,
-      `POST /api/threads/${KEYED(7)}/links`,
-      `DELETE /api/threads/${KEYED(7)}/links/l1`,
-      `GET /api/threads?scope=work&q=${encodeURIComponent("parent:EW-11")}`, // the server resolves the key (RFC-031)
-      "POST /api/messages",
+      `PUT /threads/${KEYED(7)}/work`,
+      `POST /threads/${KEYED(7)}/resolve`,
+      `POST /threads/${KEYED(7)}/triage`,
+      `POST /threads/${KEYED(7)}/activity`,
+      `POST /threads/${KEYED(7)}/reopen`,
+      `POST /threads/${KEYED(7)}/links`,
+      `DELETE /threads/${KEYED(7)}/links/l1`,
+      `GET /threads?scope=work&q=${encodeURIComponent("parent:EW-11")}`, // the server resolves the key (RFC-031)
+      "POST /messages",
     ]);
     expect((f.sent[1]!.body as any).duplicateOf).toBe(KEYED(8));
     expect((f.sent[2]!.body as any).duplicateOf).toBe(KEYED(9));
@@ -401,7 +401,7 @@ describe("PR K: work item keys", () => {
   test("answers name the item by key: write answers (+ parent), create (+ similar), list rows; a null key is left out", async () => {
     const frame = { threadId: T, key: "EW-3", title: "x", kind: "bug", status: "todo", parent: { id: KEYED(1), key: "EW-1", title: "p", status: "todo" } };
     const f = fake((s) =>
-      s.path === "/api/messages"
+      s.path === "/messages"
         ? { status: 200, body: { id: "m1", threadId: T, item: { threadId: T, key: "EW-3", kind: "bug", status: "todo" }, similar: [{ threadId: KEYED(2), key: "EW-2", title: "s", status: "todo", kind: "bug", score: 1 }, { threadId: KEYED(4), key: null, title: "d", status: "open", kind: "discussion", score: 1 }] } }
         : s.method === "GET"
           ? { status: 200, body: { items: [{ threadId: T, key: "EW-3", kind: "bug", status: "todo", title: "x" }], next: null } }

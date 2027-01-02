@@ -197,7 +197,7 @@ export function createHolds(deps: HoldsDeps) {
     if (p.channel) q.set("channel", p.channel);
     if (p.limit) q.set("limit", String(p.limit));
     if (p.cursor) q.set("cursor", p.cursor);
-    const res = await deps.api("GET", `/api/threads?${q}`);
+    const res = await deps.api("GET", `/threads?${q}`);
     if (res.status === 404) throw new Error(`Channel ${p.channel} not found, or not visible to this agent.`);
     if (res.status >= 400) throw new Error(`einweave API error ${res.status}: ${errorText(res)}`);
     const c = res.body?.counts;
@@ -219,7 +219,7 @@ export function createHolds(deps: HoldsDeps) {
   }
 
   async function fetchSessions(agentId: string): Promise<SessionRow[]> {
-    const res = await deps.api("GET", `/api/agents/${encodeURIComponent(agentId)}/sessions`);
+    const res = await deps.api("GET", `/agents/${encodeURIComponent(agentId)}/sessions`);
     if (res.status === 403) throw new Error("Only the agent itself and its managers can see its sessions.");
     if (res.status >= 400) throw new Error(`einweave API error ${res.status}: ${errorText(res)}`);
     // The list is one session fact: null outside the agent's audience. That is "not yours to see", never "none".
@@ -235,7 +235,7 @@ export function createHolds(deps: HoldsDeps) {
     for (let page = 0; page < SEARCH_PAGES; page++) {
       const q = new URLSearchParams({ held: "1", limit: String(SEARCH_PAGE_SIZE) });
       if (cursor) q.set("cursor", cursor);
-      const res = await deps.api("GET", `/api/threads?${q}`);
+      const res = await deps.api("GET", `/threads?${q}`);
       if (res.status >= 400) throw new Error(`einweave API error ${res.status}: ${errorText(res)}`);
       rows.push(...((res.body?.threads ?? []) as HeldRow[]));
       cursor = typeof res.body?.next === "string" ? res.body.next : null;
@@ -256,7 +256,7 @@ export function createHolds(deps: HoldsDeps) {
   async function titlesOf(ids: string[]): Promise<Array<{ id: string; title: string | null }>> {
     return await Promise.all(
       ids.map(async (id) => {
-        const res = await deps.api("GET", `/api/threads/${encodeURIComponent(id)}/messages?limit=1`);
+        const res = await deps.api("GET", `/threads/${encodeURIComponent(id)}/messages?limit=1`);
         const title = res.status === 200 ? res.body?.thread?.title : undefined;
         return { id, title: typeof title === "string" && title ? title : null };
       })
@@ -449,7 +449,7 @@ export function createHolds(deps: HoldsDeps) {
         return await showTakeable({}); // unreachable: `named` answers every id and link
       }
       p.brief?.begin(target.id);
-      const res = await deps.api("POST", `/api/threads/${encodeURIComponent(target.id)}/hold`, {
+      const res = await deps.api("POST", `/threads/${encodeURIComponent(target.id)}/hold`, {
         action: "take",
         ...(p.confirm === true ? { confirm: true } : {}),
         ...(p.brief ? { brief: true } : {}),
@@ -483,7 +483,7 @@ export function createHolds(deps: HoldsDeps) {
       const ref = parseRef(p.ref);
       if (ref.kind === "none") return await showHeld();
       const releaseOne = async (item: ListItem): Promise<string> => {
-        const res = await deps.api("POST", `/api/threads/${encodeURIComponent(item.id)}/hold`, { action: "release" });
+        const res = await deps.api("POST", `/threads/${encodeURIComponent(item.id)}/hold`, { action: "release" });
         if (res.status >= 400) throw new Error(`einweave API error ${res.status}: ${errorText(res)}`);
         deps.workLeft?.(item.id);
         return res.body?.changed === false ? `${item.label} was not held by this session.` : `Released ${item.label}.`;
@@ -566,7 +566,7 @@ export function createHolds(deps: HoldsDeps) {
         if (found.length > 1) return list(`${found.length} sessions match "${to.text}".\n\n`);
         target = found[0]!;
       }
-      const res = await deps.api("POST", `/api/threads/${encodeURIComponent(thread.id)}/hold`, { action: "handover", to: target.id });
+      const res = await deps.api("POST", `/threads/${encodeURIComponent(thread.id)}/hold`, { action: "handover", to: target.id });
       if (res.status >= 400) throw new Error(`einweave API error ${res.status}: ${errorText(res)}`);
       deps.workLeft?.(thread.id);
       memory = null;
@@ -600,7 +600,7 @@ export function createHolds(deps: HoldsDeps) {
         if (missing.length > 0) throw new Error(`No channel named ${missing.map((m) => `#${m}`).join(", ")} (or not visible to this agent). Scope was not changed.`);
         channelIds = [...new Set(channelIds)];
       }
-      const res = await deps.api("PUT", "/api/sessions/me/scope", { mode, channelIds });
+      const res = await deps.api("PUT", "/sessions/me/scope", { mode, channelIds });
       if (res.status >= 400) throw new Error(`einweave API error ${res.status}: ${errorText(res)}`);
       const scope = res.body?.scope ?? { mode, channelIds };
       deps.onScope(scope);

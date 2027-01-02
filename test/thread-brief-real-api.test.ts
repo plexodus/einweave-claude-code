@@ -99,7 +99,7 @@ async function until(pred: () => boolean | Promise<boolean>, ms: number, stepMs 
 
 /** The workspace owner (a person, cookie session). */
 async function human(method: string, path: string, body?: unknown): Promise<any> {
-  const r = await fetch(`${apiUrl}${path}`, {
+  const r = await fetch(`${apiUrl}/api/w/${seed.tenantId}${path}`, {
     method,
     headers: { Cookie: seed.cookie, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -141,7 +141,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("thread brief: take against the real A
     if (r.exitCode !== 0) throw new Error(`seed failed:\n${r.stderr.toString().slice(-3000)}`);
     seed = JSON.parse(r.stdout.toString().trim().split("\n").pop()!);
     await startApi();
-    channelId = (await human("POST", "/api/channels", { name: CHANNEL, visibility: "public" })).id;
+    channelId = (await human("POST", "/channels", { name: CHANNEL, visibility: "public" })).id;
 
     dir = mkdtempSync(join(tmpdir(), "brief-real-"));
     mkdirSync(join(dir, "sessions"), { recursive: true });
@@ -193,10 +193,10 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("thread brief: take against the real A
   }, 30_000);
 
   test("a take hands over the brief: the owed reply is shown in full and acked (seen), never pushed too; the run is marked", async () => {
-    const root = await human("POST", "/api/messages", { channelId, content: "The deploy plan for Friday", title: "Deploy plan" });
+    const root = await human("POST", "/messages", { channelId, content: "The deploy plan for Friday", title: "Deploy plan" });
     const tid = root.threadId as string;
-    const context = await human("POST", `/api/threads/${tid}/messages`, { content: "Staging is green." });
-    const owed = await human("POST", `/api/threads/${tid}/messages`, { content: "@me can you run the migration check?" });
+    const context = await human("POST", `/threads/${tid}/messages`, { content: "Staging is green." });
+    const owed = await human("POST", `/threads/${tid}/messages`, { content: "@me can you run the migration check?" });
     // Owed to the agent and NOT pushed (no holder, scope none).
     expect(await until(async () => (await q("SELECT state FROM deliveries WHERE message_id = $1 AND agent_id = $2", [owed.id, seed.agentId]))[0]?.state === "pending", 5_000)).toBe(true);
     const before = notices.length;
@@ -229,12 +229,12 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("thread brief: take against the real A
   });
 
   test("the push gate: a reply that reaches this session while the take is in flight is shown only after the take's result", async () => {
-    const root = await human("POST", "/api/messages", { channelId, content: "Gate thread", title: "Gate" });
+    const root = await human("POST", "/messages", { channelId, content: "Gate thread", title: "Gate" });
     const tid = root.threadId as string;
     const taking = call("take", { ref: tid });
     // The take committed (this session holds it) while its render is held by the test knob (2500 ms).
     expect(await until(async () => (await q("SELECT 1 FROM thread_holds h JOIN agent_grants g ON g.id = h.session_id WHERE h.thread_id = $1 AND g.session_key = 'brief-c1'", [tid])).length === 1, 5_000)).toBe(true);
-    const live = await human("POST", `/api/threads/${tid}/messages`, { content: "@me one more thing" });
+    const live = await human("POST", `/threads/${tid}/messages`, { content: "@me one more thing" });
     // Past the push's own delay (800 ms): without the gate it would have reached the model's notify by now.
     await Bun.sleep(1_500);
     expect(log, "shown inside the take's gate window").not.toContain(`notify held ${live.id}`);
@@ -277,7 +277,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("thread brief: take against the real A
       const mine = (await q("SELECT id FROM agent_grants WHERE session_key = 'brief-c1' AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1"))[0]?.id;
       expect(mine).toBeTruthy();
       const before = notices.length;
-      await human("POST", `/api/threads/${tid}/hold`, { action: "handover", to: mine, agentId: seed.agentId });
+      await human("POST", `/threads/${tid}/hold`, { action: "handover", to: mine, agentId: seed.agentId });
       const told = () => notices.slice(before).filter((n) => n.content.includes(tid));
       expect(await until(() => told().length === 1, 10_000), `not told:\n${log.slice(-2000)}`).toBe(true);
       expect(told()[0]!.content).toStartWith("einweave: another session handed this session a thread");
@@ -295,29 +295,29 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("thread brief: take against the real A
   }, 90_000);
 
   test("an entry acked while its push waits (read_deliveries here) is never pushed as well", async () => {
-    const root = await human("POST", "/api/messages", { channelId, content: "Queue thread", title: "Queue" });
+    const root = await human("POST", "/messages", { channelId, content: "Queue thread", title: "Queue" });
     const tid = root.threadId as string;
     expect((await call("take", { ref: tid, brief: false })).isError).toBe(false);
     const before = notices.length;
-    const live = await human("POST", `/api/threads/${tid}/messages`, { content: "@me read me once" });
+    const live = await human("POST", `/threads/${tid}/messages`, { content: "@me read me once" });
     // The push is held (test knob) after it reached this window; read_deliveries returns and acks it meanwhile.
     expect(await until(async () => (await q("SELECT state FROM deliveries WHERE message_id = $1 AND agent_id = $2", [live.id, seed.agentId]))[0]?.state === "sent", 5_000)).toBe(true);
     const r = await call("read_deliveries");
     expect(r.isError, r.text).toBe(false);
     expect(r.text).toContain(live.id);
     // A later reply in the same queue reaching notify proves the acked one passed its last check (FIFO).
-    const later = await human("POST", `/api/threads/${tid}/messages`, { content: "@me and this one" });
+    const later = await human("POST", `/threads/${tid}/messages`, { content: "@me and this one" });
     expect(await until(() => log.includes(`notify held ${later.id}`), 30_000), "the later reply never reached notify").toBe(true);
     expect(log, "shown after read_deliveries acked it").not.toContain(`notify held ${live.id}`);
     expect(notices.slice(before).filter((n) => n.id === live.id)).toEqual([]);
   }, 60_000);
 
   test("a brief built while one of its owed replies is being pushed shows it as already shown, acks nothing, and it arrives once", async () => {
-    const root = await human("POST", "/api/messages", { channelId, content: "Mid-push thread", title: "Mid-push" });
+    const root = await human("POST", "/messages", { channelId, content: "Mid-push thread", title: "Mid-push" });
     const tid = root.threadId as string;
     expect((await call("take", { ref: tid, brief: false })).isError).toBe(false);
     const before = notices.length;
-    const live = await human("POST", `/api/threads/${tid}/messages`, { content: "@me in flight" });
+    const live = await human("POST", `/threads/${tid}/messages`, { content: "@me in flight" });
     // Past its last check, inside the model's notify (held 2500 ms): the take's brief folds it.
     expect(await until(() => log.includes(`notify held ${live.id}`), 30_000), "never reached notify").toBe(true);
     const t = await call("take", { ref: tid });
@@ -339,9 +339,9 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("thread brief: take against the real A
       modSocket = JSON.parse((await call("ui_state", {})).text).modSocket;
     }
     expect(typeof modSocket, "ui_state never carried a modSocket").toBe("string");
-    const root = await human("POST", "/api/messages", { channelId, content: "Pane take thread", title: "Pane take" });
+    const root = await human("POST", "/messages", { channelId, content: "Pane take thread", title: "Pane take" });
     const tid = root.threadId as string;
-    const owed = await human("POST", `/api/threads/${tid}/messages`, { content: "@me please look at this" });
+    const owed = await human("POST", `/threads/${tid}/messages`, { content: "@me please look at this" });
     expect(await until(async () => (await q("SELECT state FROM deliveries WHERE message_id = $1 AND agent_id = $2", [owed.id, seed.agentId]))[0]?.state === "pending", 5_000)).toBe(true);
     const before = notices.length;
 
@@ -360,9 +360,9 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("thread brief: take against the real A
   }, 60_000);
 
   test("brief: false takes as before; read_thread marks what it returned", async () => {
-    const root = await human("POST", "/api/messages", { channelId, content: "Second thread", title: "Second" });
+    const root = await human("POST", "/messages", { channelId, content: "Second thread", title: "Second" });
     const tid = root.threadId as string;
-    const reply = await human("POST", `/api/threads/${tid}/messages`, { content: "a reply" });
+    const reply = await human("POST", `/threads/${tid}/messages`, { content: "a reply" });
     const t = await call("take", { ref: tid, brief: false });
     expect(t.isError, t.text).toBe(false);
     expect(t.text).toStartWith("This session now holds");
@@ -377,12 +377,12 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("thread brief: take against the real A
   // Query bar PR 5b: the stubs say what this plugin believes the server does; this is what it does.
   test("list_threads and the pane's channel tab against the server: the language, paging, channel-wide counts, similar titles, a refusal", async () => {
     const channel = "threads-list";
-    const cid = (await human("POST", "/api/channels", { name: channel, visibility: "public" })).id as string;
+    const cid = (await human("POST", "/channels", { name: channel, visibility: "public" })).id as string;
     const ids: string[] = [];
     for (const title of ["Picker double fetch", "Nightly deploy fails", "Colour of the band"]) {
-      ids.push((await human("POST", "/api/messages", { channelId: cid, content: `about: ${title}`, title })).threadId);
+      ids.push((await human("POST", "/messages", { channelId: cid, content: `about: ${title}`, title })).threadId);
     }
-    await human("POST", `/api/threads/${ids[2]}/resolve`, { reason: "done" });
+    await human("POST", `/threads/${ids[2]}/resolve`, { reason: "done" });
     const list = async (args: Record<string, unknown>) => {
       const r = await call("list_threads", { channel_id: channel, ...args });
       expect(r.isError, r.text).toBe(false);
@@ -425,9 +425,9 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("thread brief: take against the real A
   }, 60_000);
 
   test("a page read from the middle counts; the replies before it stay unread, for read_thread, the pane and the next brief", async () => {
-    const root = await human("POST", "/api/messages", { channelId, content: "Third thread", title: "Third" });
+    const root = await human("POST", "/messages", { channelId, content: "Third thread", title: "Third" });
     const tid = root.threadId as string;
-    const say = async (content: string) => Number((await human("POST", `/api/threads/${tid}/messages`, { content })).seq);
+    const say = async (content: string) => Number((await human("POST", `/threads/${tid}/messages`, { content })).seq);
     const [one, two, three] = [await say("one"), await say("two"), await say("three")];
 
     const middle = await call("read_thread", { thread_id: tid, since_seq: two });

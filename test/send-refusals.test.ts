@@ -125,7 +125,7 @@ describe("the wiring: every message send goes through sendMessage", () => {
 
   test("reply and create_item's send are built on sendMessage", () => {
     expect(src).toContain('await sendMessage((b) => apiFetch(sendPath, { method: "POST", body: JSON.stringify(b) }), body)');
-    expect(src).toContain('await sendMessage((b) => apiFetch("/api/messages", { method: "POST", body: JSON.stringify(b) }), body)');
+    expect(src).toContain('await sendMessage((b) => apiFetch("/messages", { method: "POST", body: JSON.stringify(b) }), body)');
   });
 
   test("no other call posts to a message route", () => {

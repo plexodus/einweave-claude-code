@@ -15,7 +15,10 @@
 import type { InstallationGoneReason, SuspendedReason } from "../core";
 export type AgentClientErrorCode = "not_enrolled" | "installation_gone"
 /** BD-18: refused for now, key kept (the workspace is archived) — no mint before `retryAfterS`; never terminal. */
- | "suspended" | "clock" | "session_revoked" | "session_limit" | "corrupt_state" | "update_required" | "rate_limited" | "too_old" | "refused" | "network" | "aborted"
+ | "suspended" | "clock" | "session_revoked" | "session_limit" | "corrupt_state" | "update_required" | "rate_limited" | "too_old"
+/** The SERVER is behind this SDK (`message` says in what). Not terminal: it is asked again after `retryAfterS`,
+ * so an update of the server brings the client back by itself. */
+ | "server_too_old" | "refused" | "network" | "aborted"
 /** The person declined binding this machine to the approved agent (device flow `confirm`). */
  | "declined"
 /** The store's installation was enrolled against a DIFFERENT server than this client's
@@ -30,7 +33,7 @@ export interface AgentClientErrorInit {
     cause?: unknown;
     /** `installation_gone` / `suspended` — the protocol's refusal token (`AUTH_REFUSALS`). */
     reason?: InstallationGoneReason | SuspendedReason;
-    /** `rate_limited` / `suspended` — seconds, already clamped positive (`token-errors.ts`'s `retryAfter`). */
+    /** `rate_limited` / `suspended` / `server_too_old` — seconds, already clamped positive (`token-errors.ts`'s `retryAfter`). */
     retryAfterS?: number;
     /** `too_old` only, when the server's description named one (`>= x.y.z`) — data, not a sentence. */
     minimum?: string;

@@ -153,7 +153,7 @@ async function until(pred: () => boolean | Promise<boolean>, ms: number, stepMs 
 
 /** The workspace owner (a person, cookie session) — the requester and the channel's owner. */
 async function human(method: string, path: string, body?: unknown): Promise<any> {
-  const r = await fetch(`${apiUrl}${path}`, {
+  const r = await fetch(`${apiUrl}/api/w/${seed.tenantId}${path}`, {
     method,
     headers: { Cookie: seed.cookie, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -180,7 +180,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-035 D8: reply-to against the real
     if (r.exitCode !== 0) throw new Error(`seed failed:\n${r.stderr.toString().slice(-3000)}`);
     seed = JSON.parse(r.stdout.toString().trim().split("\n").pop()!);
     await startApi();
-    channelId = (await human("POST", "/api/channels", { name: CHANNEL, visibility: "public" })).id;
+    channelId = (await human("POST", "/channels", { name: CHANNEL, visibility: "public" })).id;
     dir = mkdtempSync(join(tmpdir(), "replyto-real-"));
     p = await plugin(dir, { EINWEAVE_ENROLMENT_KEY: seed.keys[0]!, EINWEAVE_SESSION_KEY: "replyto-s1" });
     expect(await until(p.connected, 20_000), `never authenticated:\n${p.stderr()}`).toBe(true);
@@ -201,7 +201,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-035 D8: reply-to against the real
 
   /** A person's new thread in the channel: its root message. */
   async function humanRoot(content: string): Promise<{ id: string; threadId: string }> {
-    const r = await human("POST", "/api/messages", { channelId, content, title: content });
+    const r = await human("POST", "/messages", { channelId, content, title: content });
     return { id: r.id, threadId: r.threadId };
   }
   const sentId = (text: string): string => /sent \(id: ([0-9a-f-]{36})/.exec(text)?.[1] ?? "";
@@ -217,7 +217,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-035 D8: reply-to against the real
   test("reply_to alone answers in the TARGET's thread, even with a link; the server stores the reference", async () => {
     const q = await humanRoot("Which port does the API use?");
     // A message LINK, as a person would paste it (the server's own template).
-    const ws = await human("GET", "/api/me/workspace");
+    const ws = await human("GET", "/me/workspace");
     const link = String(ws.links.message).replace("{channelId}", channelId).replace("{threadId}", q.threadId).replace("{id}", q.id);
     const s = await p.call("reply", { channel_id: CHANNEL, text: "4000.", reply_to: link });
     expect(s.isError, s.text).toBe(false);
@@ -272,7 +272,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-035 D8: reply-to against the real
     expect(s.isError, s.text).toBe(false);
     const agentMsg = sentId(s.text);
     const before = p.notices.length;
-    const h = await human("POST", `/api/threads/${t.threadId}/messages`, { content: "Great, thanks", replyTo: agentMsg });
+    const h = await human("POST", `/threads/${t.threadId}/messages`, { content: "Great, thanks", replyTo: agentMsg });
     expect(await until(() => p.notices.slice(before).some((n) => n.meta.message_id === h.id), 15_000), `no inbound:\n${p.stderr().slice(-2000)}`).toBe(true);
     const n = p.notices.slice(before).find((x) => x.meta.message_id === h.id)!;
     expect(n.meta.reply_to).toBe(agentMsg);
@@ -284,13 +284,13 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-035 D8: reply-to against the real
   // rows carry links_to. The link is the server's own template (a person's Copy link).
   test("a linked message: the inbound says ↳ links to … above the words; read_thread rows carry links_to", async () => {
     const target = await humanRoot("The deploy runs at 18:00 on Fridays.");
-    const ws = await human("GET", "/api/me/workspace");
+    const ws = await human("GET", "/me/workspace");
     const link = String(ws.links.message).replace("{channelId}", channelId).replace("{threadId}", target.threadId).replace("{id}", target.id);
     const t = await humanRoot("Context thread for the agent");
     const s = await p.call("reply", { channel_id: CHANNEL, thread_id: t.threadId, text: "Holding this thread." });
     expect(s.isError, s.text).toBe(false);
     const before = p.notices.length;
-    const h = await human("POST", `/api/threads/${t.threadId}/messages`, { content: `See ${link} before you change it.`, replyTo: sentId(s.text) });
+    const h = await human("POST", `/threads/${t.threadId}/messages`, { content: `See ${link} before you change it.`, replyTo: sentId(s.text) });
     expect(await until(() => p.notices.slice(before).some((n) => n.meta.message_id === h.id), 15_000), `no inbound:\n${p.stderr().slice(-2000)}`).toBe(true);
     const n = p.notices.slice(before).find((x) => x.meta.message_id === h.id)!;
     const lines = n.content.split("\n");

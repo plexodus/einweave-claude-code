@@ -28,7 +28,7 @@ import { test, expect, describe, beforeAll, beforeEach, afterAll } from "bun:tes
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createAgentAuthRoutes } from "./agent-auth-routes";
+import { createAgentAuthRoutes, inside } from "./agent-auth-routes";
 import { mintAgentToken } from "./agent-auth-stub";
 
 const SERVER = join(import.meta.dir, "..", "server.ts");
@@ -66,18 +66,18 @@ function startStub(): Stub {
       const auth = await agentAuth.handle(req);
       if (auth) return auth;
       const url = new URL(req.url);
-      if (url.pathname === "/ws" || req.headers.get("upgrade") === "websocket") {
+      if (inside(url) === "/ws") {
         if (srv.upgrade(req)) return;
       }
-      paths.push(url.pathname);
+      paths.push(inside(url));
       // ⚠️ BEFORE the `/api/channels` arm — it is a PREFIX of this path, and the
       // bridge repo has already taken an outage from exactly that ordering bug.
-      if (url.pathname === "/api/me/channels") {
+      if (inside(url) === "/me/channels") {
         if (readStateError !== null) return new Response("no", { status: readStateError });
         // Without include=visible the server answers only the channels it is in: rows for the rest go missing.
         return Response.json({ channels: url.searchParams.get("include") === "visible" ? readState : [] });
       }
-      if (url.pathname === "/api/channels") return Response.json({ channels });
+      if (inside(url) === "/channels") return Response.json({ channels });
       return new Response("no", { status: 404 });
     },
     websocket: {
@@ -227,7 +227,7 @@ describe("list_channels reports read state, or says it does not know", () => {
   test("the read-state endpoint is actually called", async () => {
     await list();
     // The bug was not a wrong value — it was a request that never happened.
-    expect(stub.paths).toContain("/api/me/channels");
+    expect(stub.paths).toContain("/me/channels");
   });
 
   test("an unread channel reports hasUnread, and a read one reports false", async () => {

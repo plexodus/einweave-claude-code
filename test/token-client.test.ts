@@ -5,7 +5,7 @@
  */
 import { describe, test, expect, afterEach } from "bun:test";
 import { createPrivateKey, sign as nodeSign } from "node:crypto";
-import { startAuthStub, STUB_CLIENT_ID } from "./agent-auth-stub";
+import { startAuthStub, STUB_CLIENT_ID, WORKSPACE } from "./agent-auth-stub";
 import {
   TokenClient,
   OAuthError,
@@ -428,7 +428,7 @@ describe("the stub refuses what a wrong client would send", () => {
   test("resource: Bearer, a wrong htu, and a replayed proof are all 401", async () => {
     const { stub, meta, tc, signer, inst, state0, clock } = await setup();
     const g = await mintWith(tc, meta, signer, inst, state0, "a".repeat(43));
-    const url = `${stub.url}/api/channels`;
+    const url = `${stub.url}/api/w/${WORKSPACE}/channels`;
     // Bearer use of a DPoP-bound token ⇒ 401 even WITH a valid proof (E3).
     const bearer = await fetch(url, {
       headers: { Authorization: `Bearer ${g.access_token}`, DPoP: await dpopProof(signer, clock, { htm: "GET", htu: url, accessToken: g.access_token }) },
@@ -436,7 +436,7 @@ describe("the stub refuses what a wrong client would send", () => {
     expect(bearer.status).toBe(401);
     expect(bearer.headers.get("www-authenticate")).toContain("DPoP");
     const wrongHtu = await fetch(url, {
-      headers: { Authorization: `DPoP ${g.access_token}`, DPoP: await dpopProof(signer, clock, { htm: "GET", htu: `${stub.url}/api/agents`, accessToken: g.access_token }) },
+      headers: { Authorization: `DPoP ${g.access_token}`, DPoP: await dpopProof(signer, clock, { htm: "GET", htu: `${stub.url}/api/w/${WORKSPACE}/agents`, accessToken: g.access_token }) },
     });
     expect(wrongHtu.status).toBe(401);
     const proof = await dpopProof(signer, clock, { htm: "GET", htu: url, accessToken: g.access_token });

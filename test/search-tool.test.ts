@@ -11,7 +11,7 @@ import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createAgentAuthRoutes } from "./agent-auth-routes";
+import { createAgentAuthRoutes, inside } from "./agent-auth-routes";
 import { mintAgentToken } from "./agent-auth-stub";
 
 const SERVER = join(import.meta.dir, "..", "server.ts");
@@ -74,11 +74,11 @@ function startStub(): Stub {
       const auth = await agentAuth.handle(req);
       if (auth) return auth;
       const url = new URL(req.url);
-      if (url.pathname === "/ws" || req.headers.get("upgrade") === "websocket") {
+      if (inside(url) === "/ws") {
         if (srv.upgrade(req)) return;
       }
-      if (url.pathname === "/api/channels") return Response.json({ channels: [] });
-      if (url.pathname === "/api/search" && req.method === "GET") {
+      if (inside(url) === "/channels") return Response.json({ channels: [] });
+      if (inside(url) === "/search" && req.method === "GET") {
         calls.push(url);
         return next.status === 404 ? new Response("Not Found", { status: 404 }) : Response.json(next.body, { status: next.status });
       }

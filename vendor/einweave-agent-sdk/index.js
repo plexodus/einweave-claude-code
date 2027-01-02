@@ -33,8 +33,9 @@ import {
   generateSoftwareKey2,
   deadline2,
   apiOrigin2,
-  httpHtu2,
-  wsHtu2,
+  workspaceUrl2,
+  workspaceSocketUrl2,
+  htuOf2,
   dpopProof2,
   Clock2,
   joinStateSeq2,
@@ -44,7 +45,7 @@ import {
   supportsKeyCredentials2,
   TokenClient2,
   isKeyAlreadyEnrolled2
-} from "./index-mkqhz2zd.js";
+} from "./index-xaadfsd1.js";
 
 // src/runtime/runtime.ts
 function unref(handle) {
@@ -240,6 +241,8 @@ function stopKindFromClose(outcome) {
     return "conversation-replaced";
   if (outcome.stop === "protocol-unsupported")
     return "protocol-unsupported";
+  if (outcome.stop === "workspace-not-found")
+    return "workspace-not-found";
   return "revoked";
 }
 
@@ -531,9 +534,6 @@ class Session {
     }
     this.finish({ kind: "drain" });
   }
-  wsUrl() {
-    return `${this.client.apiUrl().replace(/^http/, "ws")}/ws?v=${PROTOCOL_VERSION2}`;
-  }
   emitStatus(s) {
     const dropped = this.statusChannel.push(s);
     if (dropped)
@@ -650,7 +650,7 @@ class Session {
       return;
     let sock;
     try {
-      sock = new this.rt.WebSocket(this.wsUrl());
+      sock = new this.rt.WebSocket(`${cred.url}?v=${PROTOCOL_VERSION2}`);
     } catch (err) {
       this.credentialFailure(null, err);
       return;
@@ -727,7 +727,7 @@ class Session {
         });
         return;
       }
-      if (cls === "too-old" || cls === "session-in-use" || cls === "gateway-taken-over" || cls === "kind-not-allowed" || cls === "conversation-replaced" || cls === "protocol-unsupported") {
+      if (cls === "too-old" || cls === "session-in-use" || cls === "gateway-taken-over" || cls === "kind-not-allowed" || cls === "conversation-replaced" || cls === "protocol-unsupported" || cls === "workspace-not-found") {
         const outcome = closeOutcome2(cls, code, reason, { myVersion: this.client.softwareVersion() });
         this.finish({ kind: stopKindFromClose(outcome), close: outcome });
         return;
@@ -799,7 +799,7 @@ class Session {
       return;
     }
     const code = isAgentClientError(err) ? err.code : undefined;
-    if (code === "rate_limited" || code === "suspended" || code === "not_enrolled") {
+    if (code === "rate_limited" || code === "suspended" || code === "server_too_old" || code === "not_enrolled") {
       this.lastClose = { cls: "credential" };
       const minDelayMs = code !== "not_enrolled" && isAgentClientError(err) && typeof err.retryAfterS === "number" ? Math.max(0, err.retryAfterS) * 1000 : 0;
       this.scheduleReconnect(false, minDelayMs, err);
@@ -1290,7 +1290,7 @@ function withDetails(base, details) {
 }
 
 // src/runtime/sdk-version.generated.ts
-var SDK_VERSION = "0.65.1";
+var SDK_VERSION = "0.66.0";
 
 // src/runtime/api.ts
 var HTTP_TIMEOUT_MS = 20000;
@@ -1336,7 +1336,7 @@ async function request(rt, client, method, path, opts, retried = false, resent =
   let res;
   let text;
   try {
-    res = await rt.fetch(`${client.apiUrl()}${path}`, {
+    res = await rt.fetch(auth.url, {
       method,
       signal: opts.signal ?? dl.signal,
       headers: {
@@ -1402,45 +1402,45 @@ function createApi(rt, client) {
       return { readError };
     }
   };
-  const readThreadPage = (threadId, p = {}) => req("GET", `/api/threads/${encodeURIComponent(threadId)}/messages${qs(p)}`);
+  const readThreadPage = (threadId, p = {}) => req("GET", `/threads/${encodeURIComponent(threadId)}/messages${qs(p)}`);
   const markThreadReturned = (threadId, sinceSeq, page) => {
     const last = page.replies[page.replies.length - 1]?.seq ?? (!sinceSeq ? page.parent?.seq : undefined);
     if (last === undefined)
       return Promise.resolve({});
-    return markRun(`/api/threads/${encodeURIComponent(threadId)}/read`, { runs: [[sinceSeq ?? 0, last]] });
+    return markRun(`/threads/${encodeURIComponent(threadId)}/read`, { runs: [[sinceSeq ?? 0, last]] });
   };
   return {
     channels: {
-      list: (p = {}) => req("GET", `/api/channels${p.includeArchived ? "?includeArchived=true" : ""}`),
-      join: (channelId) => req("POST", `/api/channels/${encodeURIComponent(channelId)}/join`, { body: {} }),
-      leave: (channelId) => req("POST", `/api/channels/${encodeURIComponent(channelId)}/leave`, { body: {} }),
-      audience: (channelId) => req("GET", `/api/channels/${encodeURIComponent(channelId)}/audience`),
-      markRead: (channelId, body) => req("POST", `/api/channels/${encodeURIComponent(channelId)}/read`, { body: body ?? {} })
+      list: (p = {}) => req("GET", `/channels${p.includeArchived ? "?includeArchived=true" : ""}`),
+      join: (channelId) => req("POST", `/channels/${encodeURIComponent(channelId)}/join`, { body: {} }),
+      leave: (channelId) => req("POST", `/channels/${encodeURIComponent(channelId)}/leave`, { body: {} }),
+      audience: (channelId) => req("GET", `/channels/${encodeURIComponent(channelId)}/audience`),
+      markRead: (channelId, body) => req("POST", `/channels/${encodeURIComponent(channelId)}/read`, { body: body ?? {} })
     },
     messages: {
-      list: (p) => req("GET", `/api/messages${qs(p)}`),
+      list: (p) => req("GET", `/messages${qs(p)}`),
       read: async (p) => {
         const limit = Math.min(Math.max(Math.trunc(p.limit || 50), 1), 200);
-        const page = await req("GET", `/api/messages${qs({ channel: p.channel, limit, since: p.since, sinceSeq: p.sinceSeq, include: p.include })}`);
+        const page = await req("GET", `/messages${qs({ channel: p.channel, limit, since: p.since, sinceSeq: p.sinceSeq, include: p.include })}`);
         const contiguous = p.sinceSeq !== undefined || p.since === undefined && page.messages.length < limit;
         const seqs = page.messages.map((m) => m.seq).filter((n) => typeof n === "number");
         const channelId = page.messages[0]?.channelId;
         if (p.markRead === false || !contiguous || seqs.length === 0 || !channelId)
           return page;
-        return { ...page, ...await markRun(`/api/channels/${encodeURIComponent(channelId)}/read`, { fromSeq: p.sinceSeq ?? 0, lastReadSeq: Math.max(...seqs) }) };
+        return { ...page, ...await markRun(`/channels/${encodeURIComponent(channelId)}/read`, { fromSeq: p.sinceSeq ?? 0, lastReadSeq: Math.max(...seqs) }) };
       },
-      create: (channelId, body) => req("POST", "/api/messages", { body: withClientMsgId({ channelId, ...body }) }),
-      location: (id) => req("GET", `/api/messages/${encodeURIComponent(id)}/location`),
-      repliesElsewhere: (id, p = {}) => req("GET", `/api/messages/${encodeURIComponent(id)}/replies-elsewhere${qs(p)}`),
-      refs: (ids) => req("GET", `/api/messages/refs?ids=${ids.map(encodeURIComponent).join(",")}`),
-      receipts: (ids) => req("GET", `/api/messages/receipts?ids=${ids.map(encodeURIComponent).join(",")}`)
+      create: (channelId, body) => req("POST", "/messages", { body: withClientMsgId({ channelId, ...body }) }),
+      location: (id) => req("GET", `/messages/${encodeURIComponent(id)}/location`),
+      repliesElsewhere: (id, p = {}) => req("GET", `/messages/${encodeURIComponent(id)}/replies-elsewhere${qs(p)}`),
+      refs: (ids) => req("GET", `/messages/refs?ids=${ids.map(encodeURIComponent).join(",")}`),
+      receipts: (ids) => req("GET", `/messages/receipts?ids=${ids.map(encodeURIComponent).join(",")}`)
     },
     threads: {
-      list: (p) => req("GET", `/api/threads${qs({ channel: p.channel, q: p.q, cursor: p.cursor, limit: p.limit })}`),
-      similar: (p) => req("GET", `/api/threads${qs({ channel: p.channel, similar: p.title })}`),
-      keys: (p) => req("GET", `/api/threads/keys${qs({ workspace: p.workspace, keys: p.keys.join(",") })}`),
+      list: (p) => req("GET", `/threads${qs({ channel: p.channel, q: p.q, cursor: p.cursor, limit: p.limit })}`),
+      similar: (p) => req("GET", `/threads${qs({ channel: p.channel, similar: p.title })}`),
+      keys: (p) => req("GET", `/threads/keys${qs({ workspace: p.workspace, keys: p.keys.join(",") })}`),
       resolveRef: async (input, workspace) => {
-        const ws = workspace ?? await req("GET", "/api/me/workspace");
+        const ws = workspace ?? await req("GET", "/me/workspace");
         const ref = parseThreadRef2(input, ws.links);
         if (ref.kind === "id")
           return { ok: true, threadId: ref.threadId, via: "id" };
@@ -1452,13 +1452,13 @@ function createApi(rt, client) {
           return { ok: false, reason: "invalid" };
         if (!ws.workspaceId)
           return { ok: false, reason: "not_found" };
-        const found = (await req("GET", `/api/threads/keys${qs({ workspace: ws.workspaceId, keys: ref.key })}`)).items[ref.key];
+        const found = (await req("GET", `/threads/keys${qs({ workspace: ws.workspaceId, keys: ref.key })}`)).items[ref.key];
         return found ? { ok: true, threadId: found.threadId, via: "key", key: found.key, channelId: found.channelId } : { ok: false, reason: "not_found" };
       },
-      takeable: (p = {}) => req("GET", `/api/threads${qs({ takeable: 1, channel: p.channel, limit: p.limit, cursor: p.cursor, include: p.include })}`),
-      held: (p = {}) => req("GET", `/api/threads${qs({ held: 1, channel: p.channel, limit: p.limit, cursor: p.cursor })}`),
-      hold: (threadId, body) => req("POST", `/api/threads/${encodeURIComponent(threadId)}/hold`, { body }),
-      messages: (threadId, p = {}) => req("GET", `/api/threads/${encodeURIComponent(threadId)}/messages${qs(p)}`),
+      takeable: (p = {}) => req("GET", `/threads${qs({ takeable: 1, channel: p.channel, limit: p.limit, cursor: p.cursor, include: p.include })}`),
+      held: (p = {}) => req("GET", `/threads${qs({ held: 1, channel: p.channel, limit: p.limit, cursor: p.cursor })}`),
+      hold: (threadId, body) => req("POST", `/threads/${encodeURIComponent(threadId)}/hold`, { body }),
+      messages: (threadId, p = {}) => req("GET", `/threads/${encodeURIComponent(threadId)}/messages${qs(p)}`),
       readPage: readThreadPage,
       markReturned: markThreadReturned,
       read: async (threadId, p = {}) => {
@@ -1468,47 +1468,47 @@ function createApi(rt, client) {
           return page;
         return { ...page, ...await markThreadReturned(threadId, p.sinceSeq, page) };
       },
-      brief: (threadId, p = {}) => req("GET", `/api/threads/${encodeURIComponent(threadId)}/brief${qs(p)}`),
-      events: (threadId) => req("GET", `/api/threads/${encodeURIComponent(threadId)}/events`),
-      reply: (threadId, body) => req("POST", `/api/threads/${encodeURIComponent(threadId)}/messages`, { body: withClientMsgId(body) }),
-      markRead: (threadId, body) => req("POST", `/api/threads/${encodeURIComponent(threadId)}/read`, { body: body ?? {} }),
-      markAnswer: (threadId, messageId) => req("PUT", `/api/threads/${encodeURIComponent(threadId)}/answer`, { body: { messageId } }),
-      unmarkAnswer: (threadId) => req("DELETE", `/api/threads/${encodeURIComponent(threadId)}/answer`),
-      create: (channelId, body) => req("POST", "/api/messages", { body: withClientMsgId({ channelId, ...body }) }),
-      work: (threadId, body) => req("PUT", `/api/threads/${encodeURIComponent(threadId)}/work`, { body }),
-      resolve: (threadId, body) => req("POST", `/api/threads/${encodeURIComponent(threadId)}/resolve`, { body }),
-      reopen: (threadId, body = {}) => req("POST", `/api/threads/${encodeURIComponent(threadId)}/reopen`, { body }),
-      triage: (threadId, body) => req("POST", `/api/threads/${encodeURIComponent(threadId)}/triage`, { body }),
-      activity: (threadId, body) => req("POST", `/api/threads/${encodeURIComponent(threadId)}/activity`, { body }),
+      brief: (threadId, p = {}) => req("GET", `/threads/${encodeURIComponent(threadId)}/brief${qs(p)}`),
+      events: (threadId) => req("GET", `/threads/${encodeURIComponent(threadId)}/events`),
+      reply: (threadId, body) => req("POST", `/threads/${encodeURIComponent(threadId)}/messages`, { body: withClientMsgId(body) }),
+      markRead: (threadId, body) => req("POST", `/threads/${encodeURIComponent(threadId)}/read`, { body: body ?? {} }),
+      markAnswer: (threadId, messageId) => req("PUT", `/threads/${encodeURIComponent(threadId)}/answer`, { body: { messageId } }),
+      unmarkAnswer: (threadId) => req("DELETE", `/threads/${encodeURIComponent(threadId)}/answer`),
+      create: (channelId, body) => req("POST", "/messages", { body: withClientMsgId({ channelId, ...body }) }),
+      work: (threadId, body) => req("PUT", `/threads/${encodeURIComponent(threadId)}/work`, { body }),
+      resolve: (threadId, body) => req("POST", `/threads/${encodeURIComponent(threadId)}/resolve`, { body }),
+      reopen: (threadId, body = {}) => req("POST", `/threads/${encodeURIComponent(threadId)}/reopen`, { body }),
+      triage: (threadId, body) => req("POST", `/threads/${encodeURIComponent(threadId)}/triage`, { body }),
+      activity: (threadId, body) => req("POST", `/threads/${encodeURIComponent(threadId)}/activity`, { body }),
       links: {
-        add: (threadId, body) => req("POST", `/api/threads/${encodeURIComponent(threadId)}/links`, { body }),
-        remove: (threadId, linkId) => req("DELETE", `/api/threads/${encodeURIComponent(threadId)}/links/${encodeURIComponent(linkId)}`)
+        add: (threadId, body) => req("POST", `/threads/${encodeURIComponent(threadId)}/links`, { body }),
+        remove: (threadId, linkId) => req("DELETE", `/threads/${encodeURIComponent(threadId)}/links/${encodeURIComponent(linkId)}`)
       },
-      children: (threadId) => req("GET", `/api/threads/${encodeURIComponent(threadId)}/children`)
+      children: (threadId) => req("GET", `/threads/${encodeURIComponent(threadId)}/children`)
     },
     work: {
-      list: (p = {}) => req("GET", `/api/threads${qs({ scope: "work", channel: p.channel, space: p.space, q: p.q, sort: p.sort, limit: p.limit, cursor: p.cursor })}`),
-      schema: (p = {}) => req("GET", `/api/work-schema${qs({ channel: p.channel })}`)
+      list: (p = {}) => req("GET", `/threads${qs({ scope: "work", channel: p.channel, space: p.space, q: p.q, sort: p.sort, limit: p.limit, cursor: p.cursor })}`),
+      schema: (p = {}) => req("GET", `/work-schema${qs({ channel: p.channel })}`)
     },
     agents: {
-      list: () => req("GET", "/api/agents"),
-      contexts: (agentId) => req("GET", `/api/agents/${encodeURIComponent(agentId)}/contexts`),
-      sessions: (agentId) => req("GET", `/api/agents/${encodeURIComponent(agentId)}/sessions`),
-      setManualName: (agentId, contextId, name) => req("PUT", `/api/agents/${encodeURIComponent(agentId)}/contexts/${encodeURIComponent(contextId)}/name`, { body: { name } })
+      list: () => req("GET", "/agents"),
+      contexts: (agentId) => req("GET", `/agents/${encodeURIComponent(agentId)}/contexts`),
+      sessions: (agentId) => req("GET", `/agents/${encodeURIComponent(agentId)}/sessions`),
+      setManualName: (agentId, contextId, name) => req("PUT", `/agents/${encodeURIComponent(agentId)}/contexts/${encodeURIComponent(contextId)}/name`, { body: { name } })
     },
     me: {
-      workspace: () => req("GET", "/api/me/workspace"),
-      channels: (p = {}) => req("GET", `/api/me/channels${qs({ include: p.include })}`)
+      workspace: () => req("GET", "/me/workspace"),
+      channels: (p = {}) => req("GET", `/me/channels${qs({ include: p.include })}`)
     },
     search: {
-      query: (p) => req("GET", `/api/search${qs({ q: p.q, type: p.type, sort: p.sort, cursor: p.cursor, limit: p.limit })}`),
-      jump: (q) => req("GET", `/api/search/jump${qs({ q })}`)
+      query: (p) => req("GET", `/search${qs({ q: p.q, type: p.type, sort: p.sort, cursor: p.cursor, limit: p.limit })}`),
+      jump: (q) => req("GET", `/search/jump${qs({ q })}`)
     },
     presence: {
-      list: () => req("GET", "/api/presence")
+      list: () => req("GET", "/presence")
     },
     sessions: {
-      setScope: (scope) => req("PUT", "/api/sessions/me/scope", { body: scope })
+      setScope: (scope) => req("PUT", "/sessions/me/scope", { body: scope })
     },
     deliveries: {
       list: (opts = {}) => {
@@ -1518,7 +1518,7 @@ function createApi(rt, client) {
         if (opts.after !== undefined)
           qs.set("after", opts.after);
         const q = qs.toString();
-        return req("GET", q ? `/api/deliveries?${q}` : "/api/deliveries");
+        return req("GET", q ? `/deliveries?${q}` : "/deliveries");
       }
     }
   };
@@ -1583,6 +1583,8 @@ async function pollDeviceCode(rt, poll, auth, opts = {}) {
 var EXPIRY_SLACK_MS = 60000;
 var STOP_CODES = new Set(["refused", "session_limit", "too_old", "server_mismatch", "corrupt_state", "update_required", "clock"]);
 var UNUSABLE_FILE = new Set(["EACCES", "EPERM", "EISDIR"]);
+var SERVER_TOO_OLD_RETRY_S = 60;
+var NO_KEY_CREDENTIALS = "it does not support key credentials (RFC-016)";
 function tooOldMinimum(e) {
   return isOAuthError2(e) ? e.description?.match(/>=\s*(\d+\.\d+\.\d+)/)?.[1] : undefined;
 }
@@ -1627,6 +1629,7 @@ class AgentClient {
   reconnectNext = false;
   mintNotBefore = 0;
   suspended = null;
+  behind = null;
   resourceNonce;
   stopped = null;
   rotateOnNextMint = false;
@@ -1683,8 +1686,9 @@ class AgentClient {
   }
   async httpAuth(method, path) {
     const a = await this.current();
-    const proof = await dpopProof2(a.signer, this.clock, { htm: method, htu: httpHtu2(this.opts.apiUrl, path), accessToken: a.token, nonce: this.resourceNonce });
-    return { token: a.token, headers: { Authorization: `DPoP ${a.token}`, DPoP: proof } };
+    const url = workspaceUrl2(this.opts.apiUrl, a.workspaceId, path);
+    const proof = await dpopProof2(a.signer, this.clock, { htm: method, htu: htuOf2(url), accessToken: a.token, nonce: this.resourceNonce });
+    return { url, token: a.token, headers: { Authorization: `DPoP ${a.token}`, DPoP: proof } };
   }
   noteResourceNonce(nonce) {
     if (nonce)
@@ -1695,10 +1699,10 @@ class AgentClient {
   }
   async wsAuth() {
     const a = await this.current();
-    return { token: a.token, dpop: await this.wsProof(a) };
+    return { url: workspaceSocketUrl2(this.opts.apiUrl, a.workspaceId), token: a.token, dpop: await this.wsProof(a) };
   }
   wsProof(a) {
-    return dpopProof2(a.signer, this.clock, { htm: "GET", htu: wsHtu2(this.opts.apiUrl), accessToken: a.token });
+    return dpopProof2(a.signer, this.clock, { htm: "GET", htu: htuOf2(workspaceSocketUrl2(this.opts.apiUrl, a.workspaceId)), accessToken: a.token });
   }
   invalidateAccess(tokenUsed) {
     if (tokenUsed !== undefined && this.access?.token !== tokenUsed)
@@ -1717,6 +1721,7 @@ class AgentClient {
   requestSessionReconnect() {
     this.stopped = null;
     this.suspended = null;
+    this.behind = null;
     if (this.sessionBlocked)
       this.reconnectNext = true;
   }
@@ -1768,6 +1773,11 @@ class AgentClient {
       if (leftS > 0)
         throw new AgentClientError({ code: "suspended", reason: this.suspended.reason, retryAfterS: leftS, message: `${this.suspended.reason} — retry in ${leftS}s` });
     }
+    if (this.behind) {
+      const leftS = Math.ceil((this.behind.until - this.rt.clock.now()) / 1000);
+      if (leftS > 0)
+        throw new AgentClientError({ code: "server_too_old", retryAfterS: leftS, message: this.behind.message });
+    }
     return this.opts.store.withLock((signal) => this.mintInside(signal), this.lockOpts());
   }
   async mintInside(signal) {
@@ -1776,9 +1786,8 @@ class AgentClient {
       throw new AgentClientError({ code: "not_enrolled", message: "no installation on this store — enrol first" });
     this.assertInstalledHere(record);
     const meta = await this.tokens.discover(record.installation.apiUrl, signal);
-    if (!supportsKeyCredentials2(meta)) {
-      throw new AgentClientError({ code: "refused", message: "this einweave server does not support key credentials (RFC-016)" });
-    }
+    if (!supportsKeyCredentials2(meta))
+      throw this.serverTooOld(NO_KEY_CREDENTIALS);
     const signer = this.opts.signer ?? await softwareSigner2(record.privateJwk);
     if (signer.jkt !== record.installation.jkt) {
       throw new AgentClientError({ code: "refused", message: "the store's key does not match its installation" });
@@ -1812,7 +1821,15 @@ class AgentClient {
     await this.opts.store.clearAttempt();
     this.sessionBlocked = false;
     this.reconnectNext = false;
-    return this.toAccess(g, record.installation, signer);
+    this.behind = null;
+    if (typeof g.workspace_id !== "string" || !g.workspace_id)
+      throw this.serverTooOld("its token names no workspace");
+    return this.toAccess(g, g.workspace_id, record.installation, signer);
+  }
+  serverTooOld(what) {
+    const message = `this einweave server is too old for this client: ${what}. Update the server`;
+    this.behind = { message, until: this.rt.clock.now() + SERVER_TOO_OLD_RETRY_S * 1000 };
+    return new AgentClientError({ code: "server_too_old", retryAfterS: SERVER_TOO_OLD_RETRY_S, message });
   }
   assertInstalledHere(record) {
     let installedOrigin;
@@ -1882,12 +1899,12 @@ class AgentClient {
       return new AgentClientError({ code: "network", message: `${e.error} (${e.status})`, cause: e });
     return new AgentClientError({ code: "network", message: e instanceof Error ? e.message : String(e), cause: e });
   }
-  toAccess(g, inst, signer) {
+  toAccess(g, workspaceId, inst, signer) {
     const now = this.rt.clock.now();
     const lifeMs = Math.max(1, g.expires_in) * 1000;
     const marginMs = Math.min(600000, lifeMs / 6);
     const jitterMs = this.rt.random() * Math.min(120000, marginMs / 2);
-    return { token: g.access_token, expiresAt: now + lifeMs, refreshAt: now + lifeMs - marginMs - jitterMs, sessionId: g.session_id, installationId: inst.installationId, signer };
+    return { token: g.access_token, expiresAt: now + lifeMs, refreshAt: now + lifeMs - marginMs - jitterMs, sessionId: g.session_id, installationId: inst.installationId, workspaceId, signer };
   }
   armTicker() {
     if (this.ticker || this.dropped)
@@ -2021,9 +2038,8 @@ class AgentClient {
     const meta = await this.tokens.discover(this.opts.apiUrl, signal).catch((e) => {
       throw this.toClientError(e);
     });
-    if (!supportsKeyCredentials2(meta)) {
-      throw new AgentClientError({ code: "refused", message: "this einweave server does not support key credentials (RFC-016)" });
-    }
+    if (!supportsKeyCredentials2(meta))
+      throw this.serverTooOld(NO_KEY_CREDENTIALS);
     return meta;
   }
   async writeEnrolment(meta, name, g, key, opts = {}) {
@@ -2090,6 +2106,7 @@ class AgentClient {
     this.access = null;
     this.stopped = null;
     this.suspended = null;
+    this.behind = null;
     this.sessionBlocked = false;
     this.reconnectNext = false;
     this.mintNotBefore = 0;

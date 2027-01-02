@@ -208,14 +208,14 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("inbound routing", () => {
 
       // `other` signs in the real way (RFC-016): a fresh key, the enrolment-key grant with a
       // DPoP proof, then a client_credentials mint — through `@bridge/agent-sdk`'s core.
-      const { TokenClient, Clock, generateSoftwareKey, dpopProof, httpHtu } = await import("../vendor/einweave-agent-sdk/core/index.js");
+      const { TokenClient, Clock, generateSoftwareKey, dpopProof, htuOf, workspaceUrl } = await import("../vendor/einweave-agent-sdk/core/index.js");
       const { randomB64url } = await import("./key-fixtures");
       const clockOther = new Clock();
       const tc = new TokenClient({ clock: clockOther, clientId: "einweave-claude-code" });
       const meta = await tc.discover(URL_);
       const { signer: signerOther } = await generateSoftwareKey();
       const enrolled = await tc.enrolWithKey(meta, signerOther, { enrolmentKey: KEY_OTHER, installationName: "inbound-routing test" });
-      const TOK_OTHER = (
+      const grantOther = (
         await tc.mint(meta, signerOther, {
           installationId: enrolled.installation_id,
           joinState: enrolled.join_state,
@@ -223,7 +223,9 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("inbound routing", () => {
           sessionKey: "other-session",
           reconnect: false,
         })
-      ).access_token;
+      );
+      const TOK_OTHER = grantOther.access_token;
+      const MESSAGES = workspaceUrl(URL_, grantOther.workspace_id!, "/messages");
       expect(TOK_OTHER, "other agent could not sign in").toMatch(/^ew_at_/);
 
       const plugin = Bun.spawn(["bun", join(import.meta.dir, "..", "server.ts")], {
@@ -273,11 +275,11 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("inbound routing", () => {
       expect(ctx, "plugin never registered a context").toBeTruthy();
 
       const post = async (channelId: string, content: string, contextId?: string) =>
-        fetch(`${URL_}/api/messages`, {
+        fetch(MESSAGES, {
           method: "POST",
           headers: {
             Authorization: `DPoP ${TOK_OTHER}`,
-            DPoP: await dpopProof(signerOther, clockOther, { htm: "POST", htu: httpHtu(URL_, "/api/messages"), accessToken: TOK_OTHER }),
+            DPoP: await dpopProof(signerOther, clockOther, { htm: "POST", htu: htuOf(MESSAGES), accessToken: TOK_OTHER }),
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ channelId, content, ...(contextId ? { contextId } : {}) }),

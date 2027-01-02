@@ -30,7 +30,7 @@ import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createAgentAuthRoutes } from "./agent-auth-routes";
+import { createAgentAuthRoutes, inside } from "./agent-auth-routes";
 import { mintAgentToken } from "./agent-auth-stub";
 
 const SERVER = join(import.meta.dir, "..", "server.ts");
@@ -97,10 +97,10 @@ function startStub(): Stub {
       const auth = await agentAuth.handle(req);
       if (auth) return auth;
       const url = new URL(req.url);
-      if (url.pathname === "/ws" || req.headers.get("upgrade") === "websocket") {
+      if (inside(url) === "/ws") {
         if (srv.upgrade(req)) return;
       }
-      const mark = url.pathname.match(/^\/api\/channels\/([^/]+)\/read$/);
+      const mark = inside(url).match(/^\/channels\/([^/]+)\/read$/);
       if (mark && req.method === "POST") {
         return req.json().catch(() => null).then((body: any) => {
           marks.push({ channelId: decodeURIComponent(mark[1]!), body });
@@ -114,7 +114,7 @@ function startStub(): Stub {
           return Response.json({ ok: true, advanced: true, channelId: mark[1], lastReadSeq: cursor });
         });
       }
-      if (url.pathname === "/api/messages") {
+      if (inside(url) === "/messages") {
         queries.push(url.search);
         if (failWith) return new Response(failWith.body, { status: failWith.status });
         if (raw !== null) return Response.json({ messages: raw, agent: "jorgen-mac" });
@@ -129,7 +129,7 @@ function startStub(): Stub {
         return Response.json({ messages, agent: "jorgen-mac" });
       }
       // Receipts are decorative here; the handler already tolerates failure.
-      if (url.pathname === "/api/messages/receipts") return Response.json({ receipts: {} });
+      if (inside(url) === "/messages/receipts") return Response.json({ receipts: {} });
       return new Response("no", { status: 404 });
     },
     websocket: {

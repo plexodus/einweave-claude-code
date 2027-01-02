@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { createAgentAuthRoutes } from "./agent-auth-routes";
+import { createAgentAuthRoutes, inside } from "./agent-auth-routes";
 import { mintAgentToken } from "./agent-auth-stub";
 
 const SERVER = new URL("../server.ts", import.meta.url).pathname;
@@ -37,8 +37,8 @@ function startStub(firstClose: Close | null, opts: { channels429?: boolean; clos
       const auth = await agentAuth.handle(req);
       if (auth) return auth;
       if (srv.upgrade(req)) return;
-      const path = new URL(req.url).pathname;
-      if (path === "/api/channels" && opts.channels429) {
+      const path = inside(new URL(req.url));
+      if (path === "/channels" && opts.channels429) {
         return new Response(JSON.stringify({ error: "rate_limited" }), {
           status: 429,
           headers: { "Content-Type": "application/json", "Retry-After": "7" },
@@ -136,6 +136,18 @@ describe("close codes", () => {
     const stub = startStub({ code: 4006, reason: "Authentication timeout" });
     await withPlugin(stub, async () => {
       expect(await until(() => stub.auths() >= 2, 5_000)).toBe(true);
+    });
+  }, 30_000);
+
+  test("4011 (the workspace it was given is not accepted): the model is told, once, and nothing reconnects", async () => {
+    const stub = startStub({ code: 4011, reason: "workspace not found" });
+    await withPlugin(stub, async (client, notices) => {
+      const told = () => notices().filter((n) => n.includes("an error in einweave")).length;
+      expect(await until(() => told() === 1, 15_000)).toBe(true);
+      await Bun.sleep(1_500); // a negative: a transient close would have reconnected
+      expect(told()).toBe(1);
+      expect(stub.auths()).toBe(1);
+      expect((await status(client)).websocket).toContain("4011");
     });
   }, 30_000);
 

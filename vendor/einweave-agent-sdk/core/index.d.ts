@@ -34,7 +34,7 @@ export * from "./reply-rule";
 export { type Signer, type KeyStorage, softwareSigner, generateSoftwareKey } from "./signer";
 export { type Deadline, deadline } from "./deadline";
 export { type EcPublicJwk, type EcPrivateJwk, isP256PublicJwk, isP256PrivateJwk, jwkThumbprint } from "./jwk";
-export { type ProofInput, dpopProof, wsHtu, httpHtu, apiOrigin, normalizeHtu } from "./dpop";
+export { type ProofInput, dpopProof, htuOf, workspaceUrl, workspaceSocketUrl, apiOrigin, normalizeHtu } from "./dpop";
 export { clientAssertion, CLIENT_ASSERTION_TYPE, ASSERTION_TTL_S, supersedeAssertion, SUPERSEDE_ASSERTION_TYP } from "./assertion";
 export { Clock, MAX_CLOCK_OFFSET_MS } from "./clock";
 export { isJoinState, joinStateSeq } from "./join-state";

@@ -163,7 +163,7 @@ async function until(pred: () => boolean | Promise<boolean>, ms: number, stepMs 
 
 /** The workspace owner (a person, cookie session) — the requester and the channel's owner. */
 async function human(method: string, path: string, body?: unknown): Promise<any> {
-  const r = await fetch(`${apiUrl}${path}`, {
+  const r = await fetch(`${apiUrl}/api/w/${seed.tenantId}${path}`, {
     method,
     headers: { Cookie: seed.cookie, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -176,7 +176,7 @@ async function human(method: string, path: string, body?: unknown): Promise<any>
 
 /** A person's task in the work channel; `assignee` the agent's id, or none. */
 async function humanTask(title: string, assignee?: string): Promise<string> {
-  const r = await human("POST", "/api/messages", {
+  const r = await human("POST", "/messages", {
     channelId,
     content: title,
     title,
@@ -203,7 +203,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-029 work items against the real A
     if (r.exitCode !== 0) throw new Error(`seed failed:\n${r.stderr.toString().slice(-3000)}`);
     seed = JSON.parse(r.stdout.toString().trim().split("\n").pop()!);
     await startApi();
-    channelId = (await human("POST", "/api/channels", { name: CHANNEL, visibility: "public" })).id;
+    channelId = (await human("POST", "/channels", { name: CHANNEL, visibility: "public" })).id;
     dir = mkdtempSync(join(tmpdir(), "work-real-"));
     p = await plugin(dir, { EINWEAVE_ENROLMENT_KEY: seed.keys[0]!, EINWEAVE_SESSION_KEY: "work-s1" });
     expect(await until(p.connected, 20_000), `never authenticated:\n${p.stderr()}`).toBe(true);
@@ -337,7 +337,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-029 work items against the real A
 
       // An item of the agent's with a person's reply: unread until read_thread reads it.
       const tid = await humanTask("Review the read rule", seed.agentId);
-      await human("POST", `/api/threads/${tid}/messages`, { content: "any news?" });
+      await human("POST", `/threads/${tid}/messages`, { content: "any news?" });
       const row = async () => JSON.parse((await p.call("list_items", { assignee: "me" })).text).items.find((i: any) => i.thread_id === tid);
       expect((await row())?.unread ?? 0).toBeGreaterThanOrEqual(1);
 
@@ -410,7 +410,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-029 work items against the real A
     expect(replies.map((r: any) => r.content)).toContain("on it");
     expect((await p.call("list_items", { assignee: "me" })).text).toContain(`"key": "${key}"`);
 
-    await human("PUT", "/api/workspaces/current", { itemPrefix: "KT" });
+    await human("PUT", "/settings", { itemPrefix: "KT" });
     const renamed = JSON.parse((await p.call("read_thread", { thread_id: made.key, mark_read: false })).text);
     expect(renamed.thread).toMatchObject({ id: made.thread_id, key: `KT-${n}` });
     const byNew = JSON.parse((await p.call("read_thread", { thread_id: `KT-${n}`, mark_read: false })).text);
@@ -423,14 +423,14 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-029 work items against the real A
 
   test("a thread_event reaches the model live, and on resume, ONCE each", async () => {
     // PR K: an event line names the item by its key (read as the person, so nothing is marked read).
-    const keyOf = async (tid: string): Promise<string> => (await human("GET", `/api/threads/${tid}/messages?limit=1`)).thread.key;
+    const keyOf = async (tid: string): Promise<string> => (await human("GET", `/threads/${tid}/messages?limit=1`)).thread.key;
     const isEvent = (n: string, key: string, what: string) => n.startsWith(`Work item ${key} "`) && n.split("\n")[0]!.includes(`": ${what}`);
     const count = (pl: Plugin, key: string) => pl.notices.filter((n) => isEvent(n, key, "assigned")).length;
 
     // Scope none (the default, #40): an assignment is NOT pushed to this window -- the server says
     // `for_you` (bridge #323) and the plugin keeps it for the next prompt (delivery-ctl.test.ts: the line).
     const t0 = await humanTask("Renew the staging cert");
-    await human("PUT", `/api/threads/${t0}/work`, { assignee: seed.agentId });
+    await human("PUT", `/threads/${t0}/work`, { assignee: seed.agentId });
     const forYou = /for you \(not pushed here\): thread_event \S+ \(assigned\)/;
     expect(await until(() => forYou.test(p.stderr()), 15_000), `no for_you:\n${p.stderr()}`).toBe(true);
     expect(count(p, await keyOf(t0)), "scope none: the entry itself is not pushed").toBe(0);
@@ -439,7 +439,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-029 work items against the real A
     expect((await p.call("scope", { channels: CHANNEL })).isError).toBe(false);
     // Live: a person assigns an item to the agent while it is connected.
     const t1 = await humanTask("Renew the TLS wildcard");
-    await human("PUT", `/api/threads/${t1}/work`, { assignee: seed.agentId });
+    await human("PUT", `/threads/${t1}/work`, { assignee: seed.agentId });
     const k1 = await keyOf(t1);
     expect(await until(() => count(p, k1) > 0, 15_000), `no live thread_event:\n${p.notices.join("\n---\n")}`).toBe(true);
     await Bun.sleep(2000);
@@ -459,7 +459,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-029 work items against the real A
     // Offline: the plugin process ends; another item is assigned meanwhile.
     await p.close();
     const t2 = await humanTask("Rotate the API signing key");
-    await human("PUT", `/api/threads/${t2}/work`, { assignee: seed.agentId });
+    await human("PUT", `/threads/${t2}/work`, { assignee: seed.agentId });
     const k2 = await keyOf(t2);
 
     // Resume: the same profile and session key — the event drains on the new connection.
@@ -473,7 +473,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-029 work items against the real A
 
     // Taken AWAY (the person unassigns it — a takeover is unassign, then assign): the agent is
     // told, as previous_assignee, to stop.
-    await human("PUT", `/api/threads/${t2}/work`, { assignee: null });
+    await human("PUT", `/threads/${t2}/work`, { assignee: null });
     const away = (n: string) => isEvent(n, k2, "unassigned from you");
     expect(await until(() => p.notices.some(away), 15_000), `no reassignment notice:\n${p.notices.join("\n---\n")}`).toBe(true);
     expect(p.notices.find(away)).toContain("STOP working on it");
@@ -485,12 +485,12 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-029 work items against the real A
       expect(sent.isError, sent.text).toBe(false);
       const { threads } = JSON.parse((await p.call("list_threads", { channel_id: channelId, query: "kind:question" })).text);
       const threadId = threads.find((t: any) => t.title === title).thread_id as string;
-      return { threadId, answer: (await human("POST", `/api/threads/${threadId}/messages`, { content: "4000" })).id as string };
+      return { threadId, answer: (await human("POST", `/threads/${threadId}/messages`, { content: "4000" })).id as string };
     };
     const told = (pl: Plugin, threadId: string) => pl.pushed.filter((n) => n.meta.type === "thread_event" && n.meta.thread_id === threadId);
 
     const live = await ask("Which port does staging use?");
-    await human("PUT", `/api/threads/${live.threadId}/answer`, { messageId: live.answer });
+    await human("PUT", `/threads/${live.threadId}/answer`, { messageId: live.answer });
     expect(await until(() => told(p, live.threadId).length > 0, 15_000), `not told:\n${p.notices.join("\n---\n")}`).toBe(true);
     const [n] = told(p, live.threadId);
     expect(n!.content).toStartWith(`The question "Which port does staging use?": a reply was accepted as its answer (message ${live.answer}).`);
@@ -505,7 +505,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-029 work items against the real A
     const away = await ask("Which region holds the backups?");
     await p.call("read_deliveries");
     await p.close();
-    await human("PUT", `/api/threads/${away.threadId}/answer`, { messageId: away.answer });
+    await human("PUT", `/threads/${away.threadId}/answer`, { messageId: away.answer });
     p = await plugin(dir, { EINWEAVE_SESSION_KEY: "work-s1", EINWEAVE_CHANNELS: CHANNEL });
     expect(await until(p.connected, 20_000), p.stderr()).toBe(true);
     expect(await until(() => told(p, away.threadId).length > 0, 15_000), `not told after being away:\n${p.notices.join("\n---\n")}`).toBe(true);
@@ -514,7 +514,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-029 work items against the real A
 
   test("BD-115: an item filed with no first message arrives as work, on the push, on a channel read and on a take", async () => {
     const before = p.pushed.length;
-    const filed = await human("POST", "/api/messages", { channelId, content: "", title: "Rotate the backup key", kind: "task", fields: { goal: "the old key is refused" }, assignee: seed.agentId });
+    const filed = await human("POST", "/messages", { channelId, content: "", title: "Rotate the backup key", kind: "task", fields: { goal: "the old key is refused" }, assignee: seed.agentId });
     const mine = () => p.pushed.slice(before).filter((n) => n.meta.message_id === filed.id);
     expect(await until(() => mine().length > 0, 15_000), `not pushed:\n${p.notices.join("\n---\n")}`).toBe(true);
     const [n] = mine();

@@ -23,7 +23,7 @@ import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createAgentAuthRoutes } from "./agent-auth-routes";
+import { createAgentAuthRoutes, inside } from "./agent-auth-routes";
 import { mintAgentToken } from "./agent-auth-stub";
 
 const SERVER = join(import.meta.dir, "..", "server.ts");
@@ -53,7 +53,7 @@ function startStub(): Stub {
   let socket: any = null;
   const state: { hold: unknown; holderOnline: boolean } = { hold: null, holderOnline: false };
   const sends: Sent[] = [];
-  const isThreadRoute = (p: string) => /^\/api\/threads\/[^/]+\/messages$/.test(p);
+  const isThreadRoute = (p: string) => /^\/threads\/[^/]+\/messages$/.test(p);
   const agentAuth = createAgentAuthRoutes();
   agentAuth.addEnrolmentKey(ENROLMENT_KEY);
 
@@ -65,27 +65,27 @@ function startStub(): Stub {
       const auth = await agentAuth.handle(req);
       if (auth) return auth;
       const url = new URL(req.url);
-      if (url.pathname === "/ws" || req.headers.get("upgrade") === "websocket") {
+      if (inside(url) === "/ws") {
         if (srv.upgrade(req)) return;
       }
-      if (req.method === "POST" && (url.pathname === "/api/messages" || isThreadRoute(url.pathname))) {
+      if (req.method === "POST" && (inside(url) === "/messages" || isThreadRoute(inside(url)))) {
         let body: Record<string, unknown> = {};
         try { body = (await req.json()) as Record<string, unknown>; } catch {}
         // A take from an ONLINE holder without `confirm`: the server writes nothing and answers 409 (RFC-028 D3/D8).
         if (state.holderOnline && body.take === true && body.confirm !== true) {
           return Response.json({ error: "holder_online", message: "online", holder: { id: "ctx-sibling", name: "Bellman", online: true } }, { status: 409 });
         }
-        sends.push({ method: req.method, path: url.pathname, body });
+        sends.push({ method: req.method, path: inside(url), body });
         // The reply handler reads result.id (rememberOwnSend / rememberSentMessage) and
         // result.hold (RFC-028: held, or a contribution to a sibling's hold); echo enough to keep it honest.
         return Response.json({ id: `srv-${sends.length}`, ...(state.hold ? { hold: state.hold } : {}) });
       }
       // PR K: `threads.resolveRef` reads the workspace before parsing a non-uuid thread_id.
-      if (url.pathname === "/api/me/workspace") {
+      if (inside(url) === "/me/workspace") {
         return Response.json({ workspaceId: "ws-1", webUrl: "https://app.example", links: { thread: "https://app.example/w/ws-1/c/{channelId}/t/{threadId}", message: "https://app.example/w/ws-1/c/{channelId}/t/{threadId}/m/{messageId}" }, itemPrefix: "EW", itemPrefixAliases: [] });
       }
       // Receipts are decorative here; the handler already tolerates failure.
-      if (url.pathname === "/api/messages/receipts") return Response.json({ receipts: {} });
+      if (inside(url) === "/messages/receipts") return Response.json({ receipts: {} });
       return new Response("no", { status: 404 });
     },
     websocket: {
@@ -202,7 +202,7 @@ describe("reply posts a threaded reply to the thread-native route", () => {
     expect(r.isError).toBe(false);
     expect(stub.sends.length).toBe(1);
     const s = stub.sends[0];
-    expect(s.path).toBe("/api/threads/01a1499b-dbc7-7001-a4bb-00000000a0bc/messages");
+    expect(s.path).toBe("/threads/01a1499b-dbc7-7001-a4bb-00000000a0bc/messages");
     expect(s.body.content).toBe("in the thread");
     // The thread fixes the channel and its root is the parent — the client names neither.
     expect(s.body).not.toHaveProperty("channelId");
@@ -288,7 +288,7 @@ describe("reply posts a threaded reply to the thread-native route", () => {
     await callTool("reply", { channel_id: "general", text: "a root" });
     expect(stub.sends.length).toBe(1);
     const s = stub.sends[0];
-    expect(s.path).toBe("/api/messages");
+    expect(s.path).toBe("/messages");
     expect(s.body.channelId).toBe("general");
     expect(s.body).not.toHaveProperty("parentId");
   });
@@ -296,7 +296,7 @@ describe("reply posts a threaded reply to the thread-native route", () => {
   test("a root carries the explicit title (D8) on /api/messages", async () => {
     await callTool("reply", { channel_id: "general", text: "do the thing?", type: "question", title: "Do the thing" });
     const s = stub.sends[0];
-    expect(s.path).toBe("/api/messages");
+    expect(s.path).toBe("/messages");
     expect(s.body.type).toBe("question");
     expect(s.body.title).toBe("Do the thing");
   });
@@ -304,7 +304,7 @@ describe("reply posts a threaded reply to the thread-native route", () => {
   test("a threaded reply carries no title even if one is passed (title is root-only)", async () => {
     await callTool("reply", { channel_id: "general", text: "reply", thread_id: "01a1499b-dbc7-7001-a4bb-00000000e1e2", type: "question", title: "ignored" });
     const s = stub.sends[0];
-    expect(s.path).toBe("/api/threads/01a1499b-dbc7-7001-a4bb-00000000e1e2/messages");
+    expect(s.path).toBe("/threads/01a1499b-dbc7-7001-a4bb-00000000e1e2/messages");
     expect(s.body).not.toHaveProperty("title");
   });
 

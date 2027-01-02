@@ -126,10 +126,11 @@ export function describeCredential(e: unknown, clientVersion: string): string {
     case "too_old":
       return `this plugin (${clientVersion}) is older than einweave accepts${e.minimum ? ` (>= ${e.minimum})` : ""} — ${UPDATE_HOWTO}`;
     case "refused":
-      // The SDK's own refusals carry no OAuth cause: a server that cannot mint for a key, a
-      // key that does not match its installation.
-      if (!isOAuthError(e.cause)) return /key credentials/.test(e.message) ? SERVER_TOO_OLD : `einweave sign-in stopped: ${e.message} — run /einweave:login`;
+      // The SDK's own refusals carry no OAuth cause: a key that does not match its installation.
+      if (!isOAuthError(e.cause)) return `einweave sign-in stopped: ${e.message} — run /einweave:login`;
       return `einweave refused this machine's sign-in (${detail})`;
+    case "server_too_old":
+      return `${e.message} — this window stays signed in and connects by itself once it is; /einweave:connect to retry now`;
     case "server_mismatch":
       return `${e.message} — run /einweave:login`;
     case "network":
@@ -173,6 +174,8 @@ export function waitFor(e: unknown): null | "files" | "stop-lift" {
     case "rate_limited":
     // BD-18: never terminal — the Session retries after Retry-After and comes back by itself on a restore.
     case "suspended":
+    // Nor this: the server gets updated, and the Session asks it again (after a minute, then at least every five).
+    case "server_too_old":
     case "aborted":
     case "declined":
       return null;
@@ -351,8 +354,8 @@ export class SignIn {
     return endConversation(this.d.rt, stateDir, p.dir, sessionKey, here, this.d.clientVersion);
   }
 
-  /** `Authorization: DPoP …` + a proof for ONE HTTP request (§3.4, C16). Throws the person's text. */
-  async httpAuth(method: string, path: string): Promise<{ client: AgentClient; token: string; headers: { Authorization: string; DPoP: string } }> {
+  /** ONE HTTP request in the agent's workspace (`path` inside it): its address, `Authorization: DPoP …` and a proof for it (§3.4, C16). Throws the person's text. */
+  async httpAuth(method: string, path: string): Promise<{ client: AgentClient; url: string; token: string; headers: { Authorization: string; DPoP: string } }> {
     const problem = this.configError();
     if (problem) throw new Error(problem);
     const c = await this.client();

@@ -52,7 +52,7 @@ function signIn(dir: string, apiUrl: string, { profile, key, ...over }: Partial<
 }
 
 /** One authenticated use: mints when there is no token. Throws the person's text. */
-const use = (m: SignIn) => m.httpAuth("GET", "/api/channels");
+const use = (m: SignIn) => m.httpAuth("GET", "/channels");
 
 const seq = (dir: string) => joinStateSeq(readState(dir)!);
 
@@ -86,7 +86,7 @@ describe("credential errors in this plugin's words", () => {
     expect(waitFor(e("server_mismatch"))).toBe("files");
     for (const c of ["refused", "session_limit", "too_old", "corrupt_state", "update_required", "clock"] as const) expect(waitFor(e(c))).toBe("stop-lift");
     // `suspended` (BD-18): never a stop — the Session retries after Retry-After and comes back on a restore.
-    for (const c of ["session_revoked", "network", "rate_limited", "suspended", "aborted", "declined"] as const) expect(waitFor(e(c))).toBeNull();
+    for (const c of ["session_revoked", "network", "rate_limited", "suspended", "server_too_old", "aborted", "declined"] as const) expect(waitFor(e(c))).toBeNull();
     expect(waitFor(new Error("not ours"))).toBeNull();
   });
 
@@ -95,7 +95,10 @@ describe("credential errors in this plugin's words", () => {
     expect(describeCredential(new AgentClientError({ code: "too_old", minimum: "0.31.0" }), "1.0.0")).toBe(
       "this plugin (1.0.0) is older than einweave accepts (>= 0.31.0) — " + UPDATE_HOWTO
     );
-    expect(describeCredential(new AgentClientError({ code: "refused", message: "this einweave server does not support key credentials (RFC-016)" }), "1.0.0")).toMatch(/must be upgraded/);
+    // The server is behind, not this machine: it waits, and never says "log in".
+    expect(describeCredential(new AgentClientError({ code: "server_too_old", message: "this einweave server is too old for this client: X. Update the server" }), "1.0.0")).toBe(
+      "this einweave server is too old for this client: X. Update the server — this window stays signed in and connects by itself once it is; /einweave:connect to retry now"
+    );
     expect(describeCredential(new AgentClientError({ code: "clock" }), "1.0.0")).toMatch(/check the system clock/);
     // BD-18: an archive keeps the machine signed in — the person is told it waits, and how to retry now; never "log in".
     const archived = describeCredential(new AgentClientError({ code: "suspended", reason: "workspace_archived", retryAfterS: 300 }), "1.0.0");
@@ -387,6 +390,14 @@ describe("login", () => {
     expect(await until(() => events.notices.some((n) => n.includes("issuer_mismatch")))).toBe(true);
     expect(readInstallation(dir)).toBeNull();
     expect(stub.stats.tokenRequests["authorization_code"] ?? 0).toBe(0);
+  });
+
+  test("a server from before the workspace was in the address: said to be too old, and nothing is sent to it", async () => {
+    const { stub, dir } = setup({ noWorkspace: true });
+    await enrolledProfile(stub, dir);
+    const { m } = signIn(dir, stub.url);
+    await expect(use(m)).rejects.toThrow(/this einweave server is too old for this client/);
+    expect(stub.stats.apiHits).toBe(0);
   });
 
   test("a pre-RFC-016 server: login refuses up front", async () => {

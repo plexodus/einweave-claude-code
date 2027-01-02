@@ -131,4 +131,12 @@ describe("describeClose", () => {
     expect(t).not.toContain("connection closed");
     expect(t).not.toMatch(/update (the|this) plugin|\/plugin|login/);
   });
+
+  test("workspace-not-found (4011) blames einweave, never the sign-in: the token was good", () => {
+    const t = describeClose("workspace-not-found", 4011, "workspace not found");
+    expect(t).toContain("an error in einweave");
+    expect(t).toContain("/einweave:connect");
+    expect(t).not.toContain("connection closed");
+    expect(t).not.toMatch(/\/plugin|login/);
+  });
 });

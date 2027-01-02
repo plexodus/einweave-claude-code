@@ -118,7 +118,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-039 D6: the window's name against
   };
   const status = async () => JSON.parse((await call("status", { local: true })).text);
   async function api(method: string, path: string, body?: unknown): Promise<{ status: number; json: any }> {
-    const res = await fetch(`${apiUrl}${path}`, {
+    const res = await fetch(`${apiUrl}/api/w/${seed.tenantId}${path}`, {
       method,
       headers: { Cookie: seed.cookie, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -136,7 +136,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-039 D6: the window's name against
     }
   }
   const sessionNamed = async (name: string) => {
-    const r = await api("GET", `/api/agents/${seed.agentId}/sessions`);
+    const r = await api("GET", `/agents/${seed.agentId}/sessions`);
     return (r.json?.sessions ?? []).some((s: any) => s.name === name && s.nameSource === "runtime");
   };
 
@@ -206,7 +206,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-039 D6: the window's name against
     expect(await until(async () => (await status()).name === "fix login", 5_000), "the window hears its own name (SDK 0.44)").toBe(true);
 
     // Off, as a manager: the stored title goes, and the window stops reading.
-    const off = await api("PUT", `/api/agents/${seed.agentId}/session-naming`, { nameFollowsRuntime: false });
+    const off = await api("PUT", `/agents/${seed.agentId}/session-naming`, { nameFollowsRuntime: false });
     expect(off.status, JSON.stringify(off.json)).toBe(200);
     expect((await stored())?.runtime_title ?? null).toBeNull();
     expect(await until(async () => (await status()).readsWindowName === false, 5_000)).toBe(true);
@@ -219,7 +219,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-039 D6: the window's name against
   // RFC-039 D2 read side (B5): a window that never connects still knows the settings (it names the window after its
   // checkout from them); a revoked installation drops them.
   test("a window that never connects reads the settings by possession and caches them; revoked, the next read drops them", async () => {
-    const on = await api("PUT", `/api/agents/${seed.agentId}/session-naming`, { nameFollowsRuntime: true, runtimeNameFollowsCheckout: true });
+    const on = await api("PUT", `/agents/${seed.agentId}/session-naming`, { nameFollowsRuntime: true, runtimeNameFollowsCheckout: true });
     expect(on.status, JSON.stringify(on.json)).toBe(200);
     const dir2 = mkdtempSync(join("/tmp", "ewnc-"));
     const start = async () => {
@@ -258,7 +258,7 @@ describe.skipIf(!HAVE_SERVER || !HAVE_PG)("RFC-039 D6: the window's name against
       const st = JSON.parse(String(((await c1.callTool({ name: "status", arguments: { local: true } })) as any).content[0].text));
       expect(st.websocket).not.toBe("connected"); // never connected: the read was by possession
       await c1.close();
-      const revoked = await api("DELETE", `/api/agents/${seed.agentId}/installations/${installationId}`);
+      const revoked = await api("DELETE", `/agents/${seed.agentId}/installations/${installationId}`);
       expect(revoked.status, JSON.stringify(revoked.json)).toBe(200);
       const c2 = await start();
       expect(await until(() => cache() === null, 15_000), "a revoked installation's cache is dropped").toBe(true);

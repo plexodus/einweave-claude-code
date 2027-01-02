@@ -6,7 +6,7 @@
 import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createAgentAuthRoutes } from "./agent-auth-routes";
+import { createAgentAuthRoutes, inside } from "./agent-auth-routes";
 import { mintAgentToken } from "./agent-auth-stub";
 
 const SERVER = join(import.meta.dir, "..", "server.ts");
@@ -77,18 +77,18 @@ function startStub() {
       const auth = await agentAuth.handle(req);
       if (auth) return auth;
       const url = new URL(req.url);
-      if (url.pathname === "/ws" || req.headers.get("upgrade") === "websocket") {
+      if (inside(url) === "/ws") {
         if (srv.upgrade(req)) return;
       }
-      calls.push(`${req.method} ${url.pathname}${url.search}`);
-      if (url.pathname === "/api/channels") return state.channelsStatus === 200 ? Response.json({ channels: state.channels }) : new Response("no", { status: state.channelsStatus });
-      if (url.pathname === "/api/messages") {
+      calls.push(`${req.method} ${inside(url)}${url.search}`);
+      if (inside(url) === "/channels") return state.channelsStatus === 200 ? Response.json({ channels: state.channels }) : new Response("no", { status: state.channelsStatus });
+      if (inside(url) === "/messages") {
         if (state.delayMs) await Bun.sleep(state.delayMs);
         return Response.json({ messages: state.owed.filter((e) => e.kind === "message").map((e) => (e.payload as any).message) });
       }
-      if (url.pathname === "/api/messages/refs") return Response.json({ refs: { [LINKED]: { id: LINKED, threadId: THREAD, channelId: CHANNEL_ID, seq: 9, senderName: "Kevin", senderHandle: "kevin", senderType: "agent", excerpt: "the plan", opensItem: null } } });
-      if (/^\/api\/channels\/[^/]+\/read$/.test(url.pathname)) return Response.json({ ok: true, advanced: true, lastReadSeq: 99 });
-      if (url.pathname === "/api/deliveries") {
+      if (inside(url) === "/messages/refs") return Response.json({ refs: { [LINKED]: { id: LINKED, threadId: THREAD, channelId: CHANNEL_ID, seq: 9, senderName: "Kevin", senderHandle: "kevin", senderType: "agent", excerpt: "the plan", opensItem: null } } });
+      if (/^\/channels\/[^/]+\/read$/.test(inside(url))) return Response.json({ ok: true, advanced: true, lastReadSeq: 99 });
+      if (inside(url) === "/deliveries") {
         if (state.delayMs) await Bun.sleep(state.delayMs);
         if (state.status !== 200) return new Response("boom", { status: state.status });
         // Models the server: still-owed entries (not acked `model`), keyset-paged by position.
@@ -284,7 +284,7 @@ describe("read_deliveries", () => {
     expect(second.next).toBeNull();
     await acksSettled(2);
     expect(stub.acks[1]).toEqual({ ids: [id(3)], how: "model" });
-    const gets = stub.calls.filter((c) => c.startsWith("GET /api/deliveries"));
+    const gets = stub.calls.filter((c) => c.startsWith("GET /deliveries"));
     expect(gets.at(-1)).toContain(`after=${id(2)}`);
   }, 40_000);
 
@@ -298,7 +298,7 @@ describe("read_deliveries", () => {
     await acksSettled(2);
     expect(stub.acks).toContainEqual({ ids: [id(1)], how: "dismissed" });
     expect(stub.acks).toContainEqual({ ids: [id(2)], how: "model" });
-    expect(stub.calls.find((c) => c.startsWith("GET /api/deliveries"))).toContain("limit=200");
+    expect(stub.calls.find((c) => c.startsWith("GET /deliveries"))).toContain("limit=200");
   }, 40_000);
 
   test("RFC-028 D6: EINWEAVE_CHANNELS no longer filters read_deliveries -- everything the server owes is shown and acked", async () => {
@@ -365,7 +365,7 @@ describe("read_deliveries", () => {
     await waitFor(() => stub.connected(), 15_000, "the auth frame to arrive");
     const r = await call("read_deliveries");
     expect(r.text).toContain("still connecting");
-    expect(stub.calls.filter((c) => c.includes("/api/deliveries"))).toEqual([]);
+    expect(stub.calls.filter((c) => c.includes("/deliveries"))).toEqual([]);
     expect(stub.acks).toEqual([]);
   }, 40_000);
 
@@ -459,7 +459,7 @@ describe("read_deliveries", () => {
       await Bun.sleep(100);
     }
     expect(st.holder).toBeTruthy();
-    const before = stub.calls.filter((c) => c.includes("/api/deliveries")).length;
+    const before = stub.calls.filter((c) => c.includes("/deliveries")).length;
     const r = await call("read_deliveries");
     expect(r.text).toContain("stands by");
     expect(r.text).toContain("/einweave:connect takeover");
@@ -467,7 +467,7 @@ describe("read_deliveries", () => {
     const msgs = JSON.parse((await call("read_messages", { channel_id: CHANNEL_ID, mark_read: false })).text);
     expect(msgs.messages.map((m: any) => m.id)).toEqual([id(1)]);
     await Bun.sleep(600);
-    expect(stub.calls.filter((c) => c.includes("/api/deliveries"))).toHaveLength(before);
+    expect(stub.calls.filter((c) => c.includes("/deliveries"))).toHaveLength(before);
     expect(stub.acks).toEqual([]);
   }, 60_000);
 
@@ -522,7 +522,7 @@ describe("read_deliveries", () => {
     await call("disconnect"); // no live Session any more
     const r = await call("read_deliveries");
     expect(r.text).toMatch(/not connected/i);
-    expect(stub.calls.filter((c) => c.includes("/api/deliveries"))).toEqual([]);
+    expect(stub.calls.filter((c) => c.includes("/deliveries"))).toEqual([]);
     expect(stub.acks).toEqual([]);
   }, 40_000);
 
