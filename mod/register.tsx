@@ -12,7 +12,7 @@ import type { ButtonProps, EngineInterface, Register, RenderElement } from 'clau
 
 import type { ChannelView, MachineView, OpenTab, PaneScroll, PaneTabs, ThreadView, UiSnapshot } from '../types'
 import {
-  applySnapshot, arrowTarget, bindKeys, channelMeta, paneChord, PANE_ACTION, PANE_CHORD, unbindKeys, channelRows, channelsView, channelView, closeTab, EMPTY_TABS, EMPTY_VIEW, searchText, focusTarget, fold, fromTool, holdBadge, inbox,
+  applySnapshot, arrowTarget, bindKeys, channelMeta, paneChord, PANE_ACTION, PANE_CHORD, unbindKeys, RULE, channelRows, channelsView, channelView, closeTab, EMPTY_TABS, EMPTY_VIEW, searchText, focusTarget, fold, fromTool, holdBadge, inbox,
   indicator, needsBand, newestKey, newSessionCommand, NO_CHANNELS, OLDER_PAGE, olderCursor, openTab, PALETTE, parseCommand, parseLine, quietFor, recordOf, refreshed, scopeArg, scopeChannels, scopeDefaultText, scopeDraft, scopeSame, scopeText, scopeToggle, senderColor,
   scrollBy, shownTab, stateLine, statusSummary, tabLabel, tabLit, tabRows, tabWidth, takeOutcome, textOf, threadLayout, threadView, withOlder, BAND_GRACE_MS,
   cueText, hidden, landOff, revealOff, stack, windowOff, type Anchor, type Stack,
@@ -32,6 +32,7 @@ import { TurnSender } from './turn-sender'
 import { RootSender, type RootPost } from './root-sender'
 import type { TurnPost } from '../types/turn'
 import { cellWidth, plainLines, type Line } from './text'
+import { barMove, type BarView } from './bar'
 import { hyperlinks } from './links'
 
 const SERVER = 'plugin:einweave:einweave'
@@ -87,12 +88,16 @@ const search = atom({ plugin: 'einweave', key: 'search' } as const, NO_SEARCH as
 const scrolls = atom({ plugin: 'einweave', key: 'scrolls' } as const, {} as Record<string, PaneScroll>, { shape: 'scrolls-1' })
 /** A record's dim meta under the pointer: a shade lighter, its only background the pane's. */
 const META_LIT = '#b8b8b8'
-/** The pane's subtle rules: under the tabs, over the footer. */
-const RULE = '#3a3d40'
 /** The fewest body rows the pane's own window shows; a pane shorter than its pinned parts and these flows instead. */
 const MIN_ROOM = 3
 /** The pane's side margin, a column each side: the band's own inside its border (Jörgen 2026-10-31). */
 const PANE_PAD = 1
+/**
+ * The column kept free between a body and its scroll bar, which draws in the pane's right margin. Kept whether
+ * or not the body overflows: text that fits at the full width and not one column in would wrap, overflow and
+ * fit again, row by row, as posts arrive.
+ */
+const BAR_GAP = 1
 /** The mark left on the record the keyboard was on once Escape handed the keyboard back: where it lands on return. */
 const MARK_AWAY = '#4a4a4a'
 /**
@@ -1022,6 +1027,22 @@ export const register: Register = on => {
     return {}
   })
 
+  // The scroll bar moved the window (mod/scrollbar.tsx). The answer names the move, so the bar stops showing what it
+  // asked for and follows the window again. Older replies load when the button comes up: loading under a held
+  // thumb would take the top away from the pointer, and load page after page as it moves.
+  on('ui.message', { component: 'Pane', requestId: PANE, element: 'bar' }, async ($, e, next) => {
+    const w = win
+    const move = barMove(e.data)
+    if (!w || move?.tab !== w.id) return next(e)
+    const max = Math.max(0, w.stack.total - w.room)
+    const top = Math.min(max, Math.max(0, move.top))
+    await update($, scrolls, m => ({ ...m, [w.id]: placed(max - top, top === 0, w, m[w.id]) }))
+    if (!move.held && top === 0) w.onTop?.()
+    // Another tab is drawn by now: its own place reached the bar with that draw.
+    if (win?.id !== w.id) return {}
+    return { props: { tab: w.id, top, room: w.room, total: w.stack.total, seq: move.seq } satisfies BarView }
+  })
+
   // Marks are the records' only keyboard stops (focusTarget); the footer keeps the record it acts on. The
   // window follows the ring: a stop outside it is drawn all the same, and landing there brings it into view.
   on('ui.focus', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
@@ -1123,8 +1144,6 @@ export const register: Register = on => {
     // name and scope are shown, not edited.
     const fields = e.surface !== 'mobile'
     const Input = fields && 'Input' in els ? els.Input : null
-    // Set again by the shell when this draw has its own window.
-    win = null
     const v = await read($, view)
     const now = await $.clock.now()
     const i = indicator(v, now)
@@ -1476,11 +1495,13 @@ export const register: Register = on => {
 
     // Board Main: the pane's own name in the brand colour, what went wrong beside it and the way back at
     // the line's right end (wrapping when the pane is narrow); the detail under it, wrapped here so its rows are known.
-    const paneWidth = Math.max(10, e.props.bodyColumns - 2 * PANE_PAD)
-    const detailLines = s && !connected && s.connection.detail ? plainLines(s.connection.detail, paneWidth).map(l => l.map(r => r.text).join('')) : []
+    const width = Math.max(10, e.props.bodyColumns - 2 * PANE_PAD)
+    // A tab's body is a column narrower than its pinned parts where the pane draws the bar (BAR_GAP).
+    const bodyWidth = desk ? width : width - BAR_GAP
+    const detailLines = s && !connected && s.connection.detail ? plainLines(s.connection.detail, width).map(l => l.map(r => r.text).join('')) : []
     const stateCells = !s || !connected ? stateLine(v, now).reduce((a, g) => a + cellWidth(g.text), 0) : 0
     const backCells = s && !connected ? (i.kind === 'superseded' ? '[ Take it back ]' : '[ Connect ]').length : 0
-    const headRowsOf = tabRows([8, ...(stateCells ? [stateCells] : []), ...(backCells ? [backCells] : [])], paneWidth, 2)
+    const headRowsOf = tabRows([8, ...(stateCells ? [stateCells] : []), ...(backCells ? [backCells] : [])], width, 2)
     const header = (
       <Box flexDirection="column">
         <Box flexDirection="row" columnGap={2} flexWrap="wrap">
@@ -1509,7 +1530,10 @@ export const register: Register = on => {
         {!s && v.error ? <Text dimColor>{v.error}</Text> : null}
       </Box>
     )
-    if (!s) return <Box key="pane" flexDirection="column" paddingX={PANE_PAD}>{header}</Box>
+    if (!s) {
+      if (!desk) win = null
+      return <Box key="pane" flexDirection="column" paddingX={PANE_PAD}>{header}</Box>
+    }
 
     // Tabs (board Main): the shown one a filled pill, bold; the rest dim. A desktop draws its own
     // buttons and no fill, so there dimness alone says which is shown (decision E3).
@@ -1589,7 +1613,7 @@ export const register: Register = on => {
     /** A snippet as a record's line: the hits bright and bold, the rest dim (board Search). */
     const snippetSegs = (h: SearchHit): Seg[] =>
       // Fitted to the line (fitSnippet): a run past the pane's edge was drawn over the one before it.
-      fitSnippet(oneLine(h.snippet_parts), e.props.bodyColumns - 2 * PANE_PAD - 3).map(p =>
+      fitSnippet(oneLine(h.snippet_parts), bodyWidth - 3).map(p =>
         p.hit ? { text: p.text, weight: 'bold' as const } : { text: p.text, tone: 'dim' as const },
       )
     const heldHere = (id: string) => s.holds.some(h => h.threadId === id)
@@ -1647,7 +1671,6 @@ export const register: Register = on => {
     // Every tab draws the same way: the pane's chrome and the tab's head pinned at the top, its body in the
     // pane's one window, a rule and the key bar pinned as the pane's last rows. A tab only says what goes in
     // each part; how it is laid out, scrolled and followed by the keyboard is the shell's alone.
-    const width = Math.max(10, e.props.bodyColumns - 2 * PANE_PAD)
     const one = (key: string, node: RenderElement | RenderElement[] | string, o: { space?: boolean } = {}): Block => ({
       key,
       rows: 1,
@@ -1659,7 +1682,7 @@ export const register: Register = on => {
       ),
     })
     /** Free text as rows of its own, wrapped here (mod/text.ts) so the window knows its height to the row. */
-    const proseLines = (text: string) => plainLines(text, width).map(l => l.map(r => r.text).join(''))
+    const proseLines = (text: string) => plainLines(text, bodyWidth).map(l => l.map(r => r.text).join(''))
     const prose = (key: string, text: string | string[], tone: Tone | 'red' = 'dim', o: { space?: boolean } = {}): Block => {
       const lines = (Array.isArray(text) ? text : [text]).flatMap(proseLines)
       const props = tone === 'red' ? { color: PALETTE.red } : paint(tone)
@@ -1812,7 +1835,7 @@ export const register: Register = on => {
                 {
                   key: 'search-suggest',
                   // A Button draws `[ label ]`: its cells, two between, wrapped as flex-wrap lays them out.
-                  rows: tabRows(sugs.map(sg => cellWidth(sg) + 4), width, 2),
+                  rows: tabRows(sugs.map(sg => cellWidth(sg) + 4), bodyWidth, 2),
                   focus: sugs.map(sg => `suggest:${sg}`),
                   draw: () => (
                     <Box key="search-suggest" flexDirection="row" columnGap={2} flexWrap="wrap">
@@ -2381,7 +2404,7 @@ export const register: Register = on => {
       // A desktop draws links itself; a terminal only when it draws OSC 8.
       const links = desk || (await terminalLinks($))
       const sc = places[id]
-      const layout = threadLayout(th.messages, width, sc?.open ?? {}, th.older, links, th.work ?? null)
+      const layout = threadLayout(th.messages, bodyWidth, sc?.open ?? {}, th.older, links, th.work ?? null)
       const optionClick = !links && (await isAppleTerminal($))
       // A desktop has no hotkeys: there the key bar is labels alone.
       // Letters only while the pane has the keyboard: without it they do nothing, and the actions are the mouse's.
@@ -2560,7 +2583,9 @@ export const register: Register = on => {
     const off = own ? windowOff(sc, body, room, land, frame.anchor) : 0
     const reveal = new Map<string, string>()
     for (const b of blocks) for (const k of b.focus ?? []) reveal.set(k, b.key)
-    win = own ? { id: frame.id, stack: body, room, land, anchor: frame.anchor, reveal, onTop: frame.onTop } : null
+    // In one step, the last window standing until then: a wheel tick, a key or the bar's release that lands while this
+    // draw is still reading would otherwise find none, and be lost. A desktop's or a phone's draw has no say in it.
+    if (!desk) win = own ? { id: frame.id, stack: body, room, land, anchor: frame.anchor, reveal, onTop: frame.onTop } : null
     // Only what meets the window is drawn, and every block holding a keyboard stop (Tab must reach it): a long
     // thread drawn whole made each wheel tick slow enough for the engine to show its own window a row or two off
     // the tree meanwhile (a flicker, live 2026-11-01). What is not drawn is one empty box per run, so every
@@ -2648,6 +2673,9 @@ export const register: Register = on => {
       ))
     )
     const cue = own ? cueText(hidden(body, off, room)) : ''
+    const place: BarView = { tab: frame.id, top: hidden(body, off, room).above, room, total: body.total }
+    // Only a terminal scrolls by our window (`own`), and only its table is sure to have a Client.
+    const Client = e.surface === 'terminal' ? $.ui.resolve(e).Client : null
     const bar = (
       <Box key={`keys:${frame.id}`} flexDirection="row" columnGap={1} height={1} overflow="hidden" {...(revealing ? { hover: { scope: keysScope } } : {})}>
         {left}
@@ -2665,12 +2693,22 @@ export const register: Register = on => {
       ...frame.head.map(h => h.node),
       rule('rule:head'),
       own ? (
-        // Bottom-anchored once it overflows: the window's foot `off` rows up from the body's end. One that fits
-        // starts under the head.
-        <Box key={`body:${frame.id}`} flexDirection="column" height={room} overflow="hidden" justifyContent={body.total > room ? 'flex-end' : 'flex-start'} flexShrink={0} {...(revealing ? { hover: { scope: keysScope } } : {})}>
-          <Box flexDirection="column" marginBottom={-off} flexShrink={0}>
-            {nodes}
+        <Box key="win" flexDirection="row" height={room} flexShrink={0}>
+          {/* Bottom-anchored once it overflows: the window's foot `off` rows up from the body's end. One that fits
+              starts under the head. */}
+          <Box key={`body:${frame.id}`} flexDirection="column" width={bodyWidth} height={room} overflow="hidden" justifyContent={body.total > room ? 'flex-end' : 'flex-start'} flexShrink={0} {...(revealing ? { hover: { scope: keysScope } } : {})}>
+            <Box flexDirection="column" marginBottom={-off} flexShrink={0}>
+              {nodes}
+            </Box>
           </Box>
+          {/* In the pane's right margin, the kept column (BAR_GAP) between it and the text. Mounted once for every tab,
+              drawing nothing where all of a body shows: keyed by the tab it mounted anew on each change, drew a frame
+              late and, on a thread, never heard the pointer (2.1.358, live 2027-01-01). */}
+          {Client ? (
+            <Box key="barcol" width={1} marginLeft={BAR_GAP} marginRight={-PANE_PAD} flexShrink={0}>
+              <Client key="bar" module="./scrollbar.tsx" props={place} width={1} height={room} />
+            </Box>
+          ) : null}
         </Box>
       ) : (
         <Box key={`body:${frame.id}`} flexDirection="column" flexGrow={1} {...(revealing ? { hover: { scope: keysScope } } : {})}>

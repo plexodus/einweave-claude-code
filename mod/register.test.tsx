@@ -2330,6 +2330,197 @@ test('a list lands at its top, says what it hides at the key bar\'s right end, a
   await tall.unmount()
 })
 
+/** The bar as its module drew it, a character a row. */
+const barOf = async (ui: { findAll(q: object): Promise<{ children: unknown[] }[]> }) => (await ui.findAll({ type: 'Text', in: 'bar' })).map(t => String(t.children[0])).join('')
+const LEFT = { button: 'left', x: 0, in: 'bar' } as const
+const FULL = { ...PANE, surface: 'terminal' as const, props: { ...PANE.props, scroll: { offset: 0, bodyRows: 20 } } }
+
+test('the scroll bar: the thumb is the window on the body; it drags past the bar\'s ends, a press on the track puts it there, an arrow moves a row and on while held', async ($, on) => {
+  const { clock } = engine(on, { polled: MANY, now: Date.parse('2026-10-30T10:00:00.000Z') })
+  await start($, clock)
+  const ui = await $.ui.mount(FULL)
+  // 9 rows on 25: 16 hidden under it. The body a column narrower than the pane's parts, the bar in the margin.
+  expect(await listOff(ui)).toBe(16)
+  expect(await barOf(ui)).toBe('↑┃┃┃││││↓')
+  expect(await ui.find({ key: 'body:inbox' })).toMatchObject({ props: { width: 60 - 2 - 1 } })
+  expect(await ui.find({ key: 'barcol' })).toMatchObject({ props: { width: 1, marginLeft: 1, marginRight: -1 } })
+  // The track: the thumb's middle goes under the pointer, and the press drags on from there.
+  await ui.pointer({ ...LEFT, type: 'down', y: 6 })
+  expect(await listOff(ui)).toBe(0)
+  expect(await barOf(ui)).toBe('↑││││┃┃┃↓')
+  await ui.pointer({ ...LEFT, type: 'move', y: 5 })
+  expect(await listOff(ui)).toBe(4)
+  await ui.pointer({ ...LEFT, type: 'move', y: -30 })
+  expect(await listOff(ui)).toBe(16)
+  await ui.pointer({ ...LEFT, type: 'up', y: -30 })
+  // Let go: the pointer passing over moves nothing.
+  await ui.pointer({ type: 'move', x: 0, y: 7, in: 'bar' })
+  expect(await listOff(ui)).toBe(16)
+  // The thumb itself: pressed it stays, dragged it goes with the pointer.
+  await ui.pointer({ ...LEFT, type: 'down', y: 3 })
+  expect(await listOff(ui)).toBe(16)
+  await ui.pointer({ ...LEFT, type: 'move', y: 4 })
+  expect(await listOff(ui)).toBe(12)
+  // A release the terminal never told: a move with no button ends the drag.
+  await ui.pointer({ type: 'move', x: 0, y: 5, in: 'bar' })
+  await ui.pointer({ ...LEFT, type: 'move', y: 7 })
+  expect(await listOff(ui)).toBe(12)
+  // An arrow: a row at once, then a row a tick while held, none once let go.
+  await ui.pointer({ ...LEFT, type: 'down', y: 8 })
+  expect(await listOff(ui)).toBe(11)
+  await ui.advance(240)
+  expect(await listOff(ui)).toBe(11)
+  await ui.advance(60)
+  await ui.advance(60)
+  expect(await listOff(ui)).toBe(9)
+  await ui.pointer({ ...LEFT, type: 'up', y: 8 })
+  await ui.advance(600)
+  expect(await listOff(ui)).toBe(9)
+  // Another button is not the bar's.
+  await ui.pointer({ ...LEFT, button: 'right', type: 'down', y: 1 })
+  expect(await listOff(ui)).toBe(9)
+  // Mid-body the thumb is drawn on a whole row while its place is a fraction: pressed, out and back is where it was.
+  await ui.pointer({ ...LEFT, type: 'down', y: 3 })
+  await ui.pointer({ ...LEFT, type: 'move', y: 5 })
+  await ui.pointer({ ...LEFT, type: 'move', y: 3 })
+  expect(await listOff(ui)).toBe(9)
+  await ui.pointer({ ...LEFT, type: 'up', y: 3 })
+  // The wheel and the bar move one window.
+  await $.ui.scroll({ component: 'Pane', requestId: 'einweave', offset: 0, by: -100, bodyRows: 20, contentRows: 22, origin: { kind: 'person' } } as never)
+  expect(await barOf(ui)).toBe('↑┃┃┃││││↓')
+  await ui.unmount()
+})
+
+test('the scroll bar is mounted once for every tab: nothing drawn where the body fits, a drag ends with its tab, a post for another tab moves nothing', async ($, on) => {
+  const { clock } = engine(on, { polled: MANY, now: Date.parse('2026-10-30T10:00:00.000Z') })
+  await start($, clock)
+  const ui = await $.ui.mount(FULL)
+  const parents = async () => (await ui.findAll({ type: 'Box' })).map(b => String(b.key)).filter(k => ['win', 'barcol'].includes(k))
+  expect(await parents()).toEqual(['win', 'barcol'])
+  await ui.pointer({ ...LEFT, type: 'down', y: 3 })
+  await ui.press({ key: 'tab:held' })
+  // Same elements, same keys down to it, or the engine mounts another (which, live, never heard the pointer).
+  expect(await parents()).toEqual(['win', 'barcol'])
+  expect(await ui.find({ type: 'Client', key: 'bar' })).toBeDefined()
+  expect(await barOf(ui)).toBe('')
+  // The body keeps its width where no bar shows: nothing wraps anew as one comes or goes.
+  expect(await ui.find({ key: 'body:held' })).toMatchObject({ props: { width: 60 - 2 - 1 } })
+  await ui.press({ key: 'tab:inbox' })
+  await ui.pointer({ ...LEFT, type: 'move', y: 7 })
+  expect(await listOff(ui)).toBe(16)
+  await ui.post({ tab: 'held', top: 9, seq: 1, held: false }, { in: 'bar' })
+  await ui.post({ top: 9 }, { in: 'bar' })
+  expect(await listOff(ui)).toBe(16)
+  await ui.post({ tab: 'inbox', top: 9, seq: 1, held: false }, { in: 'bar' })
+  expect(await listOff(ui)).toBe(16 - 9)
+  // An arrow held as the tab changes stops with it, back on its tab too.
+  await ui.pointer({ ...LEFT, type: 'down', y: 8 })
+  expect(await listOff(ui)).toBe(6)
+  await ui.press({ key: 'tab:held' })
+  await ui.press({ key: 'tab:inbox' })
+  await ui.advance(600)
+  expect(await listOff(ui)).toBe(6)
+  await ui.unmount()
+  // A desktop scrolls its own surface: no bar, no column kept for one.
+  const desk = await $.ui.mount({ ...FULL, surface: 'desktop' })
+  expect(await desk.find({ type: 'Client' })).toBeUndefined()
+  await desk.unmount()
+})
+
+// The pane reads a dozen things to draw, each an await, and every move of the bar makes it draw again: the release
+// often comes meanwhile. Lost, its answer never came and the thumb stayed where it was let go for good.
+test('the scroll bar let go while the pane is still drawing: the window goes there, and the bar goes on following it', async ($, on) => {
+  const { clock } = engine(on, { polled: MANY, now: Date.parse('2026-10-30T10:00:00.000Z') })
+  // The draw stops at its read of the tabs until the bar's post has written the window's place. A post refused writes
+  // none: the test then times out.
+  let drawing = () => {}
+  let written = () => {}
+  let answered = () => {}
+  let gate: Promise<void> | null = null
+  let posting = false
+  on('state.get', { key: 'tabs' }, async (_$, e, next) => {
+    if (gate) {
+      drawing()
+      await gate
+    }
+    return next(e)
+  })
+  on('state.set', { key: 'scrolls' }, async (_$, e, next) => {
+    const r = await next(e)
+    if (posting) answered()
+    else written()
+    return r
+  })
+  await start($, clock)
+  const ui = await $.ui.mount(FULL)
+  const begun = new Promise<void>(r => (drawing = r))
+  const wheeled = new Promise<void>(r => (written = r))
+  gate = new Promise(r => (answered = r))
+  await $.ui.scroll({ component: 'Pane', requestId: 'einweave', offset: 0, by: 1, bodyRows: 20, contentRows: 22, origin: { kind: 'person' }, pointer: { x: 1, y: 1 } } as never)
+  await wheeled
+  const redraw = ui.find({ key: 'keys:inbox' })
+  await begun
+  posting = true
+  const posted = ui.post({ tab: 'inbox', top: 9, seq: 1, held: false }, { in: 'bar' })
+  await gate
+  gate = null
+  await Promise.all([redraw, posted])
+  expect(await listOff(ui)).toBe(16 - 9)
+  await ui.unmount()
+})
+
+test('the scroll bar at a thread\'s top: where a load failed, its up arrow asks again, as the wheel does', async ($, on) => {
+  const { calls, clock } = engine(on, { polled: WAITING, answer: c => (c.tool === 'ui_thread' ? (c.args.before_seq ? { content: [], isError: true } : text(JSON.stringify(THREAD_A))) : undefined) })
+  await start($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: WIDE, scroll: { offset: 0, bodyRows: 16 } } })
+  await ui.press({ key: `open:${T_OLD}` })
+  await clock.settle()
+  const older = () => calls.filter(c => c.tool === 'ui_thread' && c.args.before_seq).length
+  const click = async (y: number) => {
+    await ui.pointer({ ...LEFT, type: 'down', y })
+    await ui.pointer({ ...LEFT, type: 'up', y })
+    await clock.settle()
+  }
+  await ui.pointer({ ...LEFT, type: 'down', y: 5 })
+  await ui.pointer({ ...LEFT, type: 'move', y: -9 })
+  await ui.pointer({ ...LEFT, type: 'up', y: -9 })
+  await clock.settle()
+  expect(older()).toBe(1)
+  await click(0)
+  expect(older()).toBe(2)
+  // A press on the thumb alone asks for nothing.
+  await click(1)
+  expect(older()).toBe(2)
+  await ui.unmount()
+})
+
+test('the scroll bar on a thread: held at the top it loads nothing; let go there, the older replies come', async ($, on) => {
+  const { calls, clock } = engine(on, { polled: WAITING, answer: c => (c.tool === 'ui_thread' ? text(JSON.stringify(THREAD_A)) : undefined) })
+  await start($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: WIDE, scroll: { offset: 0, bodyRows: 16 } } })
+  await ui.press({ key: `open:${T_OLD}` })
+  await clock.settle()
+  const older = () => calls.filter(c => c.tool === 'ui_thread' && c.args.before_seq).length
+  await ui.pointer({ ...LEFT, type: 'down', y: 5 })
+  await ui.pointer({ ...LEFT, type: 'move', y: -9 })
+  await ui.pointer({ ...LEFT, type: 'move', y: 3 })
+  await ui.pointer({ ...LEFT, type: 'move', y: -9 })
+  await clock.settle()
+  expect(await offOf(ui)).toBe(22 - 7)
+  expect(older()).toBe(0)
+  // Let go anywhere else it loads nothing.
+  await ui.pointer({ ...LEFT, type: 'move', y: 3 })
+  await ui.pointer({ ...LEFT, type: 'up', y: 3 })
+  await clock.settle()
+  expect(older()).toBe(0)
+  await ui.pointer({ ...LEFT, type: 'down', y: 3 })
+  await ui.pointer({ ...LEFT, type: 'move', y: -9 })
+  await ui.pointer({ ...LEFT, type: 'up', y: -9 })
+  await clock.settle()
+  expect(older()).toBe(1)
+  await ui.unmount()
+})
+
 test('the window follows the keyboard: a record the ring lands on outside it comes into view, the least move that shows it', async ($, on) => {
   ring(on)
   const { clock } = engine(on, { polled: MANY, now: Date.parse('2026-10-30T10:00:00.000Z') })
@@ -2705,6 +2896,20 @@ test('Inbox search: a snippet with the message\'s newlines draws on one line', a
   expect(await findRun(ui, ' more')).toBeDefined()
   expect((await ui.findAll({ type: 'Text' })).some(t => String((t as { text?: string }).text ?? '').includes('\n'))).toBe(false)
   await ui.unmount()
+})
+
+test('the bar\'s column comes off a terminal\'s lines and no other surface\'s', async ($, on) => {
+  // 55 cells: what a pane 60 wide has for a snippet, and one more than it has beside a bar.
+  const row = hitRow(T_NEW, 'Deploy window today', { snippet_parts: [{ text: 'deploy', hit: true }, { text: ` ${'word '.repeat(9)}end`, hit: false }] })
+  const { clock } = engine(on, { polled: WAITING, answer: c => (c.tool === 'ui_search' ? searchPageOf([row]) : undefined) })
+  await start($, clock)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.input({ key: 'search', text: 'deploy' })
+    await clock.settle()
+    expect([surface, JSON.stringify(await ui.findAll({ type: 'Text' })).includes('word end"')]).toEqual([surface, surface === 'desktop'])
+    await ui.unmount()
+  }
 })
 
 test('Inbox search: Clear empties the query and brings the Inbox back, from results and from a refusal', async ($, on) => {

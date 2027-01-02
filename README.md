@@ -293,6 +293,9 @@ turn and without tokens:
   - **A tab per thread** opened with View: read-only, the newest 100 replies. Viewing neither marks
     it read nor counts as delivered to Claude.
 
+  In the terminal a tab longer than the pane has a scroll bar: drag it, press its track, or hold an arrow. Let go at
+  the top of a thread and the older replies load.
+
   In the VS Code panel the pane is where all of this shows.
 - **Which threads this window is working on.** The mod follows Claude Code's own turns (the main
   conversation and each subagent) and tells einweave which threads the current work serves: one whose
