@@ -468,6 +468,15 @@ test('the pane keeps a column free each side, its rules fitting inside it', asyn
   await ui.unmount()
 })
 
+test('connect into standby, the question blocked by a hook: no takeover, and it says why', async ($, on) => {
+  const STANDBY: UiSnapshot = { ...SNAP, connection: { state: 'standby', detail: null }, holds: [], waiting: null }
+  const { calls, clock } = engine(on, { polled: STANDBY })
+  on('tool.call', () => ({ deny: HOOK_SAID_NO }))
+  await start($, clock)
+  expect((await $.command.run({ command: 'einweave', args: 'connect' })).text).toBe('Not taken over: the question was blocked here (Question(s) without a recommendation: Plugin).')
+  expect(calls.filter(c => c.tool === 'connect').map(c => c.args)).toEqual([{}])
+})
+
 test('connect into standby, declined: no takeover', async ($, on) => {
   const STANDBY: UiSnapshot = { ...SNAP, connection: { state: 'standby', detail: null }, holds: [], waiting: null }
   const { calls, clock } = engine(on, { polled: STANDBY })
@@ -921,6 +930,33 @@ test('Take on an Inbox row takes it by id; from an online holder it asks the per
   await clock.settle()
   expect(calls.filter(c => c.tool === 'take').map(c => c.args)).toEqual([{ ref: T_NEW }, { ref: T_NEW }, { ref: T_NEW, confirm: true }])
   expect(toasts.at(-1)).toContain('now holds')
+  await ui.unmount()
+})
+
+/** What `$.ui.ask` comes back with on 2.1.358 (measured 2027-01-02): a hook's refusal, and the person's Esc. */
+const HOOK_SAID_NO = 'PreToolUse:AskUserQuestion hook error: Question(s) without a recommendation: Plugin. More words.'
+const PERSON_LEFT = "The user doesn't want to proceed with this tool use. The tool use was rejected."
+
+test('a question a hook blocked is never told as the person\'s no: Take and bind say it was not asked and why', async ($, on) => {
+  const asked = `Bellman #cd34 is online and working on this. Take it anyway?\nAsk the person; if they agree, call take again with ref "${T_NEW}" and confirm: true. Nothing was taken.`
+  let deny = HOOK_SAID_NO
+  on('tool.call', () => ({ deny }))
+  const files = disk(on)
+  const { calls, toasts, clock } = engine(on, { polled: WAITING, answer: c => (c.tool === 'take' ? text(asked) : undefined), env: { TERM_PROGRAM: 'iTerm.app', HOME: '/home/me' } })
+  await start($, clock)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: `take:${T_NEW}` })
+  await clock.settle()
+  expect(toasts.at(-1)).toBe('Nothing was taken: the question was blocked here (Question(s) without a recommendation: Plugin). Ask Claude to take it instead.')
+  expect((await $.command.run({ command: 'einweave', args: 'bind' })).text).toBe('Nothing changed: the question was blocked here (Question(s) without a recommendation: Plugin).')
+  // The person's own Esc stays a plain no.
+  deny = PERSON_LEFT
+  await ui.press({ key: `take:${T_NEW}` })
+  await clock.settle()
+  expect(toasts.at(-1)).toBe('Nothing was taken.')
+  expect((await $.command.run({ command: 'einweave', args: 'bind' })).text).toBe('Nothing changed.')
+  expect(calls.filter(c => c.tool === 'take').map(c => c.args)).toEqual([{ ref: T_NEW }, { ref: T_NEW }])
+  expect(Object.keys(files)).toEqual([])
   await ui.unmount()
 })
 
